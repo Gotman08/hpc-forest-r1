@@ -1,9 +1,9 @@
 # Dépendances et droits à vérifier
 
-Ce document inventorie la provenance technique. Il n'attribue pas de licence
-au code propre de Forest et n'autorise aucune publication. Le dépôt ne contient
-pas encore de licence générale définissant sa redistribution. Ce choix revient
-aux titulaires des droits avant toute diffusion externe.
+Le code propre de Forest est distribué sous [licence MIT](../LICENSE). Ce
+document inventorie la provenance technique des dépendances, qui conservent
+leurs propres conditions ; il n'autorise la publication d'aucune donnée ni
+d'aucun résultat.
 
 Les inventaires [Windows](dependencies-windows.json) et
 [Linux](dependencies-linux.json) donnent les versions, métadonnées de licence

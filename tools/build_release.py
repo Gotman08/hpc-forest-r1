@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -21,7 +22,8 @@ def main():
     output.mkdir(parents=True, exist_ok=False)
     staging = output / "source"
     staging.mkdir()
-    for name in ("pyproject.toml", "MANIFEST.in", "README.md", "AGENTS.md", "CHANGELOG.md", "CONTRIBUTING.md"):
+    for name in ("pyproject.toml", "MANIFEST.in", "README.md", "AGENTS.md", "CHANGELOG.md", "CONTRIBUTING.md",
+                 "LICENSE"):
         shutil.copy2(root / name, staging / name)
     for path in root.glob("requirements-*.lock"):
         shutil.copy2(path, staging / path.name)
@@ -48,7 +50,14 @@ def main():
             raise RuntimeError("Wheel source inventory mismatch: " + str(set(expected) ^ actual))
         if any(archive.read(name) != path.read_bytes() for name, path in expected.items()):
             raise RuntimeError("Wheel differs from the validated source")
-    receipt = {"wheel": wheel.name, "source_files_verified": len(expected), "source_date_epoch": int(epoch),
+        licenses = [n for n in names if n.endswith(".dist-info/licenses/LICENSE")]
+        if [archive.read(n) for n in licenses] != [(root / "LICENSE").read_bytes()]:
+            raise RuntimeError("Wheel lacks the project license")
+    sdist, = (output / "dist").glob("*.tar.gz")
+    with tarfile.open(sdist) as archive:
+        if not any(n.count("/") == 1 and n.endswith("/LICENSE") for n in archive.getnames()):
+            raise RuntimeError("Source distribution lacks the project license")
+    receipt ={"wheel": wheel.name, "source_files_verified": len(expected), "source_date_epoch": int(epoch),
                "sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(), "publication": False}
     (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt))

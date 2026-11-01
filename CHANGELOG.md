@@ -10,6 +10,8 @@
   gardent le protocole 1. Voir [l'architecture](docs/ARCHITECTURE.md).
 - Checkout public limité au produit, à ses exemples et à sa documentation ;
   campagnes, résultats et journaux conservés localement et ignorés par Git.
+- Licence MIT pour le code propre de Forest (fichier `LICENSE` et métadonnées
+  du paquet).
 - Démarrage sans données préchargées vérifié et clonage léger documenté.
 - Démonstration GIF du produit et guides de contribution et de distribution.
 - Thème sombre par défaut, bouton clair/sombre disponible sur tous les écrans

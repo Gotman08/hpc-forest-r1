@@ -164,6 +164,6 @@ du dépôt ; `python tools/check.py` produit un reçu consolidé.
 
 ---
 
-Les droits de distribution de Forest restent à définir par leurs titulaires.
-Les codes importés, dépendances et services conservent leurs conditions propres.
-Les [notices](docs/THIRD-PARTY-NOTICES.md) recensent les points à vérifier avant diffusion.
+Forest est distribué sous [licence MIT](LICENSE). Les codes importés, dépendances
+et services conservent leurs conditions propres ; les
+[notices](docs/THIRD-PARTY-NOTICES.md) recensent les points à vérifier avant diffusion.

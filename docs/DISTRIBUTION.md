@@ -62,7 +62,8 @@ tant que son résultat n'a pas été observé. Les reçus locaux et les résulta
 de CI doivent être distingués des anciennes mesures ROMEO conservées séparément.
 
 Une livraison autorisée doit inclure un reçu de tests, la wheel vérifiée, les
-versions figées, les notes de migration et les notices. Il reste à choisir et
-vérifier les droits de distribution du projet et des entrées importées ; voir
+versions figées, les notes de migration et les notices. Le code propre de Forest
+est distribué sous licence MIT ([LICENSE](../LICENSE), inclus dans la wheel et le
+sdist) ; il reste à vérifier les droits des entrées importées, voir
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). L'usage commercial hébergé et les
 comptes partagés ne font pas partie du déploiement validé.

@@ -7,8 +7,17 @@ et de vérification ; les résultats et journaux de calcul restent locaux.
 Exemple de préparation, dans un dossier neuf :
 
 ```powershell
+$env:HPC_FOREST_ROMEO_USER = "VOTRE_IDENTIFIANT_ROMEO"
 python examples/cuda_nbody/prepare_memory.py --source C:/chemin/nbody_naive.cu --output C:/chemin/nouvelle-campagne --wall-seconds 1800
 ```
+
+Remplacer la valeur par votre identifiant ROMEO en minuscules (la valeur
+d’exemple est refusée). Les dossiers distants sont placés sous
+`/scratch_p/<identifiant>` ; l’identifiant vient de `HPC_FOREST_ROMEO_USER` ou de
+l’option `--romeo-user`. Le job utilise un Python ROMEO déjà installé avec les
+dépendances de Forest : par défaut
+`/scratch_p/<identifiant>/hpc-forest-localmodels-20261015-r1/venv-r3/bin/python`,
+modifiable avec `--remote-python`.
 
 `preparation.json` décrit les empreintes des entrées, les ressources proposées
 et les paramètres du futur lancement. Le modèle et l’effort sont figés dans

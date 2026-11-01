@@ -1,4 +1,9 @@
-"""One explicitly authorized Luna MAX smoke; no historical campaign admission."""
+"""One explicitly authorized Luna MAX smoke; no historical campaign admission.
+
+Remote roots live under /scratch_p/<login>: set HPC_FOREST_ROMEO_USER to your ROMEO login,
+also to restart the worker of an already prepared smoke. Inside a SLURM job the job's user is
+used when the variable is unset.
+"""
 from __future__ import annotations
 
 import argparse
@@ -44,7 +49,25 @@ PILOTS = {SCOPE: ("matmul", 4, "hpc-forest-r1-pilot-"),
           LEGACY_FOREST_SCOPE: ("2023-count", None, "hpc-forest-r1-mother-forest-"),
           CONVERSATION_SCOPE: ("2023-count", None, "hpc-forest-r1-mother-forest-"),
           FOREST_SCOPE: ("2023-count", None, "hpc-forest-r1-mother-forest-")}
-OFFICIAL_SHARED_ROOT = "/gpfs/scratch/user/hpc-forest-native-matrix-20261015-r1-launchfix1"
+OFFICIAL_SHARED_NAME = "hpc-forest-native-matrix-20261015-r1-launchfix1"
+
+
+def romeo_user() -> str:
+    """ROMEO login owning the smoke directories: HPC_FOREST_ROMEO_USER, else the SLURM job user."""
+    job = os.environ.get("SLURM_JOB_USER") or os.environ.get("USER", "")
+    job = job if os.environ.get("SLURM_JOB_ID") else ""
+    user = os.environ.get("HPC_FOREST_ROMEO_USER") or job
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user):
+        raise InfrastructureError("Set HPC_FOREST_ROMEO_USER to your lowercase ROMEO login")
+    return user
+
+
+def scratch_root(name: str) -> str:
+    return f"/scratch_p/{romeo_user()}/{name}"
+
+
+def official_shared_root() -> str:
+    return f"/gpfs/scratch/{romeo_user()}/{OFFICIAL_SHARED_NAME}"
 
 
 def depth_contract(trials_per_role: int, wall_seconds: int, token_budget: int | None, *, completion=False) -> dict:
@@ -117,7 +140,7 @@ def validate_depth_plan(plan: dict) -> None:
     session = plan.get("session_id")
     scope = plan.get("scope")
     if (scope not in DEPTH_SCOPES or not isinstance(session, str) or not re.fullmatch(r"[a-f0-9]{32}", session)
-            or plan.get("remote_root") != "/scratch_p/user/" + PILOTS[scope][2] + session):
+            or plan.get("remote_root") != scratch_root(PILOTS[scope][2] + session)):
         raise InfrastructureError("The depth plan must name its own random session and remote root")
     expected = (forest_contract(plan.get("wall_seconds"), persistent=scope in CONVERSATION_SCOPES,
                                pairwise=scope == FOREST_SCOPE) if scope in FOREST_SCOPES else
@@ -140,7 +163,7 @@ def validate_depth_plan(plan: dict) -> None:
     for key, relative in (("preparation_manifest", "prepared/prepared-manifest.json"),
                           ("statement", "statements/2023.txt")):
         item = plan.get(key, {})
-        if (not isinstance(item, dict) or item.get("path") != OFFICIAL_SHARED_ROOT + "/" + relative
+        if (not isinstance(item, dict) or item.get("path") != official_shared_root() + "/" + relative
                 or not isinstance(item.get("sha256"), str)
                 or not re.fullmatch(r"[a-f0-9]{64}", item["sha256"])):
             raise InfrastructureError("The depth plan must pin its frozen official " + key)
@@ -255,7 +278,7 @@ def authorize(path: Path, required: set[str], *, allow_running_completion=False)
         raise InfrastructureError("The receipt must explicitly cover the separate completion budget")
     root = PurePosixPath(plan["remote_root"])
     channel = PurePosixPath(value["channel"])
-    if (root != PurePosixPath("/scratch_p/user") / (prefix + session)
+    if (root != PurePosixPath(scratch_root(prefix + session))
             or channel.parent.parent != root or channel.name != "mailbox"
             or not re.fullmatch(r"results-[0-9]+", channel.parent.name)):
         raise InfrastructureError("The smoke channel is not owned by this session")

@@ -3,8 +3,12 @@
 Un clone de la branche courante contient le produit, ses exemples, ses tests
 et sa documentation. Les campagnes personnelles, registres SQLite, résultats,
 journaux, sauvegardes et répertoires de travail sont exclus du contenu publié.
-Les anciens commits Git sont conservés ; leurs versions antérieures peuvent
-encore contenir des archives.
+Depuis le 1er novembre 2026, la branche et le tag publiés ne contiennent plus
+`experiments/`, `evidence/` ni `artifacts/` : ces dossiers ont été retirés des
+anciens commits et leurs auteurs les conservent localement. Les commits d'avant
+cette réécriture peuvent rester accessibles sur GitHub par leur empreinte tant
+que GitHub ne les a pas purgés. Un clone antérieur à cette date doit être
+remplacé par un nouveau clone, sans `git pull` ni push depuis l'ancien.
 
 Pour télécharger uniquement la révision actuelle, utiliser le clonage léger :
 
@@ -12,8 +16,8 @@ Pour télécharger uniquement la révision actuelle, utiliser le clonage léger 
 git clone --depth 1 https://github.com/Gotman08/hpc-forest-r1.git
 ```
 
-Cette commande laisse les anciennes révisions sur GitHub et récupère le produit
-courant avec ses exemples et sa documentation.
+Cette commande récupère le produit courant avec ses exemples et sa
+documentation, sans les révisions antérieures.
 
 ## Premier lancement
 

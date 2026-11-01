@@ -14,6 +14,7 @@ from hpc_forest.core import InfrastructureError, file_digest
 def load_tool(name, monkeypatch):
     tools = Path(__file__).resolve().parents[1] / "tools"
     monkeypatch.syspath_prepend(str(tools))
+    monkeypatch.setenv("HPC_FOREST_ROMEO_USER", "user")
     spec = importlib.util.spec_from_file_location(name + "_depth_test", tools / (name + ".py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -35,9 +36,9 @@ def depth_plan(smoke):
             "max_depth": 0, "binary_tree": {"enabled": False},
             "historical_candidates_imported": False, "created_at": time.time(),
             "remote_root": "/scratch_p/user/hpc-forest-r1-depth-" + session,
-            "preparation_manifest": {"path": smoke.OFFICIAL_SHARED_ROOT +
+            "preparation_manifest": {"path": smoke.official_shared_root() +
                                      "/prepared/prepared-manifest.json", "sha256": "b" * 64},
-            "statement": {"path": smoke.OFFICIAL_SHARED_ROOT + "/statements/2023.txt",
+            "statement": {"path": smoke.official_shared_root() + "/statements/2023.txt",
                           "sha256": "c" * 64},
             **smoke.depth_contract(16, 1800, 1500000)}
 
@@ -85,6 +86,18 @@ def test_finish_started_scope_declares_final_calls_without_token_limits(smoke, d
     assert depth_plan["mother_calls"] == 3 and depth_plan["postprocess_missions"] == 1
     assert depth_plan["maximum_calls_including_repairs"] == 198
     assert smoke.worker_lifetime_seconds(smoke.FINISH_SCOPE, depth_plan) is None
+
+
+def test_depth_plan_roots_belong_to_the_configured_login(smoke, depth_plan, monkeypatch):
+    smoke.validate_depth_plan(depth_plan)
+    monkeypatch.setenv("HPC_FOREST_ROMEO_USER", "other")
+    with pytest.raises(InfrastructureError, match="own random session and remote root"):
+        smoke.validate_depth_plan(depth_plan)
+    monkeypatch.setenv("HPC_FOREST_ROMEO_USER", "user")
+    manifest = depth_plan["preparation_manifest"]
+    manifest["path"] = manifest["path"].replace("/gpfs/scratch/user/", "/gpfs/scratch/other/")
+    with pytest.raises(InfrastructureError, match="frozen official preparation_manifest"):
+        smoke.validate_depth_plan(depth_plan)
 
 
 def test_running_finish_authorization_can_outlive_start_window_but_cannot_start_expired(

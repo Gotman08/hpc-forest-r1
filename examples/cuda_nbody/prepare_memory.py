@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
+import re
 import shlex
 import shutil
 import tarfile
@@ -17,7 +19,9 @@ from hpc_forest.memory.contract import POLICY
 from hpc_forest.model_skills import policy
 
 SCOPE = "cuda-nbody-luna-max-memory-v1"
-STATEMENT = """Optimize the supplied one-step N-body CUDA kernel for one NVIDIA GH200 on ROMEO ARM.
+LOGIN = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+RUNTIME = "hpc-forest-localmodels-20261015-r1/venv-r3/bin/python"
+STATEMENT ="""Optimize the supplied one-step N-body CUDA kernel for one NVIDIA GH200 on ROMEO ARM.
 All optimizations must be written as actual source files by the models and evaluated by the controller.
 The only measurement allocation is one GPU and four CPU cores. C++17 device code is compiled with
 NVRTC CUDA 12.6.3 for the actual GPU architecture, without a global fast-math option.
@@ -50,7 +54,14 @@ Original user source, supplied as data:
 """
 
 
-def prepare(source, destination, repository, *, wall_seconds=1800, plan_review_calls=2):
+def prepare(source, destination, repository, *, romeo_user, remote_python=None, wall_seconds=1800,
+            plan_review_calls=2):
+    if not isinstance(romeo_user, str) or not LOGIN.fullmatch(romeo_user):
+        raise ValueError("romeo_user must be a lowercase ROMEO login")
+    scratch = "/scratch_p/" + romeo_user
+    remote_python = remote_python or scratch + "/" + RUNTIME
+    if not remote_python.startswith("/"):
+        raise ValueError("remote_python must be an absolute path on ROMEO")
     source, destination, repository = source.resolve(strict=True), destination.resolve(), repository.resolve(strict=True)
     original = source.read_text(encoding="utf8")
     if original.count("__global__ void nbody_step_naive(") != 1 or "int main()" not in original:
@@ -78,7 +89,7 @@ def prepare(source, destination, repository, *, wall_seconds=1800, plan_review_c
     for name in ("pilot.py", "cuda_evaluator.py"):
         shutil.copyfile(example / name, payload / name)
     session = uuid.uuid4().hex
-    remote = "/scratch_p/user/hpc-forest-cuda-memory-" + session
+    remote = scratch + "/hpc-forest-cuda-memory-" + session
     statement = STATEMENT + original
     config = copy.deepcopy(DEFAULT)
     config.update(problem="cuda-nbody", method="H", backend="codex", skills=policy(),
@@ -126,8 +137,7 @@ def prepare(source, destination, repository, *, wall_seconds=1800, plan_review_c
             if path.is_file():
                 tar.add(path, arcname=path.relative_to(payload).as_posix(), recursive=False)
     q = shlex.quote
-    remote_python = "/scratch_p/user/hpc-forest-localmodels-20261015-r1/venv-r3/bin/python"
-    command = "\n".join([
+    command ="\n".join([
         "set -euo pipefail", "export PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1",
         'test -n "${CUDA_VISIBLE_DEVICES:-}"', "test ! -e " + q(remote),
         "printf '%s  %s\\n' " + file_digest(archive) + " " + q(remote + ".tar.gz") + " | sha256sum -c -",
@@ -159,7 +169,16 @@ if __name__ == "__main__":
     parser.add_argument("--wall-seconds", type=int, default=1800)
     parser.add_argument("--plan-review-calls", type=int, default=2,
                         help="Budgeted critique turns before research; use 0 for a comparison without critique")
+    parser.add_argument("--romeo-user", default=os.environ.get("HPC_FOREST_ROMEO_USER"),
+                        help="ROMEO login owning /scratch_p/<login> (default: HPC_FOREST_ROMEO_USER)")
+    parser.add_argument("--remote-python",
+                        help="ROMEO Python with Forest's dependencies (default: /scratch_p/<login>/" + RUNTIME + ")")
     args = parser.parse_args()
-    value = prepare(args.source, args.output, args.repository, wall_seconds=args.wall_seconds,
+    if not LOGIN.fullmatch(args.romeo_user or ""):
+        parser.error("Set HPC_FOREST_ROMEO_USER or pass --romeo-user with your lowercase ROMEO login")
+    if args.remote_python and not args.remote_python.startswith("/"):
+        parser.error("--remote-python must be an absolute path on ROMEO")
+    value = prepare(args.source, args.output, args.repository, romeo_user=args.romeo_user,
+                    remote_python=args.remote_python, wall_seconds=args.wall_seconds,
                     plan_review_calls=args.plan_review_calls)
     print(json.dumps({key: value[key] for key in ("artifact", "session_id", "payload_sha256", "allocation_submitted")}))

@@ -95,7 +95,7 @@ class CodexBackend:
         selected = mission_identity(config, mission)
         executable = shutil.which(config["codex"]["executable"])
         if not executable:
-            raise InfrastructureError("Codex executable unavailable; run hpc-forest doctor")
+            raise InfrastructureError("Codex executable unavailable; run hpc-forest-r1 doctor")
         logs = root / "logs" / mission.id
         logs.mkdir(parents=True, exist_ok=True)
         response = logs / "agent-result.json"

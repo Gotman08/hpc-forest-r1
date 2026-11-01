@@ -27,8 +27,10 @@ def test_fresh_cuda_memory_payload_has_original_source_and_exact_validator(tmp_p
     (optimizer / "cuda_test_harness/CMakeLists.txt").write_text("# never executed by preparation\n")
     destination = tmp_path / "prepared"
     options = {} if review is None else {"plan_review_calls": review}
-    state = prepare(source, destination, repo, wall_seconds=1800, **options)
+    state = prepare(source, destination, repo, romeo_user="user", wall_seconds=1800, **options)
     assert state["allocation_submitted"] is False
+    assert state["remote_root"].startswith("/scratch_p/user/hpc-forest-cuda-memory-")
+    assert "/scratch_p/user/hpc-forest-localmodels-20261015-r1/venv-r3/bin/python" in state["batch_command"]
     assert source.read_text(encoding="utf8") == original
     payload = destination / "payload"
     assert (payload / "validation/original.cu").read_text(encoding="utf8") == original
@@ -50,4 +52,15 @@ def test_fresh_cuda_memory_payload_has_original_source_and_exact_validator(tmp_p
         assert "project/src/hpc_forest/memory/store.py" in archive.getnames()
         assert not any("experiments/" in name or "registry.sqlite3" in name for name in archive.getnames())
     with pytest.raises(FileExistsError):
-        prepare(source, destination, repo)
+        prepare(source, destination, repo, romeo_user="user")
+
+
+def test_cuda_preparation_needs_a_romeo_login_and_an_absolute_runtime(tmp_path):
+    repo = Path(__file__).resolve().parents[1]
+    prepare = runpy.run_path(str(repo / "examples/cuda_nbody/prepare_memory.py"))["prepare"]
+    destination = tmp_path / "prepared"
+    for options in ({"romeo_user": None}, {"romeo_user": ""}, {"romeo_user": "../x"},
+                    {"romeo_user": "Upper"}, {"romeo_user": "user", "remote_python": "venv/bin/python"}):
+        with pytest.raises(ValueError):
+            prepare(tmp_path / "missing.cu", destination, repo, **options)
+        assert not destination.exists()  # Refused before any input is read or folder created.

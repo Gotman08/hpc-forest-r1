@@ -1,4 +1,7 @@
-"""Prepare a fresh local payload; neither submits a job nor calls a model."""
+"""Prepare a fresh local payload; neither submits a job nor calls a model.
+
+Remote paths live under /scratch_p/<login>: set HPC_FOREST_ROMEO_USER to your ROMEO login.
+"""
 from __future__ import annotations
 
 import argparse
@@ -15,12 +18,13 @@ from native_smoke import (
     FOREST_SCOPE,
     MODEL,
     OFFICIAL_SCOPE,
-    OFFICIAL_SHARED_ROOT,
     PILOTS,
     SCOPE,
     adaptive_contract,
     depth_contract,
     forest_contract,
+    official_shared_root,
+    scratch_root,
     validate_depth_plan,
 )
 
@@ -72,10 +76,13 @@ def main():
     scope = FOREST_SCOPE if args.mother_trees else ADAPTIVE_SCOPE if adaptive else FINISH_SCOPE if args.depth_comparison else OFFICIAL_SCOPE if official else SCOPE
     project = Path(__file__).resolve().parent.parent
     session = uuid.uuid4().hex
+    try:
+        remote_root = scratch_root(PILOTS[scope][2] + session)
+    except InfrastructureError as exc:
+        parser.error(str(exc))
     prefix = "official-forest-" if args.mother_trees else "official-adaptive-" if adaptive else "official-depth-" if args.depth_comparison else "official-count-" if official else "luna-smoke-"
     destination = project / "artifacts" / (prefix + session[:8])
     destination.mkdir(exist_ok=False)
-    remote_root = "/scratch_p/user/" + PILOTS[scope][2] + session
     plan = {"scope": scope, "session_id": session, "model": MODEL, "effort": EFFORT,
             "subject": args.subject, "child_missions": 8 if official else 4, "mother_calls": 2,
             "wall_seconds": 1800 if official else 900, "token_budget": 1500000, "seed": 23,
@@ -100,7 +107,7 @@ def main():
     if official:
         prepared = project / "artifacts/official-prepared-manifest.json"
         statement = project / "artifacts/official-2023-statement.txt"
-        shared = OFFICIAL_SHARED_ROOT
+        shared = official_shared_root()
         plan["preparation_manifest"] = {"path": shared + "/prepared/prepared-manifest.json",
                                         "sha256": file_digest(prepared)}
         plan["statement"] = {"path": shared + "/statements/2023.txt", "sha256": file_digest(statement)}

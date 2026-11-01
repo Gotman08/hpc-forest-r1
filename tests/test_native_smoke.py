@@ -15,6 +15,37 @@ smoke = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(smoke)
 
 
+@pytest.fixture(autouse=True)
+def romeo_user(monkeypatch):
+    monkeypatch.setenv("HPC_FOREST_ROMEO_USER", "user")
+
+
+def test_romeo_login_comes_from_the_environment_or_the_slurm_job(monkeypatch):
+    assert smoke.scratch_root("x") == "/scratch_p/user/x"
+    assert smoke.official_shared_root() == "/gpfs/scratch/user/" + smoke.OFFICIAL_SHARED_NAME
+    monkeypatch.setenv("SLURM_JOB_ID", "1")
+    monkeypatch.setenv("SLURM_JOB_USER", "login")
+    for value in ("../x", "a/b", "Upper", "-x", "user "):
+        monkeypatch.setenv("HPC_FOREST_ROMEO_USER", value)
+        with pytest.raises(InfrastructureError, match="HPC_FOREST_ROMEO_USER"):
+            smoke.romeo_user()  # An invalid explicit login never falls back to the job user.
+    monkeypatch.delenv("HPC_FOREST_ROMEO_USER")
+    assert smoke.romeo_user() == "login"
+    monkeypatch.delenv("SLURM_JOB_USER")
+    monkeypatch.setenv("USER", "other")
+    assert smoke.romeo_user() == "other"
+    monkeypatch.delenv("SLURM_JOB_ID")
+    with pytest.raises(InfrastructureError, match="HPC_FOREST_ROMEO_USER"):
+        smoke.romeo_user()  # Outside a job, a workstation account is never assumed.
+
+
+def test_refuse_a_smoke_owned_by_another_login(receipt, monkeypatch):
+    path, _ = receipt
+    monkeypatch.setenv("HPC_FOREST_ROMEO_USER", "other")
+    with pytest.raises(InfrastructureError, match="not owned by this session"):
+        smoke.authorize(path, {smoke.SCOPE})
+
+
 @pytest.fixture
 def receipt(tmp_path):
     session = "a" * 32

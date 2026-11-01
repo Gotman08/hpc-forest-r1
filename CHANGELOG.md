@@ -12,6 +12,15 @@
   campagnes, résultats et journaux conservés localement et ignorés par Git.
 - Licence MIT pour le code propre de Forest (fichier `LICENSE` et métadonnées
   du paquet).
+- Outils de test ROMEO et exemple CUDA sans identifiant personnel codé en dur :
+  le compte vient de `HPC_FOREST_ROMEO_USER` (outils : à défaut, utilisateur du
+  job SLURM ; exemple CUDA : option `--romeo-user`, et `--remote-python` pour son
+  interpréteur ROMEO). La variable sert aussi à relancer le worker d'un test déjà
+  préparé. Commande `hpc-forest-r1` corrigée dans l'exemple matmul et dans le
+  message d'erreur Codex.
+- Historique Git réécrit le 1er novembre 2026 : `experiments/`, `evidence/` et
+  `artifacts/` retirés de tous les commits publiés. Les clones antérieurs doivent
+  être remplacés par un nouveau clone, sans `git pull` ni push depuis l'ancien.
 - Démarrage sans données préchargées vérifié et clonage léger documenté.
 - Démonstration GIF du produit et guides de contribution et de distribution.
 - Thème sombre par défaut, bouton clair/sombre disponible sur tous les écrans

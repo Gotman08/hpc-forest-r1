@@ -21,9 +21,9 @@ def forest_native(monkeypatch):
             "max_depth": 0, "binary_tree": {"enabled": False},
             "historical_candidates_imported": False, "created_at": 0,
             "remote_root": "/scratch_p/user/hpc-forest-r1-mother-forest-" + session,
-            "preparation_manifest": {"path": smoke.OFFICIAL_SHARED_ROOT +
+            "preparation_manifest": {"path": smoke.official_shared_root() +
                                      "/prepared/prepared-manifest.json", "sha256": "b" * 64},
-            "statement": {"path": smoke.OFFICIAL_SHARED_ROOT + "/statements/2023.txt", "sha256": "c" * 64},
+            "statement": {"path": smoke.official_shared_root() + "/statements/2023.txt", "sha256": "c" * 64},
             **smoke.forest_contract(1800)}
     return smoke, plan
 

@@ -26,7 +26,9 @@ test("CPU profile constraints survive editing and appear before launch",()=>{
   const summary=validationSummary({required:values.execution_validation,
     allocation:{cpu:{model:"Actual <CPU>"},status:"passed",allowed_cpus:[0],physical_cores:1,sockets:[0]}});
   assert.match(summary,/32 Gio/);
-  assert.match(summary,/Actual &lt;CPU&gt;/);
+  // The recorded-evidence JSON also contains the escaped model: check the row itself.
+  assert.match(summary,/<div><dt>CPU observé<\/dt><dd>Actual &lt;CPU&gt;<\/dd><\/div>/);
+  assert(!summary.includes("<CPU>"));
 });
 
 test("blank optional hardware fields do not rewrite historical contracts",()=>{

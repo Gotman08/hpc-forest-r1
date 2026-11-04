@@ -18,6 +18,7 @@ HOSTS = "Research hosts must be explicit lowercase DNS names"
 ROLES = "roles must be a nonempty subset of A..E"
 RECIPE = "The node harness expects a model backend, not the recipe demonstration"
 REPEAT = "ollama.repeat_last_n must be an integer in [-1,context_tokens]"
+TARGET = "forest.target_description must be text of at most 6000 characters"
 POOL = [{"model": MODEL, "reasoning_effort": EFFORT},
         {"model": "gpt-6.1-sol", "reasoning_effort": "max"}]
 DELETE = object()
@@ -146,6 +147,10 @@ MESSAGES = [
      "schedule.integrations_per_cycle is outside its allowed range"),
     ("mother", {"schedule.integrations_per_cycle": 0.0},
      "schedule.integrations_per_cycle must be an integer"),
+    ("hard", {"forest.target_description": "x" * 6001}, TARGET),
+    ("mother", {"forest.target_description": "x" * 6001}, TARGET),
+    ("hard", {"forest.target_description": None}, TARGET),
+    ("mother", {"forest.target_description": ["EPYC 7713"]}, TARGET),
     ("hard", {"protocol.build": []}, "protocol.build must be a nonempty argument array"),
     ("hard", {"protocol.benchmark": ["{binary}", 96]},
      "protocol.benchmark must be a nonempty argument array"),
@@ -324,6 +329,9 @@ ACCEPTED = [
     ("hard", {"budget.search_slots": None, "budget.tokens": None, "budget.mission_tokens": None}),
     ("hard", {"protocol.benchmark_verify": ["{binary}", "8"]}),
     ("mother", {}),
+    ("hard", {"forest.target_description": ""}),
+    ("hard", {"forest.target_description": "x" * 6000}),
+    ("mother", {"forest.target_description": "EPYC 7713, 2 x 64 cores; measured on EPYC 9654"}),
     # An empty corpus is no corpus, and a section without "enabled" is disabled.
     ("research", {"harness.research.corpus": ""}),
     ("ollama", {"harness.enabled": DELETE, "harness.max_attempts": 9}),

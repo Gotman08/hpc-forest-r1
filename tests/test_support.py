@@ -239,21 +239,6 @@ def test_pipeline_complete_reads_the_final_g_only_after_a_complete_assembly():
         pipeline_complete({"status": "complete"}, {"status": ["confirmed"]})
 
 
-@pytest.fixture
-def mother_setup(tmp_path, db):
-    worktree = tmp_path / "tree"
-    (worktree / "src").mkdir(parents=True)
-    (worktree / "src" / "main.c").write_text("int main(void) { return 0; }\n")
-    controller = SimpleNamespace(
-        db=db, root=tmp_path / "campaign", statement="official facts",
-        config={"codex": {"session_id": "a" * 32, "model": "fixture", "reasoning_effort": "max",
-                          "mailbox_dir": str(tmp_path / "mailbox")}},
-    )
-    mission = SimpleNamespace(worktree=str(worktree), epoch=1)
-    context = {"deadline": time.time() + 600, "generation_deadline": time.time() + 300}
-    return controller, mission, context
-
-
 def test_mother_phases_are_cached_and_accounted_without_replaying_calls(mother_setup, db, monkeypatch):
     controller, mission, context = mother_setup
     requests = []

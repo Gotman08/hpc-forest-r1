@@ -2,7 +2,7 @@
 import pytest
 
 from hpc_forest.core import InfrastructureError
-from hpc_forest.mother import render_plan, validated_plan
+from hpc_forest.mother import INVESTIGATION_SCHEMA, plan_for, render_plan, validated_plan
 from hpc_forest.mother_review import review_messages, revise
 
 
@@ -45,6 +45,24 @@ def test_generation_announces_the_same_text_limit(phase, roles, choose_trees):
             check_strings(schema["items"])
 
     check_strings(rendered["schema"])
+
+
+@pytest.mark.parametrize("field", INVESTIGATION_SCHEMA["required"])
+@pytest.mark.parametrize("length", [20_000, 20_001])
+def test_investigation_report_text_boundary(mother_setup, monkeypatch, field, length):
+    # plan_for checks the report itself; the schema bound alone does not reject a reply.
+    controller, mission, context = mother_setup
+    report = dict.fromkeys(INVESTIGATION_SCHEMA["required"], "Measured evidence")
+    report[field] = "x" * length
+    monkeypatch.setattr("hpc_forest.mother.mailbox.publish_request", lambda *_: "a" * 64)
+    monkeypatch.setattr("hpc_forest.mother.mailbox.wait_response", lambda *_: {
+        "usage": {"token_accounting": "exact", "tokens": 17, "llm_calls": 1}, "data": report})
+    result = plan_for(controller, mission, context, "investigation")
+    if length <= 20_000:
+        assert (result["status"], result["plan"]) == ("complete", report)
+    else:
+        assert result["status"] == "invalid_model_plan" and "plan" not in result
+        assert result["error"] == "Mother returned an invalid investigation report"
 
 
 def test_review_can_return_a_twenty_thousand_character_objective():

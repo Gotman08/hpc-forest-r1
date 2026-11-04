@@ -44,6 +44,7 @@ from hpc_forest.active_snapshot import freeze
 from hpc_forest.active_state import apply
 from hpc_forest.core import canonical, digest
 from hpc_forest.registry import Registry
+from hpc_forest.search import Search
 
 # A v5 engine record (protections without reserved_seconds or unrelated_admissions,
 # an implicit closing, a null report id) plus an unknown key: all round-trip untouched.
@@ -168,6 +169,18 @@ def test_children_are_plan_trees_then_decided_trees(registry):
     save(registry, 1, current)
     assert children(registry, 1) == [{"role": "T1"}, {"role": "T2"}]
     assert imports(registry, 1, "T2") == ["x"] and imports(registry, 1, "T1") == []
+
+
+def test_unstarted_budget_counts_decided_trees_without_a_trial_in_the_epoch(db):
+    search = Search(db)
+    search.ask(search.initialize(1, "T2", 23), ["T2"], 1, "base", 1, "unused",
+               db.reserve("search", "T2"))
+    current = {"children": [{"role": "T1", "experiment_budget_seconds": 12},
+                            {"role": "T2", "experiment_budget_seconds": 30}, {"role": "T3"}]}
+    # T2 started a trial and T3 promised no budget; a trial counts only in its own epoch.
+    assert active_state._unstarted_seconds(db, 1, current) == 12
+    assert active_state._unstarted_seconds(db, 2, current) == 42
+    assert active_state._unstarted_seconds(db, 1, {"children": []}) == 0
 
 
 def test_raw_read_only_connection_reads_the_same_record(registry, tmp_path):

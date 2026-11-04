@@ -31,6 +31,9 @@ from hpc_forest.registry import Registry
 from hpc_forest.search.binary import SearchExhausted
 
 FIXTURE = Path(__file__).with_name("fixtures") / "scheduler_traces.json"
+# spy() records a lifecycle call only when its caller's module is listed here. List every
+# module the schedulers delegate lifecycle calls to: moving a call elsewhere drops it from the
+# trace and fails the comparison although behaviour is unchanged.
 SCHEDULERS = {"hpc_forest.forest_scheduler", "hpc_forest.active_scheduler",
               "hpc_forest.research_nodes"}
 KEYS = ("research_scheduler:", "research_pending:", "active_unavailable:",

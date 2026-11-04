@@ -43,6 +43,7 @@ from .core import (
     atomic_json,
     baseline_experiment,
     digest,
+    evaluation_cache_key,
     local_target_id,
     protected_manifest,
     verify_protected,
@@ -562,9 +563,7 @@ class Controller:
         commit, tree_hash = commit_candidate(
             Path(mission.worktree), mission.id, mission.base_commit
         )
-        key = digest(
-            {"tree": tree_hash, "protocol": self.db.get("protocol_id"), "epoch": mission.epoch}
-        )
+        key = evaluation_cache_key(tree_hash, self.db.get("protocol_id"), mission.epoch)
         cached = self.db.cached(key)
         if cached:
             self.db.event(

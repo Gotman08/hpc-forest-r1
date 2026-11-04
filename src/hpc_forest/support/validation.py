@@ -1,4 +1,7 @@
-"""Reject ambiguous or non-finite numbers at configuration and accounting boundaries."""
+"""Reject ambiguous or non-finite numbers at configuration and accounting boundaries.
+
+Also evidence-ID lists (unique_ids): distinct strings, each allowed or of bounded length.
+"""
 
 from __future__ import annotations
 

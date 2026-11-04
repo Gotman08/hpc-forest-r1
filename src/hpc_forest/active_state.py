@@ -21,6 +21,13 @@ def _new_role(db, epoch, current, prefix):
                              and r[len(prefix):].isdigit()] or [0]) + 1)
 
 
+def _unstarted_seconds(db, epoch, current):
+    """The budget promised to created trees that have not started a trial in this epoch."""
+    return sum(c.get("experiment_budget_seconds", 0) for c in current["children"]
+               if not db.one("SELECT id FROM trials WHERE epoch=? AND role=? LIMIT 1",
+                             (epoch, c["role"])))
+
+
 def measured_source(db, epoch, identity):
     """Only final, correct, measured programs can seed trees or an integration."""
     row = db.one("SELECT * FROM trials WHERE id=? AND epoch=? AND state<>'pending'", (identity, epoch))
@@ -79,8 +86,7 @@ def _action(db, epoch, current, action, decision_id, snapshot):
         if guarded(db):
             controls = (["@analyst:" + role] if kind == "branch" else []) + ["@mother"]
             review_cost = forecast_independent(db, controls)["candidate_work_seconds"]
-            unstarted = sum(c.get("experiment_budget_seconds", 0) for c in current["children"]
-                            if not db.one("SELECT id FROM trials WHERE epoch=? AND role=? LIMIT 1", (epoch, c["role"])))
+            unstarted = _unstarted_seconds(db, epoch, current)
             required = max(estimate["next_work_seconds"], estimate["candidate_work_seconds"] + review_cost) + unstarted
             if (estimate["remaining_seconds"] is not None
                     and estimate["remaining_seconds"] < estimate["reserve_seconds"] + required):
@@ -123,8 +129,7 @@ def _refinement(db, epoch, current, action, decision_id):
         if child.get("kind") == "refinement" and child.get("base_source_id") == source["id"]:
             return {"existing_tree": child["role"], "base_source_id": source["id"]}
     estimate = forecast_independent(db, [action["tree"]])
-    unstarted = sum(c.get("experiment_budget_seconds", 0) for c in current["children"]
-                    if not db.one("SELECT id FROM trials WHERE epoch=? AND role=? LIMIT 1", (epoch, c["role"])))
+    unstarted = _unstarted_seconds(db, epoch, current)
     if (not estimate["can_admit"] or estimate["remaining_seconds"] is not None
             and estimate["remaining_seconds"] < estimate["reserve_seconds"] + estimate["next_work_seconds"] + unstarted):
         raise InfrastructureError("No budget for the measured continuation before final refinement and confirmation")

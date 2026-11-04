@@ -5,6 +5,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from test_codex_mailbox import LESSON, LESSONS, UNSEEN, logged, memory
 
 from hpc_forest.core import CandidateRejected, InfrastructureError, Mission
 from hpc_forest.memory.contract import empty_read
@@ -266,16 +267,7 @@ def test_unknown_integration_source_is_rejected(tmp_path):
 USAGE = ["backend", "llm_calls", "model", "model_digest", "server_version", "seconds",
          "prompt_eval_count", "eval_count", "total_duration", "load_duration", "eval_duration",
          "done_reason"]
-LESSONS = ["memory_lessons", "rejected_memory_lessons"]
-LESSON = {"claim": "Blocking helped", "evidence_ids": ["known"], "applicability": "same target",
-          "next_experiment": "larger tile"}
-UNSEEN = {"index": 1, "reason": "Lesson references unseen or unrelated evidence"}
 OUTSIDE = "Local model attempted to write outside allowed source paths"
-
-
-def memory():
-    return {"enabled": True, "max_result_characters": 6000, "remaining_reads": 1,
-            "evidence_ids": ["known"]}
 
 
 def reply(server, **changes):
@@ -283,10 +275,6 @@ def reply(server, **changes):
     data = {**json.loads(server["response"]["message"]["content"]), **changes}
     server["response"]["message"]["content"] = json.dumps(data)
     return data
-
-
-def logged(root):
-    return sorted(path.name for path in (root / "logs" / "trial").iterdir())
 
 
 @pytest.mark.parametrize("action", ["memory", "research"])

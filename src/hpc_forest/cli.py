@@ -15,10 +15,11 @@ from .controller import Controller, create_workspace
 from .core import ForestError, atomic_json
 from .forest import model_selected
 from .knowledge import Knowledge, serve_mcp
+from .model_skills import policy as skills_policy
 from .pilot import execute, prepare
 from .registry import Registry
 from .reporting import package, report
-from .support.budgets import FINISH_STARTED, adaptive
+from .support.budgets import FINISH_STARTED, adaptive, pipeline_complete
 from .toolchain import compiler_identity
 
 
@@ -37,8 +38,8 @@ def complete_local(controller, root: Path) -> dict:
         record_timing(controller.db, "archive", time.time() - started)
         state = controller.status()
         done["final_g_confirmation"] = state.get("final_g_confirmation")
-        done["pipeline_complete"] = ((state.get("postprocess") or {}).get("status") == "complete"
-                                     and (done["final_g_confirmation"] or {}).get("status") in {"confirmed", "rejected"})
+        done["pipeline_complete"] = pipeline_complete(state.get("postprocess"),
+                                                      done["final_g_confirmation"])
         if model_selected(controller.config):
             done["forest_plan"] = state["forest_plan"]
             tried = {row["role"] for row in controller.db.rows("SELECT role FROM trials WHERE epoch=?",
@@ -179,8 +180,6 @@ def _duration(config: dict, seconds: float) -> None:
 
 
 def _mother_trees(config: dict) -> None:
-    from .model_skills import policy as skills_policy
-
     config["forest"] = {"policy": "mother", "conversation": "persistent", "integration": "pairwise",
                         "plan_review_calls": 2}
     config["skills"] = skills_policy()

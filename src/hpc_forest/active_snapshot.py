@@ -5,9 +5,9 @@ import json
 
 from .active_analysis import packet
 from .active_closure_evidence import packet as closure_packet
-from .active_contract import VERSION, settings
 from .active_forest import children, imports, lifecycle, state
 from .active_lifecycle import guarded, hypotheses
+from .active_settings import VERSION, settings
 from .core import baseline_experiment, digest
 from .evolution_archive import view as diversity_view
 from .exploration_context import summarize

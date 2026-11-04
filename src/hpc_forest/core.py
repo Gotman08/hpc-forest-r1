@@ -256,6 +256,11 @@ def baseline_experiment(epoch) -> str:
     return f"baseline-e{epoch}"
 
 
+def evaluation_cache_key(tree_hash: str, protocol_id: str | None, epoch: int) -> str:
+    """The persisted key that finds a search evaluation of the same tree, protocol and epoch."""
+    return digest({"tree": tree_hash, "protocol": protocol_id, "epoch": epoch})
+
+
 def mission_parent(mission: dict, snapshot: dict) -> str:
     """The program a trial started from: its parent, else its base source, else the baseline.
 

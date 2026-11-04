@@ -6,8 +6,8 @@ import json
 
 from hpc_forest.memory.contract import active as memory_active
 
-from . import active_analysis
 from .active_analysis import CITATION, citation_exposed, citation_schema, exposed_pages
+from .active_analysis import schema as analysis_schema
 from .active_settings import DEFAULT, MODES, VERSION, enabled, settings
 from .core import ForestError, InfrastructureError
 from .forest import persistent_mother
@@ -20,7 +20,6 @@ from .observer_contract import (
     schema_for,
     validate_response,
 )
-from .observer_contract import empty_read as empty_read
 from .support.validation import require_integer, unique_ids
 
 ANALYST_SYSTEM = """You are the analyst of ONE active HPC Forest research tree.
@@ -235,7 +234,7 @@ def decision_schema(final_call=False, payload=None):
 
 def rendered(kind, payload):
     code = kind == "analyst" and "code_packet" in payload
-    schema = ((active_analysis.schema(payload["must_finish"], payload) if code else schema_for(payload["must_finish"]))
+    schema = ((analysis_schema(payload["must_finish"], payload) if code else schema_for(payload["must_finish"]))
               if kind == "analyst" else decision_schema(payload["must_finish"], payload))
     system = ANALYST_SYSTEM if kind == "analyst" else MOTHER_SYSTEM
     if code:

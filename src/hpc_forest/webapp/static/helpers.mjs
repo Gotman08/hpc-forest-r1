@@ -1,7 +1,9 @@
 export const escapeHTML = value => String(value ?? "").replace(/[&<>"']/g, c =>
   ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 // Markup is HTML that may be inserted as is. html`` escapes every other value it interpolates,
-// joins arrays and drops null, undefined and false; 0 stays "0".
+// joins arrays and drops null, undefined and false; 0 stays "0". Escaping protects text and
+// double-quoted attribute values only: every interpolated attribute value sits inside double
+// quotes, and tag or attribute-name positions hold only constants or html`` fragments.
 export class Markup extends String {}
 export const trusted = value => value instanceof Markup ? value : new Markup(value ?? "");
 const fill = value => value instanceof Markup ? value : Array.isArray(value) ? value.map(fill).join("") :

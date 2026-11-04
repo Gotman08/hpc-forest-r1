@@ -26,6 +26,7 @@ from .core import (
     atomic_json,
     baseline_experiment,
     digest,
+    evaluation_cache_key,
     expand_command,
     file_digest,
     run_process,
@@ -217,7 +218,7 @@ class Evaluator:
         verify_protected(self.root / "trusted", self.manifest)
         ensure_clean(worktree, commit)
         tree_hash = git(worktree, "rev-parse", "HEAD^{tree}")
-        cache_key = digest({"tree": tree_hash, "protocol": self.protocol_id, "epoch": epoch})
+        cache_key = evaluation_cache_key(tree_hash, self.protocol_id, epoch)
         outcome = Outcome("pending", commit=commit, tree_hash=tree_hash, cache_key=cache_key)
         history = self.root / "logs" / f"e{epoch}" / experiment / phase
         attempt = f"attempt-{len(list(history.glob('attempt-*'))) + 1:03d}"

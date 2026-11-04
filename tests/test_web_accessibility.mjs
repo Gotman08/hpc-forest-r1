@@ -31,6 +31,8 @@ test("Navigation links keep a name when narrow layouts hide their text, and mark
   assert.equal(settings.class, "nav-link active");
 });
 
+// shell() renders the dark-theme toggle; syncTheme in app.mjs sets its name, title and label for the
+// current theme after every shell render. Node cannot import app.mjs: check that by hand in a browser.
 test("The theme toggle is named by its visible label and describes its action in a title", () => {
   const html = page("shell:project");
   const toggle = tags(html).find(t => t["data-action"] === "toggle-theme");
@@ -78,7 +80,10 @@ test("Trial tabs are wired to their panel and the selected tab labels it", () =>
   }
 });
 
-test("Trees are named groups, the selected trial is current, and trial changes are announced", () => {
+// The app never passes a selected node to missionView: selectTrial in app.mjs sets .selected, aria-current
+// and the #trial-status text when a trial opens. Node cannot import app.mjs: check that by hand in a
+// browser. This test pins the markup those updates rely on.
+test("Trees are named groups, a node passed as selected is current, and #trial-status precedes #trial-panel", () => {
   const html = page("missionView:running");
   const all = tags(html);
   assert(all.filter(t => t.tag === "svg" && t.class === "tree-svg").every(t => t.role === "group" && t["aria-label"]));
@@ -87,6 +92,9 @@ test("Trees are named groups, the selected trial is current, and trial changes a
   const status = all.find(t => t.id === "trial-status");
   assert.equal(status.role, "status");
   assert.equal(status.class, "sr-only");
+  // showTrialTab re-renders #trial-panel: a status region inside it would lose its announcements.
+  const at = html.indexOf('id="trial-status"');
+  assert(at !== -1 && at < html.indexOf('id="trial-panel"'));
   assert(!tags(page("missionView:confirmed")).some(t => t["aria-current"] === "true"));
 });
 

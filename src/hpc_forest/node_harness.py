@@ -22,6 +22,7 @@ from .core import (
     InfrastructureError,
     atomic_json,
     digest,
+    evaluation_cache_key,
     protected_manifest,
     verify_protected,
 )
@@ -378,10 +379,8 @@ class _Episode:
     def duplicate(self, source_digest, tree_hash):
         duplicate_of = self.seen.get(source_digest)
         if not duplicate_of and (self.root / "registry.sqlite3").is_file():
-            cache_key = digest(
-                {"tree": tree_hash, "protocol": self.context["protocol_id"],
-                 "epoch": self.mission.epoch}
-            )
+            cache_key = evaluation_cache_key(tree_hash, self.context["protocol_id"],
+                                             self.mission.epoch)
             db = Registry(self.root / "registry.sqlite3")
             try:
                 cached = db.cached(cache_key)

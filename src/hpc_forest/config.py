@@ -1,3 +1,11 @@
+"""Campaign configuration: DEFAULT, the legacy defaults of finite profiles, and validation.
+
+config_from_data merges a supplied configuration over DEFAULT, after giving a finite legacy
+profile its historical lifecycle. validate keeps the historical order of the checks, so the
+first violation decides the message: config_schema holds the per-field constraints and the
+cross-field conditions whose message falls among them, the other cross-field rules are stages
+here, and several sections are checked by their own modules.
+"""
 from __future__ import annotations
 
 import copy
@@ -14,7 +22,7 @@ from .compatibility import require_current
 from .config_schema import REPEAT, check, check_budget
 from .core import ForestError
 from .forest import persistent_mother, validate_forest
-from .model_policy import EFFORT, MODEL, require_identity
+from .model_policy import EFFORT, MODEL, generator_pool, require_identity
 from .model_skills import validate_settings as validate_skills
 from .submission import validate_submission
 from .support.budgets import (
@@ -158,8 +166,6 @@ def validate(c: dict) -> None:
 
 
 def _generators(c: dict) -> None:
-    from .model_policy import generator_pool
-
     codex = c.get("codex", {})
     if "generator_pool" in codex:
         generator_pool(codex)

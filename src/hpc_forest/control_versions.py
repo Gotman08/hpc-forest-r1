@@ -1,6 +1,6 @@
 """Freeze decision/data contracts so an engine upgrade cannot silently alter a run."""
-from .active_contract import VERSION as ACTIVE_VERSION
-from .active_contract import enabled
+from .active_settings import VERSION as ACTIVE_VERSION
+from .active_settings import enabled
 from .compatibility import require_current
 from .core import InfrastructureError
 from .diagnostics_contract import VERSION as DIAGNOSTICS_VERSION

@@ -20,6 +20,7 @@ from hpc_forest.core import (
     ForestError,
     InfrastructureError,
     baseline_experiment,
+    evaluation_cache_key,
     mission_parent,
     mission_provenance,
     text_digest,
@@ -29,7 +30,12 @@ from hpc_forest.memory.contract import ID_LENGTH, LESSON_SCHEMA, READ_SCHEMA, id
 from hpc_forest.mother import PLANNING_SOURCE_CHARACTERS, plan_for
 from hpc_forest.ollama_backend import OllamaBackend
 from hpc_forest.search.diagnostics import diagnostics, trial_generator
-from hpc_forest.support.budgets import OBSERVE_TOKENS, generation_deadline, search_deadline
+from hpc_forest.support.budgets import (
+    OBSERVE_TOKENS,
+    generation_deadline,
+    pipeline_complete,
+    search_deadline,
+)
 from hpc_forest.support.sources import MAX_SOURCE_BYTES, SourceLimitExceeded, source_snapshot
 from hpc_forest.support.validation import (
     positive_number,
@@ -210,6 +216,27 @@ def test_deadlines_keep_campaign_search_and_queue_limits():
     assert generation_deadline(context, 100, now=500) == 600
     assert generation_deadline({"deadline": 1000}, 600, now=500) == 1000
     assert generation_deadline({"deadline": 1000, "generation_deadline": 1200}) == 1000
+
+
+@pytest.mark.parametrize("postprocess", [None, {}, {"mission_id": "G1"}, {"status": "running"},
+                                         {"status": "complete"}])
+@pytest.mark.parametrize("final_g", [None, {}, {"status": None}, {"status": "pending"},
+                                     {"status": "confirmed"}, {"status": "rejected"}])
+def test_a_pipeline_completes_with_its_final_assembly_and_a_final_g_verdict(postprocess, final_g):
+    expected = postprocess == {"status": "complete"} and final_g in (
+        {"status": "confirmed"}, {"status": "rejected"})
+    assert pipeline_complete(postprocess, final_g) is expected
+
+
+def test_pipeline_complete_reads_the_final_g_only_after_a_complete_assembly():
+    # Like the three copies it replaced, a malformed record raises instead of reading as incomplete.
+    assert pipeline_complete({"status": "running"}, ["not a record"]) is False
+    with pytest.raises(AttributeError):
+        pipeline_complete({"status": "complete"}, ["not a record"])
+    with pytest.raises(AttributeError):
+        pipeline_complete("complete", None)
+    with pytest.raises(TypeError, match="unhashable"):
+        pipeline_complete({"status": "complete"}, {"status": ["confirmed"]})
 
 
 @pytest.fixture
@@ -462,6 +489,15 @@ def test_text_digest_hashes_the_utf8_bytes_of_text():
         "cb7466fa2ca9c9fb4599eab0f98177aa4ee729b159f8ee138963189cdb4cffe8")
     with pytest.raises(UnicodeEncodeError):
         text_digest("\ud800")
+
+
+@pytest.mark.parametrize("arguments,text", [
+    (("4b825dc6", "pé", 2), '{"epoch":2,"protocol":"pé","tree":"4b825dc6"}'),
+    (("t", None, 1), '{"epoch":1,"protocol":null,"tree":"t"}'),
+])
+def test_the_evaluation_cache_key_hashes_sorted_compact_utf8_json(arguments, text):
+    # Registries keep this key to recognise a duplicate program: never reformat it.
+    assert evaluation_cache_key(*arguments) == hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 @pytest.mark.parametrize("value,expected", [

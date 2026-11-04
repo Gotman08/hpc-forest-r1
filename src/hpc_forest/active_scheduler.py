@@ -11,8 +11,8 @@ from hpc_forest.search.binary import SearchExhausted
 
 from . import active_control as controls
 from . import active_lifecycle as lifecycle
-from .active_contract import enabled, settings
 from .active_forest import children, closing, protections, state
+from .active_settings import enabled, settings
 from .active_snapshot import watermark
 from .adaptive_budget import admit, record_timing
 from .core import BudgetExhausted, ForestError, InfrastructureError, baseline_experiment

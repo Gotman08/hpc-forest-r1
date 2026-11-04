@@ -14,7 +14,8 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from hpc_forest.search.policy import make_algorithm, settings
+from hpc_forest.search.policy import make_algorithm
+from hpc_forest.search.policy import settings as search_settings
 
 from ..codex_mailbox import initialize_channel
 from ..codex_worker import Worker
@@ -22,7 +23,7 @@ from ..core import FileLock, InfrastructureError, atomic_json, file_digest
 from ..execution_validation import allocation_evidence
 from ..model_runtime import authenticate
 from ..request_pool import RequestPool
-from ..support.budgets import FINISH_STARTED, OBSERVE_TOKENS
+from ..support.budgets import FINISH_STARTED, OBSERVE_TOKENS, pipeline_complete
 from .runner_support import (
     SharedFiles,
     export_view,
@@ -52,8 +53,8 @@ def control(root: Path):
             phase(root, "confirming")
             best = controller.confirm()
             status = controller.status()
-            complete = ((status.get("postprocess") or {}).get("status") == "complete"
-                        and (status.get("final_g_confirmation") or {}).get("status") in {"confirmed", "rejected"})
+            complete = pipeline_complete(status.get("postprocess"),
+                                         status.get("final_g_confirmation"))
             if not complete:
                 raise InfrastructureError("The final assembly or confirmation is incomplete")
             report(root / "campaign")
@@ -123,7 +124,8 @@ def supervise(root: Path):
                         dsh_settings=launch.get("dsh_romeo"), check_catalog=True)
     phase(root, "preparing", model=launch["model"], effort=launch["effort"], **auth)
     config = prepare_project(root, launch)
-    make_algorithm(settings(config))  # Fail before initialization if optional dependencies are missing.
+    # Fail before initialization if optional dependencies are missing.
+    make_algorithm(search_settings(config))
     create_workspace(root / "campaign", config, root / "source", root / "validation")
     initialize_channel(root / "campaign/mailbox", launch["session_id"], os.environ["SLURM_JOB_ID"],
                        model=launch["model"], effort=launch["effort"], generators=launch.get("generator_pool"))

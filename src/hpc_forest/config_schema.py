@@ -1,11 +1,13 @@
 """Per-field configuration constraints as ordered Draft 2020-12 schema parts.
 
 config.validate applies each part at the position of the historical checks it
-replaces; cross-field rules and the delegated validators stay in Python. The
-first violation decides the message, so key order inside every node matters:
-properties before required, ordered allOf, never additionalProperties (it walks
-a set). Every node that can fail carries its message in "x-message"; a missing
-required key reports the message of its property.
+replaces. The delegated validators stay in Python, and so do the cross-field
+rules, except the "if" conditions whose message falls among a part's checks
+(recipe roles, enumeration cycles). The first violation decides the message, so
+key order inside every node matters: properties before required, ordered allOf,
+never additionalProperties (it walks a set). Every node that can fail carries
+its message in "x-message"; a missing required key reports the message of its
+property.
 
 Only this module's validator reads the parts: "integer" is exactly int and
 "number" exactly int or float (never bool), the "finite" format rejects NaN,

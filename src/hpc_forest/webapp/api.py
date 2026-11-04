@@ -1,4 +1,8 @@
-"""Loopback HTTP API for the first application slice, with no implicit execution."""
+"""Application factory of the loopback HTTP API, with no implicit execution.
+
+create_app builds the services, adds the LocalBoundary middleware, maps AppError and OSError
+to JSON errors, includes the routers of webapp/routes and serves the static assets.
+"""
 from __future__ import annotations
 
 import asyncio

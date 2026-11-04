@@ -18,6 +18,12 @@ const PRIMITIVE = new Set(["validationSummary", "validationControls", "remoteMis
 const output = (name, view) => render({innerHTML:""}, PRIMITIVE.has(name.split(":")[0]) ? trusted(view) : view).innerHTML;
 const rendered = (text, options) => corpus(text, options).map(([name, view, hasText]) =>
   [name, output(name, view(m)), hasText]);
+// Escaping protects text and double-quoted attribute values only. Each attribute name in a start tag
+// has no value or a double-quoted one: an unquoted value or an interpolated name lets text add attributes.
+const startTag = /^<[a-zA-Z][\w-]*(?:\s+[\w:-]+(?:="[^"]*")?)*\s*\/?>$/;
+const checkStartTags = (name, page) => {
+  for (const tag of page.match(/<[a-zA-Z](?:[^>"]|"[^"]*")*>/g) ?? []) assert.match(tag, startTag, name + " " + tag);
+};
 
 test("Hostile text is escaped exactly once in every view, identifiers and counts included", () => {
   for (const options of [{}, {ids:true, empty:true}]) {
@@ -26,6 +32,7 @@ test("Hostile text is escaped exactly once in every view, identifiers and counts
       assert(!page.includes('data-x="1"'), name);
       for (const twice of ["&amp;lt;", "&amp;quot;", "&amp;#39;", "&amp;amp;"]) assert(!page.includes(twice), name);
       if (hasText) assert(page.includes("&lt;x-evil"), name);
+      checkStartTags(name, page);
     }
   }
   const results = new Map(rendered(HOSTILE, {ids:true}).map(([name, page]) => [name, page]));
@@ -35,6 +42,7 @@ test("Hostile text is escaped exactly once in every view, identifiers and counts
 
 test("Benign text leaves no escaped markup outside preformatted evidence", () => {
   for (const [name, page] of rendered(BENIGN, {empty:true})) {
+    checkStartTags(name, page);
     // safeJSON is the escaped content of a <pre>, so its quotes are text.
     const text = name === "safeJSON" ? "" : page.replace(/<pre[^>]*>[\s\S]*?<\/pre>/g, "");
     for (const escaped of ["&lt;", "&gt;", "&quot;", "&#39;", "&amp;"]) assert(!text.includes(escaped), name);
@@ -138,15 +146,21 @@ test("The binding guard catches shadowed imports and the renamed renderer", () =
 
 test("Static modules keep one HTML sink and escape by default", () => {
   const trust = /trusted\((?!paths\[|validationSummary\(|validationControls\(|remoteMissionView\()/;
+  const sink = /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write(?:ln)?|setHTMLUnsafe|parseHTMLUnsafe|DOMParser|srcdoc|createContextualFragment)\b/;
   for (const [file, source] of sources) {
     assert.deepEqual(bindingProblems(source), [], file);
     if (file !== "helpers.mjs") {
-      assert.doesNotMatch(source, /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/, file);
+      assert.doesNotMatch(source, sink, file);
       assert.doesNotMatch(source, /\bescapeHTML\b/, file);
+      // Only html`` and trusted() build Markup: a new Markup( elsewhere would be one more trust point.
+      assert.doesNotMatch(source, /\bMarkup\b/, file);
       // Arrays of markup are interpolated directly; only html`` itself joins them.
       assert(!source.includes('.join("")'), file);
     }
     assert.doesNotMatch(source, trust, file);
+    // An interpolated attribute value sits inside double quotes, where escaping protects it. The check
+    // reads every template literal, URLs included: build a query string by concatenation instead.
+    assert.doesNotMatch(source, /[\w-]=\$\{/, file);
     const markup = file === "icons.mjs" ? source.replace(/const paths = \{[\s\S]*?\n\};/, "") : source;
     assert.doesNotMatch(markup, /["']<[a-z!/]/i, file);
   }

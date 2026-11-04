@@ -11,6 +11,7 @@ import sqlite3
 from pathlib import Path
 
 from hpc_forest.search.diagnostics import diagnostics, trial_generator
+from hpc_forest.support.budgets import pipeline_complete
 from hpc_forest.support.spreadsheet import inert_row
 
 from ..active_forest import NAME as ACTIVE_FOREST
@@ -180,8 +181,7 @@ class Campaigns:
         decisions = _values(active.get("decisions"))
         final_g = m.get("final_g_confirmation") or {}
         postprocess = m.get("postprocess") or {}
-        pipeline_complete = (postprocess.get("status") == "complete"
-                             and final_g.get("status") in {"confirmed", "rejected"})
+        complete = pipeline_complete(postprocess, final_g)
         return {
             "id": identifier, "kind": "campaign", "name": record["name"], "state": state,
             "mission_id": record.get("mission_id"), "project_id": record.get("project_id"),
@@ -206,7 +206,7 @@ class Campaigns:
             "seconds": optimized, "reference_seconds": reference,
             "speedup": reference / optimized if confirmed else None,
             "best_confirmed": best, "final_g_status": final_g.get("status"),
-            "pipeline_complete": pipeline_complete,
+            "pipeline_complete": complete,
             "trees": trees, "trial_count": data["trial_count"],
             "truncated": data["trial_count"] > len(trials),
             "integrations": [t for t in trials if not _research(t)],
@@ -218,7 +218,7 @@ class Campaigns:
             "budget": m.get("adaptive_budget"),
             "events": [{**row, "payload": decoded(row["payload"], {})} for row in data["events"]],
             "downloads": {
-                "code": confirmed and pipeline_complete
+                "code": confirmed and complete
                     and (Path(record["source_root"]) / "submission.zip").is_file(),
                 "report": (Path(record["source_root"]) / "report/rapport.md").is_file(),
                 "csv": data["trial_count"] <= len(trials),

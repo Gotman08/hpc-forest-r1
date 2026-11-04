@@ -22,6 +22,12 @@ def mandatory_final_g(config: dict) -> bool:
     return config.get("completion", {}).get("confirm_final_g", False)
 
 
+def pipeline_complete(postprocess: dict | None, final_g: dict | None) -> bool:
+    """The final assembly is complete and the final G confirmation reached a verdict."""
+    return ((postprocess or {}).get("status") == "complete"
+            and (final_g or {}).get("status") in {"confirmed", "rejected"})
+
+
 def time_driven(config: dict) -> bool:
     return config["schedule"]["cycles"] is None
 

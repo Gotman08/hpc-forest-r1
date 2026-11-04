@@ -1,4 +1,8 @@
-"""Atomic publication on the destination filesystem, with durable file contents."""
+"""Atomic publication on the destination filesystem, with durable file contents.
+
+Also Windows extended-length paths and their plain drive or UNC form (plain_text,
+plain_path), and detection of symbolic links and directory junctions (is_link).
+"""
 from __future__ import annotations
 
 import json

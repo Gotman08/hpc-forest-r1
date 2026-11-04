@@ -1,6 +1,10 @@
 """Steps shared by both research schedulers: one node, the initial wave, a setup failure.
 
-generate_node is the only code that runs on worker threads; it never touches SQLite.
+generate_node is the only function here that runs on a worker thread, and it never uses
+controller.db. The backend it calls opens its own short-lived registry connections on that
+thread: the Codex mailbox's persistent-Mother check, investigation grants, and the node
+harness's duplicate-cache and memory reads. Opening a writable Registry briefly takes the
+write lock.
 """
 from __future__ import annotations
 
@@ -67,11 +71,12 @@ def wave_interrupted(db, epoch_id):
             and not db.get(f"research_initial_dispatch:{epoch_id}"))
 
 
-def prepare_wave(controller, epoch, roles, empty):
+def prepare_wave(controller, epoch, roles, missing_context):
     """Admit all N trees together and prepare every context before any generation.
 
-    A wave admission failure propagates untouched. A setup failure, or `empty` for a
-    tree without context, abandons the whole wave: no partial forest is dispatched.
+    A wave admission failure propagates untouched. A setup failure, or `missing_context`
+    raised for a tree without context, abandons the whole wave: no partial forest is
+    dispatched.
     """
     db = controller.db
     slots = db.reserve_research_wave(roles, 0)
@@ -81,12 +86,12 @@ def prepare_wave(controller, epoch, roles, empty):
         for role in roles:
             mission, context, slot = controller._new_mission(role, epoch, slots[role])
             if not context:
-                raise empty
+                raise missing_context
             batch.append((mission, context, slot))
     except (ForestError, OSError, ValueError):
         controller.search.recover_pending()
         for slot in slots.values():
-            db.settle_tokens(slot, 0)
+            release(db, slot)
         raise
     return batch
 

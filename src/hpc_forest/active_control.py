@@ -14,9 +14,10 @@ from . import codex_mailbox as mailbox
 from . import diagnostics_contract
 from .active_analysis import source_page
 from .active_analysis import validate as validate_analysis
-from .active_contract import VERSION, rendered, settings, validate_decision
+from .active_contract import rendered, validate_decision
 from .active_forest import save as save_forest
 from .active_forest import state
+from .active_settings import VERSION, settings
 from .active_snapshot import freeze, watermark
 from .active_state import apply
 from .adaptive_budget import admit, record_timing

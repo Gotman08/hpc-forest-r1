@@ -7,7 +7,7 @@ from pathlib import Path
 
 from hpc_forest.search.binary import enabled
 
-from .core import Mission, baseline_experiment, digest
+from .core import Mission, baseline_experiment, evaluation_cache_key
 from .registry import Registry
 
 
@@ -74,13 +74,7 @@ def measured_observations(db: Registry, root: Path, mission: Mission) -> dict:
             "raw_logs": _logs(root, outcome),
         }
         if outcome["status"] == "duplicate" and outcome.get("tree_hash"):
-            key = digest(
-                {
-                    "tree": outcome["tree_hash"],
-                    "protocol": db.get("protocol_id"),
-                    "epoch": row["epoch"],
-                }
-            )
+            key = evaluation_cache_key(outcome["tree_hash"], db.get("protocol_id"), row["epoch"])
             cached = db.cached(key)
             if cached is not None:
                 item["duplicate_of"] = {

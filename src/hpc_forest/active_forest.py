@@ -6,7 +6,9 @@ plan. The record stays the stored plain dict, legacy shapes included: the TypedD
 document it. NotRequired keys are absent until a writer adds them, and '| None' is a
 stored null.
 """
-# No 'from __future__ import annotations': it would mark every TypedDict key required.
+# No 'from __future__ import annotations': TypedDict would then not see Required and NotRequired,
+# so every key would follow its class's total and the total=False classes would lose their
+# Required keys.
 import json
 from typing import Any, Literal, NotRequired, Required, TypedDict
 

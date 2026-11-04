@@ -1,6 +1,12 @@
 """Import graph guards: no cycle, ordered layers and only listed function-level imports.
 
 Also light entry points, the web-layer boundary and call-time lookup of replaced names.
+docs/ARCHITECTURE.md describes these rules in its section 'Dépendances internes'.
+
+Single-definition tests: a module split out of a larger one keeps its few dependencies and
+the old import paths of its names; every consumer of a consolidated helper or constant holds
+the one definition; and test_consolidated_rules_keep_one_spelling finds no re-typed copy of
+a consolidated rule.
 """
 import ast
 import importlib
@@ -384,22 +390,26 @@ def test_mailbox_identity_unstarted_results_and_evidence_ids_have_one_definition
     assert integration_contract.id_list is contract.id_list
     assert integration_contract.ID_LENGTH is contract.ID_LENGTH
     assert active_contract.require_conclusion is observer_contract.require_conclusion
-    assert active_contract.empty_read is observer_contract.empty_read  # kept import path
 
 
 def test_hashes_predicates_and_trial_projections_have_one_definition():
     from hpc_forest import (
+        cli,
+        controller,
         core,
         dsh_romeo,
+        evaluator,
         harness_research,
+        node_harness,
+        observations,
         proposal_contract,
         reliability,
         reporting,
     )
     from hpc_forest.memory import retrieval, store
     from hpc_forest.search import diagnostics
-    from hpc_forest.support import redirects, sources, validation
-    from hpc_forest.webapp import campaigns
+    from hpc_forest.support import budgets, redirects, sources, validation
+    from hpc_forest.webapp import campaigns, remote_runner
 
     assert graph()["hpc_forest.support.redirects"] == set()
     assert external("hpc_forest.support.redirects") <= sys.stdlib_module_names
@@ -411,6 +421,10 @@ def test_hashes_predicates_and_trial_projections_have_one_definition():
         assert module.mission_provenance is core.mission_provenance
     for module in (reporting, campaigns):
         assert module.trial_generator is diagnostics.trial_generator
+    for module in (controller, evaluator, node_harness, observations):
+        assert module.evaluation_cache_key is core.evaluation_cache_key
+    for module in (cli, campaigns, remote_runner):
+        assert module.pipeline_complete is budgets.pipeline_complete
 
 
 def test_baseline_ids_and_native_log_events_have_one_definition():
@@ -454,6 +468,9 @@ def test_consolidated_rules_keep_one_spelling():
         return [(name, line.strip()) for name, text in texts.items()
                 for line in text.splitlines() if test(line)]
 
+    def constants(nodes) -> set:
+        return {node.value if isinstance(node, ast.Constant) else None for node in nodes}
+
     # One persisted experiment-ID format; worktree directory names are a separate layout.
     assert [name for name, line in found(lambda line: "baseline-e" in line)
             if '"worktrees"' not in line] == ["hpc_forest.core"]
@@ -468,7 +485,9 @@ def test_consolidated_rules_keep_one_spelling():
                                             "hpc_forest.performance_evidence"}
     assert [line for name, line in bounds if name == "hpc_forest.memory.contract"] == [
         "ID_LENGTH = 160"]
-    literals, text_hashes = [], []
+    # The fields of the persisted evaluation cache key; the verdicts of the final G confirmation.
+    cache_fields, verdict_names = {"tree", "protocol", "epoch"}, {"confirmed", "rejected"}
+    literals, text_hashes, cache_keys, verdicts = [], [], [], []
     for name, text in texts.items():
         for node in ast.walk(ast.parse(text)):
             if isinstance(node, ast.Constant) and node.value in {"finish-started", "observe-only"}:
@@ -477,8 +496,18 @@ def test_consolidated_rules_keep_one_spelling():
                   and "sha256" in {getattr(node.func, "attr", None), getattr(node.func, "id", None)}
                   and getattr(node.args[0].func, "attr", None) == "encode"):
                 text_hashes.append(name)
+            elif isinstance(node, ast.Dict) and constants(node.keys) == cache_fields:
+                cache_keys.append(name)
+            elif isinstance(node, ast.Set) and constants(node.elts) == verdict_names:
+                verdicts.append(name)
     # Policy names outside error messages.
     assert set(literals) == {"hpc_forest.support.budgets"}
+    assert cache_keys == ["hpc_forest.core"]
+    # pipeline_complete, then two checks that keep their own form: observer_snapshot negates the
+    # rule without `or {}` (a stored null raises AttributeError) and reporting checks the final G
+    # alone.
+    assert sorted(verdicts) == ["hpc_forest.observer_snapshot", "hpc_forest.reporting",
+                                "hpc_forest.support.budgets"]
     # core.digest, core.text_digest and the catalogue binding (JSON with its own separators);
     # the standalone contract tool cannot import core.
     assert sorted(name for name in text_hashes if name != "hpc_forest.contracts") == [
@@ -555,16 +584,13 @@ def short(name: str) -> str:
 
 
 # Every function-level internal import, keyed by (importing module, enclosing function, imported
-# module), never by line, with a one-line reason (R4): an entry point, process role or subcommand;
-# a Mother, Codex, live-control or memory-guided stack kept off `import hpc_forest.cli`;
-# `import hpc_forest.config` kept free of search, numpy and treequest; or a decision deferred to
-# the config area. Hoist any other one.
-DEFERRED = "deferred to the config area"
+# module), never by line, with a one-line reason: an entry point, process role or subcommand; a
+# Mother, Codex, live-control or memory-guided stack kept off `import hpc_forest.cli`; or modules
+# kept off `import hpc_forest.config`, measured in a fresh interpreter. Hoist any other one, and
+# any whose module the importer already loads, unless it looks up a CALL_TIME name.
 NATIVE = "native launchers import the matrix validators without the Codex worker stack"
 ROLES = "process roles: this module's worker role never loads the controller or reporting"
 ALLOWED_LAZY = {
-    ("cli", "_mother_trees", "model_skills"):
-        "subcommand option; model_skills is already loaded, so the cli area may hoist it",
     ("cli", "_observe", "observer_snapshot"):
         "observe subcommands; `import hpc_forest.cli` loads neither stage (test_cli)",
     ("cli", "_observe", "tree_observer"):
@@ -575,12 +601,16 @@ ALLOWED_LAZY = {
         "subcommand; looks up pilot.prepare_suite at call time, as test_cli replaces it",
     ("completion", "integrate_memory", "integration_policy"):
         "memory-guided campaigns only; its selection turns load Mother and the Codex mailbox",
-    ("config", "_generators", "model_policy"): DEFERRED,
-    ("config", "_ollama", "ollama_backend"): DEFERRED,
-    ("config", "validate", "active_contract"): DEFERRED,
-    ("config", "validate", "diagnostics_contract"): DEFERRED,
-    ("config", "validate", "evolution_archive"): DEFERRED,
-    ("config", "validate", "execution_validation"): DEFERRED,
+    ("config", "_ollama", "ollama_backend"):
+        "keeps `import hpc_forest.config` free of the registry, memory, sqlite3 and HTTP/TLS",
+    ("config", "validate", "active_contract"):
+        "keeps `import hpc_forest.config` free of the active, analyst and observer contracts",
+    ("config", "validate", "diagnostics_contract"):
+        "keeps `import hpc_forest.config` free of the registry, sqlite3 and platform",
+    ("config", "validate", "evolution_archive"):
+        "keeps `import hpc_forest.config` free of the archive, its source contexts and gitops",
+    ("config", "validate", "execution_validation"):
+        "keeps `import hpc_forest.config` free of the allocation probes and platform",
     ("config", "validate", "search.policy"):
         "keeps `import hpc_forest.config` free of hpc_forest.search, numpy and treequest",
     ("controller", "Controller.__init__", "codex_mailbox"):
@@ -619,13 +649,13 @@ def test_function_level_imports_are_allowlisted():
 # Layers, lowest first. A module imports only its own layer (the graph stays acyclic) or lower
 # ones; module-level, function-level and parent-package edges count alike. Importing any
 # hpc_forest.search module runs search/__init__ (Registry, numpy, treequest), so layers 0-4 never
-# import search (R7). A new module goes at or above the highest layer it imports, and at or below
+# import search. A new module goes at or above the highest layer it imports, and at or below
 # every module importing it.
 LEVELS = (
     # Core, storage and support, model identity and runtime, wire formats, documentation and
     # diagnostic collectors. The webapp package is a docstring and project_protocol a
-    # standard-library script copied next to frozen projects: the only webapp modules imported
-    # from outside hpc_forest.webapp (R6).
+    # standard-library script copied next to frozen projects: the only webapp modules that code
+    # outside hpc_forest.webapp may import.
     ("foundations", """
         hpc_forest app_authorization codex_conversation compatibility contracts core
         diagnostic_collectors diagnostic_compiler diagnostic_cuda diagnostic_evidence
@@ -685,8 +715,9 @@ def test_layers():
         f"{name} (imports up to L{level})" for name, level in missing.items())
     gone = sorted(LAYERS.keys() - edges.keys())
     assert not gone, "LEVELS lists modules that do not exist: " + ", ".join(gone)
-    # The only imports of hpc_forest.webapp from outside it (R6) reach these two foundations.
-    assert LAYERS["webapp"] == LAYERS["webapp.project_protocol"] == 0, "keep both at layer 0 (R6)"
+    # Code outside hpc_forest.webapp may import only these two webapp modules, both foundations.
+    assert LAYERS["webapp"] == LAYERS["webapp.project_protocol"] == 0, (
+        "keep both at layer 0: code outside hpc_forest.webapp imports them")
     upward = sorted(f"{layer(name)} imports {layer(target)}" for name, targets in edges.items()
                     for target in targets if LAYERS[target] > LAYERS[name])
     assert not upward, "imports from a lower layer into a higher one:\n" + "\n".join(upward)

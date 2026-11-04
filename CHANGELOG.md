@@ -10,7 +10,9 @@
   laisser son score absent : ses résultats ne mesurent pas la métrique annoncée.
   Le pilote installe maintenant `CudaEvaluator` dans `hpc_forest.evaluator`, dont
   `create_evaluator` sert le contrôleur et le harnais, et s'arrête avant toute
-  mesure si ce n'est pas lui qui serait utilisé.
+  mesure si ce n'est pas lui qui serait utilisé. Le README de l'exemple décrit
+  l'ajout de `jsonschema` et de ses cinq dépendances à son runtime ROMEO, dans
+  un job sur un nœud `armgpu`.
 - Application : le suivi d'une mission ROMEO lit `progress.json` en entier,
   page par page. Au-delà de 1000 lignes, il n'en lisait que le début ; une
   campagne longue, terminée, restait donc « en cours » et chaque nouvelle

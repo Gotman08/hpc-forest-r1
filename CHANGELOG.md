@@ -19,8 +19,16 @@
   préparé. Commande `hpc-forest-r1` corrigée dans l'exemple matmul et dans le
   message d'erreur Codex.
 - Historique Git réécrit le 1er novembre 2026 : `experiments/`, `evidence/` et
-  `artifacts/` retirés de tous les commits publiés. Les clones antérieurs doivent
-  être remplacés par un nouveau clone, sans `git pull` ni push depuis l'ancien.
+  `artifacts/` retirés de tous les commits publiés.
+- Historique Git réécrit le 4 novembre 2026 : identifiant ROMEO de l'auteur et
+  nom de son dossier personnel Windows remplacés par `user` dans toutes les
+  versions des fichiers. Le dépôt GitHub a été recréé avec `main` et le tag
+  `archives-forest-20261026` seulement ; aucun commit des anciens historiques
+  n'y est plus accessible. La publication GitHub « Archives des expériences
+  Forest — 26 octobre 2026 » et ses 7 fichiers ont été supprimés avec l'ancien
+  dépôt ; leur propriétaire en garde des copies vérifiées par SHA-256. Les
+  clones antérieurs à cette recréation doivent être remplacés par un nouveau
+  clone, sans `git pull` ni `git push` depuis l'ancien.
 - Démarrage sans données préchargées vérifié et clonage léger documenté.
 - Démonstration GIF du produit et guides de contribution et de distribution.
 - Thème sombre par défaut, bouton clair/sombre disponible sur tous les écrans

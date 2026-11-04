@@ -1,6 +1,9 @@
 # Migration vers Forest 0.2
 
-Point de retour complet : `4f6bd15f011511fb7ea93b1ac939aca2f9a81e56`.
+Point de retour : `1f669e9965f5206ff072c7ae63ab019a5a4ce458`, dernier commit de
+la 0.1. Comme tout l'historique publié, il ne contient plus `experiments/`,
+`evidence/` ni `artifacts/`, que leur propriétaire conserve localement ; ses
+tests qui lisent ces dossiers échouent sans eux.
 Les campagnes et résultats existants restent en place. L'application consulte
 les registres sans désérialiser leurs checkpoints TreeQuest.
 

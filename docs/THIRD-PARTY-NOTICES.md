@@ -29,9 +29,11 @@ juridique exhaustive de toutes les dépendances transitives et bibliothèques
 binaires. Les distributions Python conservent leurs propres notices.
 
 TabPFN ne fait plus partie des dépendances ni du paquet courant. Son code
-d'intégration et ses essais sont conservés dans l'archive de retrait ; cette
-archive n'est pas incluse dans la wheel. Les conditions applicables à une
-reproduction historique doivent être examinées avec son environnement d'origine.
+d'intégration reste dans l'historique publié, jusqu'au point de retour de la
+[migration](MIGRATION-0.2.md) ; l'archive de retrait et les données de ses
+essais sont conservées localement par leur propriétaire, hors du dépôt publié
+et de la wheel. Les conditions applicables à une reproduction historique
+doivent être examinées avec son environnement d'origine.
 
 Les programmes importés, sujets de concours, jeux de données, documents et
 résultats gardent leurs provenances et droits propres. Les inclure dans un

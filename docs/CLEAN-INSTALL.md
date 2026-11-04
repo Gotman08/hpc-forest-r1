@@ -3,12 +3,16 @@
 Un clone de la branche courante contient le produit, ses exemples, ses tests
 et sa documentation. Les campagnes personnelles, registres SQLite, résultats,
 journaux, sauvegardes et répertoires de travail sont exclus du contenu publié.
-Depuis le 1er novembre 2026, la branche et le tag publiés ne contiennent plus
-`experiments/`, `evidence/` ni `artifacts/` : ces dossiers ont été retirés des
-anciens commits et leurs auteurs les conservent localement. Les commits d'avant
-cette réécriture peuvent rester accessibles sur GitHub par leur empreinte tant
-que GitHub ne les a pas purgés. Un clone antérieur à cette date doit être
-remplacé par un nouveau clone, sans `git pull` ni push depuis l'ancien.
+L'historique Git publié a été réécrit deux fois. Le 1er novembre 2026,
+`experiments/`, `evidence/` et `artifacts/` ont été retirés de tous les
+commits ; leur propriétaire conserve ces dossiers localement.
+Le 4 novembre 2026, son identifiant ROMEO et le nom de son dossier personnel
+Windows ont été remplacés par `user` dans toutes les versions des fichiers,
+puis le dépôt GitHub a été recréé avec `main` et le tag
+`archives-forest-20261026` seulement : aucun commit des anciens historiques n'y
+est plus accessible, même par son empreinte. Un clone antérieur à cette
+recréation doit être remplacé par un nouveau clone, sans `git pull` ni
+`git push` depuis l'ancien.
 
 Pour télécharger uniquement la révision actuelle, utiliser le clonage léger :
 

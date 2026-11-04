@@ -4,6 +4,7 @@ import math
 import runpy
 import shutil
 import sys
+import time
 from importlib.resources import files
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 
 from hpc_forest import evaluator, node_harness
 from hpc_forest.controller import Controller, create_workspace
-from hpc_forest.core import InfrastructureError
+from hpc_forest.core import InfrastructureError, Outcome, file_digest
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples/cuda_nbody"
 # The fields of a protocol.py benchmark report that CudaEvaluator checks.
@@ -62,3 +63,18 @@ def test_pilot_fails_closed_when_the_factory_would_bypass_the_cuda_evaluator(pil
     config["app_protocol"] = {"binary": "program"}  # The factory then returns ProjectEvaluator.
     with pytest.raises(InfrastructureError, match="would not measure CUDA events"):
         pilot["use_cuda_evaluator"](config)
+
+
+def test_gpu_sample_cut_by_the_campaign_deadline_keeps_an_absent_score(pilot, tmp_path, config):
+    bundle = tmp_path / "bundle"
+    bundle.write_bytes(b"candidate")
+    config["target_id"] = "cuda-pilot-test"
+    # The campaign deadline, not the protocol timeout, stops this GPU measurement.
+    config["protocol"].update(
+        timeout_seconds=60, benchmark=[sys.executable, "-c", "import time; time.sleep(60)"])
+    outcome = Outcome("pending", correct=True, binary_sha256=file_digest(bundle), times=[0.5])
+    variables = {"binary": str(bundle), "build": str(tmp_path), "worktree": str(tmp_path)}
+    cuda = pilot["CudaEvaluator"](tmp_path / "campaign", config, {}, "p", time.time() + 2)
+    cuda._sample((outcome, variables, tmp_path / "logs"), 1)
+    assert (outcome.status, outcome.correct, outcome.score, outcome.times) == (
+        "cancelled_budget", None, None, [])

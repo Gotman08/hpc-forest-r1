@@ -41,6 +41,11 @@ class CudaEvaluator(Evaluator):
         outcome.logs.append(result.log)
         if file_digest(binary) != outcome.binary_sha256:
             raise InfrastructureError("Candidate bundle changed during GPU measurement")
+        if getattr(result, "budget_shortened", False):
+            outcome.status, outcome.correct, outcome.score = "cancelled_budget", None, None
+            outcome.reason = "Campaign wall-clock budget exhausted during benchmark sample"
+            outcome.times.clear()
+            return
         if result.returncode == 70:
             raise InfrastructureError("GPU timing infrastructure failed; inspect benchmark log")
         if result.returncode or result.timed_out:

@@ -30,6 +30,38 @@ from .store import Store
 
 LOGGER = logging.getLogger(__name__)
 TERMINAL = {"completed", "failed", "cancelled", "recovery_required"}
+# read_remote_file returns at most `limit` lines and `max_chars` characters per call.
+REMOTE_PAGE_LINES, REMOTE_PAGE_CHARS, REMOTE_PAGES = 1000, 40000, 256
+
+
+async def read_remote_text(client, path: str) -> str:
+    """The whole remote text file, read page by page.
+
+    A finished campaign's progress.json exceeds one page. A page cut by the character
+    bound is read again in smaller pages, so the text is never silently truncated.
+    """
+    pages, offset, size = [], 1, REMOTE_PAGE_LINES
+    for _ in range(REMOTE_PAGES):
+        receipt = await client.call("read_remote_file", path=path, offset=offset, limit=size,
+                                    max_chars=REMOTE_PAGE_CHARS)
+        if receipt.get("truncated"):
+            if size == 1:
+                raise ValueError("A remote line exceeds the page character bound")
+            size //= 2
+            continue
+        pages.append(receipt["content"])
+        offset += size
+        total = receipt.get("total_lines")
+        if total is None or offset > int(total):
+            return "".join(pages)
+    raise ValueError("The remote file has too many pages")
+
+
+def inner_error(error: BaseException) -> BaseException:
+    """The error that the MCP client's task groups wrap, when there is exactly one."""
+    while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
+        error = error.exceptions[0]
+    return error
 
 
 def public_mission(record: dict) -> dict:
@@ -426,9 +458,7 @@ class Missions:
             pass
         progress = None
         try:
-            receipt = await client.call("read_remote_file", path=record["remote_root"] + "/progress.json",
-                                        limit=1000, max_chars=40000)
-            progress = json.loads(receipt["content"])
+            progress = json.loads(await read_remote_text(client, record["remote_root"] + "/progress.json"))
             if progress.get("job_id") != record["job_id"]:
                 raise AppError("Le suivi distant appartient à un autre job.")
             self.update(record["id"], progress=progress,
@@ -488,9 +518,10 @@ class Missions:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                LOGGER.warning("ROMEO mission %s: %s", record["id"], type(exc).__name__)
-                self.update(record["id"], last_error=str(exc)[:600] if isinstance(exc, AppError)
-                            else type(exc).__name__ + ": connexion ROMEO à réessayer ; aucune nouvelle soumission implicite.",
+                error = inner_error(exc)
+                LOGGER.warning("ROMEO mission %s: %s", record["id"], type(error).__name__)
+                self.update(record["id"], last_error=str(error)[:600] if isinstance(error, AppError)
+                            else type(error).__name__ + ": connexion ROMEO à réessayer ; aucune nouvelle soumission implicite.",
                             attempts=record.get("attempts", 0) + 1, last_attempt=time.time())
 
     async def monitor(self):

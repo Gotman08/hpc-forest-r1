@@ -23,7 +23,13 @@ from hpc_forest.core import ForestError, InfrastructureError, Mission, atomic_js
 from hpc_forest.evaluator import Evaluator, create_evaluator
 from hpc_forest.model_policy import catalog
 from hpc_forest.webapp.campaigns import Campaigns
-from hpc_forest.webapp.execution import Missions, freeze_bundle, job_arguments, review_plan
+from hpc_forest.webapp.execution import (
+    Missions,
+    freeze_bundle,
+    job_arguments,
+    read_remote_text,
+    review_plan,
+)
 from hpc_forest.webapp.paths import AppError
 from hpc_forest.webapp.projects import Projects
 from hpc_forest.webapp.runner_support import (
@@ -384,6 +390,72 @@ def test_failed_snapshot_download_does_not_claim_completion(application):
     asyncio.run(missions.refresh(Pending(), mission))
     assert missions.get(mission["id"])["state"] == "collecting"
     assert missions.get(mission["id"])["sync_error"]
+
+
+class PagedFile:
+    """read_remote_file as the ROMEO MCP serves it: at most `limit` lines and `max_chars` per call."""
+    def __init__(self, text):
+        self.lines, self.reads = text.splitlines(keepends=True), []
+
+    async def call(self, name, **kwargs):
+        if name != "read_remote_file":
+            raise InfrastructureError("Slurm observation incomplete")
+        offset, limit = kwargs["offset"], kwargs["limit"]
+        self.reads.append((offset, limit))
+        content = "".join(self.lines[offset - 1:offset - 1 + limit])
+        return {"ok": True, "content": content[:kwargs["max_chars"]], "total_lines": str(len(self.lines)),
+                "truncated": len(content) > kwargs["max_chars"]}
+
+    async def download(self, *args):
+        raise OSError("not needed here")
+
+
+def test_refresh_reads_a_progress_file_longer_than_one_page(application):
+    _, _, _, prepared, missions = application
+    mission = missions.launch(prepared["id"])
+    mission = missions.update(mission["id"], job_id="123", state="running", remote_root="/scratch/mission")
+    progress = {"job_id": "123", "state": "confirming", "trials": list(range(2500))}
+    client = PagedFile(json.dumps(progress, indent=2) + "\n")
+    asyncio.run(missions.refresh(client, mission))
+    assert missions.get(mission["id"])["progress"] == progress
+    assert missions.get(mission["id"])["state"] == "confirming"
+    assert [offset for offset, _ in client.reads] == [1, 1001, 2001]
+
+
+def test_remote_text_rereads_a_page_cut_by_the_character_bound():
+    text = json.dumps({"notes": ["x" * 100] * 1500}, indent=2) + "\n"
+    client = PagedFile(text)
+    assert asyncio.run(read_remote_text(client, "/scratch/mission/progress.json")) == text
+    assert {limit for _, limit in client.reads} == {1000, 500, 250}
+    with pytest.raises(ValueError, match="character bound"):
+        asyncio.run(read_remote_text(PagedFile("x" * 50000 + "\n"), "/scratch/mission/progress.json"))
+
+
+@pytest.mark.parametrize("inner,message", [
+    (AppError("Le suivi distant appartient à un autre job."), "Le suivi distant appartient à un autre job."),
+    (json.JSONDecodeError("Expecting value", "{", 1), "JSONDecodeError: connexion ROMEO à réessayer"),
+])
+def test_monitor_reports_the_error_inside_the_client_task_groups(application, inner, message):
+    _, _, _, prepared, missions = application
+    mission = missions.launch(prepared["id"])
+    missions.update(mission["id"], job_id="123", state="running", remote_root="/scratch/mission",
+                    connection={"codex_config": "romeo.toml"})
+
+    class Wrapped:
+        """The MCP stdio client wraps an error raised in its body in nested task groups."""
+        def __init__(self, config):
+            self.config = config
+
+        async def __aenter__(self):
+            raise ExceptionGroup("outer", [ExceptionGroup("inner", [inner])])
+
+        async def __aexit__(self, *args):
+            return False
+
+    missions.connector = Wrapped
+    asyncio.run(missions.tick())
+    record = missions.get(mission["id"])
+    assert record["last_error"].startswith(message) and record["attempts"] == 1
 
 
 def test_mixed_pool_survives_freeze_mailbox_native_routing_and_restart(application, tmp_path, monkeypatch):

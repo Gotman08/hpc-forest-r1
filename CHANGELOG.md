@@ -2,6 +2,11 @@
 
 ## À venir
 
+- Application : le suivi d'une mission ROMEO lit `progress.json` en entier,
+  page par page. Au-delà de 1000 lignes, il n'en lisait que le début ; une
+  campagne longue, terminée, restait donc « en cours » et chaque nouvelle
+  synchronisation échouait. Le journal et la dernière erreur nomment désormais
+  l'erreur réelle au lieu d'`ExceptionGroup`.
 - Protocole d'évaluation 2 pour les nouvelles campagnes : fautes du candidat
   notées 0 et distinguées des pannes, disjoncteur à 3 pannes consécutives,
   sorties chronométrées vérifiées, médiane et borne bootstrap après une

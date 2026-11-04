@@ -230,6 +230,10 @@ sans version garde le protocole 1, y compris à la reprise.
 la réconciliation cherche l'identité existante sans nouvelle soumission.
 Une transition conditionnelle SQLite empêche deux lecteurs d'utiliser le même
 état `planned`. Des verrous OS protègent chaque lancement et instance locale.
+Avant la soumission, le plan enregistré est revu contre les arguments du lanceur
+courant. Une mission `planned` n'a jamais été soumise : si son plan vient d'un
+lanceur antérieur, elle revient à `staging` et un nouveau plan est préparé et
+revu.
 
 Les mises à jour par champ utilisent `BEGIN IMMEDIATE`. L'installation d'une
 vue et son lien à la mission sont enregistrés ensemble. Les fichiers complets

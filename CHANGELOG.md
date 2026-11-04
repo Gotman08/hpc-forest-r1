@@ -34,9 +34,13 @@
   échec d'infrastructure sans score, avant toute mesure. Les contrats sans ces
   champs gardent leur forme normalisée. Une mission de l'application qui a un
   contrat de validation est lancée par `srun` comme un seul programme OpenMP lié
-  aux cœurs, avec la mémoire demandée (8 Gio par défaut). Le champ
-  `target_description` du contrat, ou `forest.target_description` dans une
-  configuration CLI, décrit en 6 000 caractères au plus le matériel visé par
+  aux cœurs, avec la mémoire demandée (8 Gio par défaut). Une telle mission
+  restée « Plan prêt » (`planned`) avec un plan SLURM d'une version antérieure,
+  sans ces options, échouait à chaque nouvelle revue et ne partait jamais ; ce
+  plan n'a jamais été soumis, la mission revient donc à `staging` et un nouveau
+  plan est préparé et revu avant la soumission.
+  Le champ `target_description` du contrat, ou `forest.target_description` dans
+  une configuration CLI, décrit en 6 000 caractères au plus le matériel visé par
   l'optimisation, distinct du matériel de mesure ; il est figé à la préparation
   et transmis à Mother, aux chercheurs, aux intégrations et aux analystes. Les
   textes de plan, d'enquête et de revue de Mother partagent une limite de

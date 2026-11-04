@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+import shlex
 import shutil
 import sqlite3
 import time
@@ -319,6 +320,67 @@ def test_double_click_and_restart_never_submit_twice(application):
     assert restarted.get(record["id"])["job_id"] == "123"
     assert client.calls.count("job_submit") == 1
     assert restarted.launch(prepared["id"])["id"] == record["id"]
+
+
+OPENMP = ("distributed", "cpu_bind", "omp_places", "omp_proc_bind")
+
+
+def slurm_plan(arguments, plan_id):
+    """The plan the connector prepares: it resolves exactly the requested job arguments."""
+    resolved = {"arch": arguments["arch"], "workdir": arguments["workdir"], "mem_gb": arguments["mem_gb"],
+                "total_cpus": arguments["cpus_per_task"], "total_gpus": arguments["gpus_per_node"],
+                "time": arguments["time_limit"], **{key: arguments[key] for key in OPENMP if key in arguments}}
+    return {"ok": True, "plan_id": plan_id, "submittable": True, "resolved": resolved,
+            "script": "#SBATCH --job-name=" + arguments["name"] + "\n" + arguments["command"] + "\n"}
+
+
+class ResolvingConnector:
+    def __init__(self):
+        self.calls = []
+
+    async def upload(self, local, remote):
+        self.calls.append(("upload", remote))
+
+    async def call(self, name, /, **kwargs):
+        self.calls.append((name, kwargs))
+        if name == "job_prepare":
+            return slurm_plan(kwargs, "current-plan")
+        if name == "job_submit":
+            return {"ok": True, "job_id": "456"}
+        raise AssertionError(name)
+
+
+@pytest.mark.parametrize("previous_launcher", [True, False])
+def test_a_plan_from_the_previous_launcher_is_prepared_again_before_submission(application,
+                                                                               previous_launcher):
+    store, settings, projects, old_prepared, missions = application
+    project = store.get(old_prepared["project_id"])
+    projects.update(project["id"], project["contract"] | {"execution_validation": {"cpus_per_task": 4}})
+    record = missions.launch(projects.prepare(project["id"])["id"])
+    bundle, launch = freeze_bundle(store, record, settings)
+    current = job_arguments(record, settings, launch, file_digest(bundle))
+    saved = current
+    if previous_launcher:
+        # Before srun: no OpenMP options, and the shell program was the command itself.
+        saved = {key: value for key, value in current.items() if key not in OPENMP}
+        saved["command"] = shlex.split(current["command"])[2]
+    atomic_json(bundle.parent / "slurm-plan.json", slurm_plan(saved, "saved-plan"))
+    # The application stopped after job_prepare, before job_submit.
+    missions.update(record["id"], state="planned", plan_id="saved-plan", launch=launch,
+                    bundle_sha256=file_digest(bundle), connection=settings,
+                    remote_root=settings["base_dir"] + "/forest-app-" + record["id"])
+    client = ResolvingConnector()
+    asyncio.run(missions.start(client, missions.get(record["id"]), settings))
+    mission = missions.get(record["id"])
+    assert (mission["state"], mission["job_id"], mission["submitted"]) == ("queued", "456", True)
+    names = [name for name, _ in client.calls]
+    if previous_launcher:
+        assert names == ["upload", "job_prepare", "job_submit"]
+        assert {key: client.calls[1][1][key] for key in OPENMP} == {key: current[key] for key in OPENMP}
+        assert client.calls[2][1] == {"plan_id": "current-plan", "confirm": True}
+        assert json.loads((bundle.parent / "slurm-plan.json").read_text())["plan_id"] == "current-plan"
+    else:
+        assert names == ["job_submit"] and client.calls[0][1]["plan_id"] == "saved-plan"
 
 
 def test_launch_authorization_binds_model_session_digest_and_expiry(application, tmp_path):

@@ -366,20 +366,31 @@ class Missions:
         settings = record["connection"]
         if file_digest(folder / "bundle.zip") != record["bundle_sha256"]:
             raise AppError("Le moteur figé de la mission a changé.")
+        arguments = job_arguments(record, settings, record["launch"], record["bundle_sha256"])
+        saved = folder / "slurm-plan.json"
+        if record["state"] == "planned":
+            try:
+                review_plan(json.loads(saved.read_text(encoding="utf8")), arguments)
+            except AppError:
+                # A planned mission was never submitted. A plan prepared by an earlier
+                # launcher, such as one without the srun OpenMP options, is prepared again.
+                if not self.store.transition(identifier, "planned", {
+                        "state": "staging", "plan_id": None, "replanned_at": time.time()}, kind="mission"):
+                    return
+                LOGGER.info("ROMEO mission %s: plan prepared again for the current launcher", identifier)
+                record = self.get(identifier)
         if record["state"] == "staging":
             await client.upload(folder / "bundle.zip", record["remote_root"] + ".zip")
-            arguments = job_arguments(record, settings, record["launch"], record["bundle_sha256"])
             plan = await client.call("job_prepare", **arguments)
             if not isinstance(plan.get("plan_id"), str):
                 raise AppError("ROMEO n'a pas fourni de plan de soumission.")
-            atomic_json(folder / "slurm-plan.json", plan)
+            atomic_json(saved, plan)
             review_plan(plan, arguments)
             if not self.store.transition(identifier, "staging", {"state": "planned", "plan_id": plan["plan_id"]}, kind="mission"):
                 return
             record = self.get(identifier)
         if record["state"] == "planned":
-            review_plan(json.loads((folder / "slurm-plan.json").read_text(encoding="utf8")),
-                        job_arguments(record, settings, record["launch"], record["bundle_sha256"]))
+            review_plan(json.loads(saved.read_text(encoding="utf8")), arguments)
             # Durable transition BEFORE the network write; an unknown outcome is never replayed.
             if not self.store.transition(identifier, "planned", {"state": "submitting"}, kind="mission"):
                 return

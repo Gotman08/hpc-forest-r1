@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .active_contract import validate_request as validate_control_request
 from .app_authorization import validate_authorization
-from .codex_conversation import run_turn, workspace_for
+from .codex_conversation import read_events, run_turn, workspace_for
 from .codex_mailbox import (
     EFFORT,
     MODEL,
@@ -198,13 +198,7 @@ def usage_from_events(path: Path, *, observe_only: bool = False,
     mcp_calls, forbidden_tools, runtime_errors = {}, [], []
     turn_failures = []
     native_noops = {}
-    for line in path.read_text(encoding="utf8", errors="replace").splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(event, dict):
-            continue  # Merged stderr can hold bare JSON scalars; Codex events are objects.
+    for event in read_events(path):
         if event.get("type") == "turn.completed" and isinstance(event.get("usage"), dict):
             usage_events.append(event["usage"])
         failure = event.get("error")

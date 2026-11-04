@@ -11,12 +11,19 @@ from hpc_forest.memory.retrieval import MemoryReader, bounded_page, card
 
 from . import independent_budget
 from .adaptive_budget import record_timing
-from .core import ForestError, InfrastructureError
+from .core import ForestError, InfrastructureError, baseline_experiment
 from .forest import forest_plan, pairwise_mother, persistent_mother, research_roles
 from .gitops import make_worktree
 from .integration_contract import limits
 from .node_harness import wrap_backend
 from .support.budgets import mission_token_reservation, unlimited_tokens
+
+
+def _baseline_source(epoch: dict, baseline: dict) -> dict:
+    """The measured reference program, integrated alone when no research program is valid."""
+    return {"id": baseline_experiment(epoch["id"]), "role": "baseline",
+            "commit": epoch["base_commit"], "transformations": {},
+            "mean_seconds": baseline["mean_seconds"], "baseline": True}
 
 
 def _mission(controller, epoch: dict, baseline: dict, state: dict, *, sources=None, merge=None):
@@ -36,15 +43,9 @@ def _mission(controller, epoch: dict, baseline: dict, state: dict, *, sources=No
                          budget_phase="postprocess")
     mission.worktree = str(controller.root / "worktrees" / mission.id)
     if sources is None:
-        sources, seen = [], set()
-        for candidate in db.archive(epoch["id"]):
-            if candidate["tree_hash"] not in seen:
-                sources.append(candidate)
-                seen.add(candidate["tree_hash"])
+        sources = db.distinct_archive(epoch["id"])
     if not sources:
-        sources = [{"id": f"baseline-e{epoch['id']}", "role": "baseline",
-                    "commit": epoch["base_commit"], "transformations": {},
-                    "mean_seconds": baseline["mean_seconds"], "baseline": True}]
+        sources = [_baseline_source(epoch, baseline)]
     mission.sources = [source["id"] for source in sources]
     mission.source_commits = [source["commit"] for source in sources]
     search.update_mission(mission)
@@ -128,9 +129,7 @@ def _pairwise(controller, epoch, baseline, state):
         leaf_program_ids=[source["id"] for source in frontier],
         missing_valid_roles=[role for role in roles if role not in champions], steps=[])
     if not frontier:
-        frontier = [{"id": f"baseline-e{epoch['id']}", "role": "baseline",
-            "commit": epoch["base_commit"], "transformations": {},
-            "mean_seconds": baseline["mean_seconds"], "baseline": True}]
+        frontier = [_baseline_source(epoch, baseline)]
     round_number = 0
     while True:
         round_number += 1
@@ -174,8 +173,7 @@ def integrate_memory(controller, epoch, baseline, state):
             state["stop_decision"] = {**decision, "coverage": state.get("coverage")}
             break
         candidates = {row["id"]: row for row in controller.db.archive(epoch["id"])}
-        original = {"id": f"baseline-e{epoch['id']}", "role": "baseline", "commit": epoch["base_commit"],
-                    "transformations": {}, **baseline}
+        original = integration_policy._original(epoch, baseline)
         candidates[original["id"]] = original
         sources = [candidates[identity] for identity in decision["source_ids"]]
         merge = {"round": number, "pair": 1, "step": number, "final": number == bounds["rounds"],

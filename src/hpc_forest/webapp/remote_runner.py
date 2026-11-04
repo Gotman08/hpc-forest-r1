@@ -22,6 +22,7 @@ from ..core import FileLock, InfrastructureError, atomic_json, file_digest
 from ..execution_validation import allocation_evidence
 from ..model_runtime import authenticate
 from ..request_pool import RequestPool
+from ..support.budgets import FINISH_STARTED, OBSERVE_TOKENS
 from .runner_support import (
     SharedFiles,
     export_view,
@@ -132,7 +133,7 @@ def supervise(root: Path):
         "generator_pool": launch.get("generator_pool", []),
         **({"dsh_romeo": launch["dsh_romeo"]} if "dsh_romeo" in launch else {}),
         "manifest_sha256": file_digest(root / "launch.json"), "expires_at": time.time() + launch["allocation_seconds"],
-        "completion": {"policy": "finish-started", "token_policy": "observe-only"},
+        "completion": {"policy": FINISH_STARTED, "token_policy": OBSERVE_TOKENS},
     })
     processes, streams = [], []
     stopping = threading.Event()

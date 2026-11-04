@@ -7,7 +7,7 @@ from pathlib import Path
 
 from hpc_forest.search.binary import enabled
 
-from .core import Mission, digest
+from .core import Mission, baseline_experiment, digest
 from .registry import Registry
 
 
@@ -54,13 +54,9 @@ def measured_observations(db: Registry, root: Path, mission: Mission) -> dict:
     def observation(experiment_id):
         row = db.one("SELECT id,epoch,role,mission,result FROM trials WHERE id=?", (experiment_id,))
         if row is None:
-            baseline = db.one(
-                "SELECT payload FROM evaluations WHERE experiment_id=? AND phase='search'",
-                (experiment_id,),
-            )
-            if baseline is None:
+            outcome = db.evaluation_payload(experiment_id)
+            if outcome is None:
                 return None
-            outcome = json.loads(baseline["payload"])
             return {
                 "experiment_id": experiment_id,
                 "outcome": _clip(outcome),
@@ -116,7 +112,7 @@ def measured_observations(db: Registry, root: Path, mission: Mission) -> dict:
             }
         )
     return {
-        "baseline": observation(f"baseline-e{mission.epoch}"),
+        "baseline": observation(baseline_experiment(mission.epoch)),
         "selected_parent": observation(mission.parent_id) if mission.parent_id else None,
         "selected_base_commit": mission.base_commit,
         "recent_own_role": recent,

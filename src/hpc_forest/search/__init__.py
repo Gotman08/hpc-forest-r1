@@ -108,6 +108,21 @@ class Search:
             raise InfrastructureError("Search policy/version changed; create a new campaign")
         return row, unpack(row["checkpoint"], row["sha256"])
 
+    # Statements only: each runs inside the caller's `with self.db.connection:`.
+    def _save_tree(self, tree_id: str, blob: bytes) -> None:
+        self.db.connection.execute(
+            "UPDATE trees SET checkpoint=?,sha256=? WHERE id=?",
+            (blob, hashlib.sha256(blob).hexdigest(), tree_id),
+        )
+
+    def _insert_trial(self, mission: Mission, slot_id: str, checkpoint: bytes) -> None:
+        """A pending trial with the tree checkpoint a cancellation rolls back to."""
+        self.db.connection.execute(
+            "INSERT INTO trials VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (mission.id, mission.tree_id, mission.trial_id, mission.epoch, mission.role, slot_id,
+             canonical(asdict(mission)), checkpoint, "pending", None, time.time()),
+        )
+
     def check_admission(self, tree_id: str, max_depth: int) -> None:
         if self.binary:
             _, (state, _) = self._tree(tree_id)
@@ -202,26 +217,8 @@ class Search:
             selection=selection)
         blob = pack(state, next_rng)
         with self.db.connection:
-            self.db.connection.execute(
-                "UPDATE trees SET checkpoint=?,sha256=? WHERE id=?",
-                (blob, hashlib.sha256(blob).hexdigest(), tree_id),
-            )
-            self.db.connection.execute(
-                "INSERT INTO trials VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    mission.id,
-                    tree_id,
-                    mission.trial_id,
-                    epoch,
-                    mission.role,
-                    slot_id,
-                    canonical(asdict(mission)),
-                    row["checkpoint"],
-                    "pending",
-                    None,
-                    time.time(),
-                ),
-            )
+            self._save_tree(tree_id, blob)
+            self._insert_trial(mission, slot_id, row["checkpoint"])
         return mission
 
     def update_mission(self, mission: Mission) -> None:
@@ -264,10 +261,7 @@ class Search:
         blob = pack(state, rng)
         result = canonical(asdict(outcome))
         with self.db.connection:
-            self.db.connection.execute(
-                "UPDATE trees SET checkpoint=?,sha256=? WHERE id=?",
-                (blob, hashlib.sha256(blob).hexdigest(), mission.tree_id),
-            )
+            self._save_tree(mission.tree_id, blob)
             self.db.connection.execute(
                 "UPDATE trials SET state=?,result=?,mission=? WHERE id=?",
                 (status, result, canonical(asdict(mission)), mission.id),
@@ -303,22 +297,7 @@ class Search:
             worktree,
         )
         with self.db.connection:
-            self.db.connection.execute(
-                "INSERT INTO trials VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    mission.id,
-                    tree_id,
-                    mission.trial_id,
-                    epoch,
-                    "G",
-                    slot_id,
-                    canonical(asdict(mission)),
-                    row["checkpoint"],
-                    "pending",
-                    None,
-                    time.time(),
-                ),
-            )
+            self._insert_trial(mission, slot_id, row["checkpoint"])
         return mission
 
     def recover_pending(self) -> int:

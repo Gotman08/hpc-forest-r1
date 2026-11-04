@@ -4,7 +4,6 @@ import hashlib
 import importlib.metadata
 import io
 import json
-import math
 import os
 import platform
 import random
@@ -25,6 +24,7 @@ from .core import (
     InfrastructureError,
     Outcome,
     atomic_json,
+    baseline_experiment,
     digest,
     expand_command,
     file_digest,
@@ -43,6 +43,7 @@ from .gitops import ensure_clean, git, worktree_changed
 from .storage.files import atomic_bytes
 from .support.budgets import expired, time_left
 from .support.protocol import v2
+from .support.validation import positive_number
 
 # Protocol 2 compares timed outputs as text with a tight numeric tolerance: another
 # floating-point summation order stays valid, another result does not.
@@ -229,7 +230,7 @@ class Evaluator:
             # .gitignore hides in the worktree never reach the evaluated binary.
             worktree = export_commit(worktree, commit, build / "source")
         variables = self._variables(worktree, build, phase)
-        variables["_baseline_reference"] = experiment == f"baseline-e{epoch}"
+        variables["_baseline_reference"] = experiment == baseline_experiment(epoch)
         built = self._run("build", variables, logs / "build.log", build=True)
         outcome.logs.append(built.log)
         if built.returncode == 70:
@@ -717,6 +718,6 @@ class ProjectEvaluator(Evaluator):
         if len(item[0].times) > before:
             sample = json.loads((item[2] / f"sample-{index}.log").read_text(encoding="utf8"))
             seconds = sample.get("seconds")
-            if type(seconds) not in {int, float} or not math.isfinite(seconds) or seconds <= 0:
+            if not positive_number(seconds):
                 raise InfrastructureError("Invalid protected project measurement")
             item[0].times[-1] = seconds

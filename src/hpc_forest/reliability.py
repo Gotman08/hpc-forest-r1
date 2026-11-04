@@ -11,11 +11,8 @@ from statistics import mean, median
 
 from hpc_forest.search.policy import label as search_label
 
-from .core import ForestError, digest
-
-
-def positive(value):
-    return type(value) in {int, float} and math.isfinite(value) and value > 0
+from .core import ForestError, baseline_experiment, digest
+from .support.validation import positive_number as positive
 
 
 def measured(outcome):
@@ -57,7 +54,7 @@ def _read(connection, database):
     epoch = metadata("current_epoch", 1)
     epochs = connection.execute("SELECT * FROM epochs ORDER BY id").fetchall()
     current = next(row for row in epochs if row["id"] == epoch)
-    baseline_id = current["baseline_id"] or f"baseline-e{epoch}"
+    baseline_id = current["baseline_id"] or baseline_experiment(epoch)
     baseline_row = connection.execute("SELECT payload FROM evaluations WHERE experiment_id=? AND phase='search'",
                                       (baseline_id,)).fetchone()
     baseline_search = json.loads(baseline_row[0]) if baseline_row else {}

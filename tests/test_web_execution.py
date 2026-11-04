@@ -7,6 +7,7 @@ import sqlite3
 import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +20,7 @@ from hpc_forest.codex_mailbox import (
 from hpc_forest.codex_process import command_for
 from hpc_forest.codex_worker import validate_request
 from hpc_forest.core import ForestError, InfrastructureError, Mission, atomic_json, file_digest
-from hpc_forest.evaluator import create_evaluator
+from hpc_forest.evaluator import Evaluator, create_evaluator
 from hpc_forest.model_policy import catalog
 from hpc_forest.webapp.campaigns import Campaigns
 from hpc_forest.webapp.execution import Missions, freeze_bundle, job_arguments, review_plan
@@ -569,3 +570,27 @@ def test_route_threads_wake_the_monitor_through_its_event_loop(application):
     with pytest.raises(StopMonitor):
         asyncio.run(scenario(), debug=True)
     assert len(ticks) == 2
+
+
+def protected_sample(tmp_path, monkeypatch, seconds, *, timed=True):
+    """The time ProjectEvaluator keeps from the protected runner's report of one sample."""
+    monkeypatch.setattr(Evaluator, "_sample", lambda self, item, index: (
+        item[0].times.append(9.0) if timed else None))
+    (tmp_path / "sample-0.log").write_text(json.dumps({"seconds": seconds}), encoding="utf8")
+    outcome = SimpleNamespace(times=[])
+    ProjectEvaluator.__new__(ProjectEvaluator)._sample((outcome, {}, tmp_path), 0)
+    return outcome.times
+
+
+@pytest.mark.parametrize("seconds", [True, False, 0, -0.5, float("inf"), float("nan"), "0.5", None])
+def test_protected_project_samples_need_a_positive_finite_time(tmp_path, monkeypatch, seconds):
+    with pytest.raises(InfrastructureError, match="^Invalid protected project measurement$"):
+        protected_sample(tmp_path, monkeypatch, seconds)
+
+
+def test_protected_project_samples_keep_the_reported_time(tmp_path, monkeypatch):
+    assert protected_sample(tmp_path, monkeypatch, 0.25) == [0.25]
+    assert protected_sample(tmp_path, monkeypatch, 3) == [3]
+    assert protected_sample(tmp_path, monkeypatch, None, timed=False) == []
+    with pytest.raises(OverflowError):  # math.isfinite overflows; never read as invalid.
+        protected_sample(tmp_path, monkeypatch, 10**400)

@@ -27,7 +27,7 @@ from .adaptive_budget import (
     record_evaluation_timing,
     record_timing,
 )
-from .backends import CodexBackend, RecipeBackend
+from .backends import DEADLINE_NOT_STARTED, CodexBackend, RecipeBackend
 from .completion import finalize
 from .config import load_config, validate
 from .control_versions import contracts as control_contracts
@@ -41,6 +41,7 @@ from .core import (
     Mission,
     Outcome,
     atomic_json,
+    baseline_experiment,
     digest,
     local_target_id,
     protected_manifest,
@@ -107,7 +108,7 @@ def select_confirmed_program(valid: list[dict], baseline_id: str, config: dict):
     reference = next((r for r in valid if r["experiment_id"] == baseline_id), None)
     if reference is None:
         raise ForestError("Reference confirmation failed; no candidate can be promoted")
-    strict = (config.get("execution_validation") or {}).get("parallelism") == "gnu_openmp_required"
+    strict = strict_parallel(config)
     eligible = [r for r in valid if r["experiment_id"] != baseline_id
                 and (r["outcome"].get("execution_validation") or {}).get(
                     "parallelism", {}).get("status") == "passed"] if strict else valid
@@ -301,12 +302,8 @@ class Controller:
                                    root_source_id=source)
 
     def _baseline(self, epoch: dict) -> dict:
-        existing = self.db.one(
-            "SELECT * FROM evaluations WHERE experiment_id=? AND phase='search'",
-            (f"baseline-e{epoch['id']}",),
-        )
-        if existing:
-            result = json.loads(existing["payload"])
+        result = self.db.evaluation_payload(baseline_experiment(epoch["id"]))
+        if result is not None:
             if result["correct"] is not True:
                 raise ForestError(
                     "Baseline failed validation; inspect evidence before starting a new campaign"
@@ -324,17 +321,19 @@ class Controller:
                 )
         started = time.time()
         result = self.evaluator.evaluate(
-            f"baseline-e{epoch['id']}", epoch["id"], path, epoch["base_commit"], None
+            baseline_experiment(epoch["id"]), epoch["id"], path, epoch["base_commit"], None
         )
         record_timing(self.db, "baseline", time.time() - started)
         record_evaluation_timing(self.db, "baseline", self.evaluator)
-        self.db.record_evaluation(f"baseline-e{epoch['id']}", epoch["id"], "search", asdict(result))
+        self.db.record_evaluation(
+            baseline_experiment(epoch["id"]), epoch["id"], "search", asdict(result)
+        )
         if result.correct is not True:
             raise ForestError("Baseline does not pass the protected correctness contract")
         with self.db.connection:
             self.db.connection.execute(
                 "UPDATE epochs SET baseline_id=? WHERE id=?",
-                (f"baseline-e{epoch['id']}", epoch["id"]),
+                (baseline_experiment(epoch["id"]), epoch["id"]),
             )
         return asdict(result)
 
@@ -376,12 +375,7 @@ class Controller:
         if mission.role != "G":
             return []
         if model_selected(self.config):
-            result, seen = [], set()
-            for candidate in self.db.archive(mission.epoch):
-                if candidate["tree_hash"] not in seen:
-                    result.append(candidate)
-                    seen.add(candidate["tree_hash"])
-            return result
+            return self.db.distinct_archive(mission.epoch)
         if self.config["method"] == "H-enumeration":
             key = f"enumeration-archive:{mission.epoch}"
             choices = self.db.get(key)
@@ -404,12 +398,7 @@ class Controller:
         return sources
 
     def _alternatives(self, epoch: int, role: str) -> list[dict]:
-        result, seen = [], set()
-        for candidate in self.db.archive(epoch, role):
-            if candidate["tree_hash"] not in seen:
-                result.append(candidate)
-                seen.add(candidate["tree_hash"])
-        return result
+        return self.db.distinct_archive(epoch, role)
 
     def _context(self, mission: Mission, sources: list[dict]) -> dict:
         sync_memory(self.db, self.root)
@@ -630,7 +619,7 @@ class Controller:
             elif (generated.usage.get("generation_not_started") == "search_deadline" or (
                 generated.usage.get("llm_calls") == 0 and generated.error in {
                     "Request expired before generation",
-                    "Search generation deadline reached before invocation",
+                    DEADLINE_NOT_STARTED,
                     "No development time remains"})):
                 outcome = Outcome("cancelled_budget", reason=generated.error)
                 fatal = "budget_exhausted"
@@ -824,7 +813,7 @@ class Controller:
         with FileLock(self.root / "campaign.lock"):
             self._start()
             epoch = self.epoch()
-            baseline_id = f"baseline-e{epoch['id']}"
+            baseline_id = baseline_experiment(epoch["id"])
             if not epoch["baseline_id"]:
                 raise ForestError("Run and validate the baseline before confirmation")
             if finish_started(self.config):

@@ -4,6 +4,7 @@ import io
 import json
 import socket
 import time
+import urllib.request
 from email.message import Message
 
 import pytest
@@ -11,6 +12,7 @@ import pytest
 from hpc_forest.core import CandidateRejected, InfrastructureError, atomic_json
 from hpc_forest.harness_research import DocumentationReader, extract_research, research_contract
 from hpc_forest.ollama_backend import SOURCE_SCHEMA
+from hpc_forest.support.redirects import NoRedirect
 
 
 def action(**changes):
@@ -111,3 +113,43 @@ def test_public_document_is_read_archived_hashed_and_returned_as_data(tmp_path, 
     assert "execute_shell" not in result["excerpt"]
     assert (tmp_path / (sha + ".raw")).read_bytes() == raw
     assert json.loads((tmp_path / "research-action-01.json").read_text())["results"][0] == result
+
+
+def test_documents_are_read_without_proxies_and_without_following_redirects(
+    tmp_path, monkeypatch
+):
+    headers = Message()
+    headers["Content-Type"] = "text/plain; charset=utf-8"
+
+    class Response(io.BytesIO):
+        pass
+
+    response = Response(b"Reference data.")
+    response.headers = headers
+    handlers = []
+
+    class Opener:
+        def open(self, request, timeout):
+            return response
+
+    def build_opener(*args):
+        handlers.extend(args)
+        return Opener()
+
+    monkeypatch.setattr("socket.getaddrinfo",
+                        lambda *a, **k: [(socket.AF_INET, 1, 6, "", ("1.1.1.1", 443))])
+    monkeypatch.setattr("urllib.request.build_opener", build_opener)
+    monkeypatch.setenv("https_proxy", "http://proxy.invalid:3128")  # Never used by the reader.
+    reader = DocumentationReader({"allowed_hosts": ["docs.example.org"]}, tmp_path,
+                                 time.time() + 10)
+    url = "https://docs.example.org/file"
+    assert "Reference data." in reader.read({"queries": [], "urls": [url]}, 1)[0]["excerpt"]
+    proxies, redirects = handlers
+    assert type(proxies) is urllib.request.ProxyHandler and proxies.proxies == {}
+    assert isinstance(redirects, NoRedirect)
+    for code in (301, 302, 303, 307, 308):
+        moved = Message()
+        moved["Location"] = "https://elsewhere.example/file"
+        request = urllib.request.Request(url)
+        assert redirects.redirect_request(request, None, code, "Moved", moved,
+                                          "https://elsewhere.example/file") is None

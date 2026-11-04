@@ -8,14 +8,17 @@ import time
 import pytest
 
 from hpc_forest import ollama_backend
+from hpc_forest.backends import NO_INTEGRATION_SOURCES, Generated, deadline_not_started
 from hpc_forest.codex_mailbox import (
     EFFORT,
     MODEL,
     TOKEN_CEILING,
     CodexMailboxBackend,
     bounded_json,
+    check_channel,
     initialize_channel,
     make_request,
+    owner_identity,
     publish_request,
     publish_response,
     response_envelope,
@@ -23,8 +26,9 @@ from hpc_forest.codex_mailbox import (
     wait_response,
 )
 from hpc_forest.codex_process import check_dependencies, command_for, usage_from_events
-from hpc_forest.codex_worker import Worker
+from hpc_forest.codex_worker import RomeoFiles, Worker
 from hpc_forest.core import InfrastructureError, Mission, atomic_json
+from hpc_forest.memory.contract import empty_read
 from hpc_forest.source_request import proposal_messages
 
 
@@ -505,3 +509,228 @@ def test_usage_ignores_stderr_noise_merged_into_the_native_log(tmp_path):
     path.write_bytes(b"\n".join([*noise, *(json.dumps(e).encode() for e in events)]))
     usage, tools = usage_from_events(path)
     assert usage["tokens"] == 150 and usage["token_accounting"] == "exact" and not tools
+
+
+def test_native_log_events_are_whole_lines_holding_objects_read_lazily(tmp_path):
+    from hpc_forest.codex_conversation import read_events
+
+    path = tmp_path / "codex.jsonl"
+    kept = {"type": "thread.started", "note": "a\u2028b"}  # Escaped by json.dumps: one line.
+    raw = json.dumps({"type": "turn.completed", "note": "a\u2028b"}, ensure_ascii=False)
+    lines = ["[1, 2]", "3", json.dumps(kept), raw, "{", json.dumps({"type": "last"})]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # str.splitlines splits the raw U+2028: neither half is JSON, so that event is dropped.
+    assert list(read_events(path)) == [kept, {"type": "last"}]
+    path.write_text(json.dumps(kept) + "\n" + "[" * 100000 + "\n", encoding="utf-8")
+    events = read_events(path)
+    assert next(events) == kept  # A later line is parsed only when the caller reaches it.
+    with pytest.raises(RecursionError):
+        next(events)
+    with pytest.raises(FileNotFoundError):
+        list(read_events(tmp_path / "missing.jsonl"))
+    with pytest.raises(FileNotFoundError):
+        usage_from_events(tmp_path / "missing.jsonl")
+
+
+def test_a_turn_without_its_native_log_fails_without_being_interrupted(tmp_path):
+    from hpc_forest.codex_conversation import first_turn, run_turn, workspace_for
+
+    request = {"conversation": first_turn(), "session_id": "a" * 32, "model": MODEL,
+               "reasoning_effort": EFFORT}
+    output = tmp_path / "output"
+
+    def invoke():
+        output.mkdir()
+        return {"error": None, "usage": {"token_accounting": "exact", "tokens": 3,
+                                         "events": [{"input_tokens": 2, "output_tokens": 1}]}}
+
+    response = run_turn(request, "1" * 64, output, invoke)
+    assert response["error"] == "Native Mother did not identify one persisted conversation"
+    assert response["infrastructure_error"] is True and "conversation" not in response
+    state = workspace_for(request, output).parent / "state.json"
+    assert json.loads(state.read_text(encoding="utf-8"))["status"] == "failed"
+
+
+USAGE = ["backend", "tokens", "token_accounting", "llm_calls", "model", "reasoning_effort",
+         "request_sha256"]
+LESSONS = ["memory_lessons", "rejected_memory_lessons"]
+LESSON = {"claim": "Blocking helped", "evidence_ids": ["known"], "applicability": "same target",
+          "next_experiment": "larger tile"}
+UNSEEN = {"index": 1, "reason": "Lesson references unseen or unrelated evidence"}
+
+
+def memory():
+    return {"enabled": True, "max_result_characters": 6000, "remaining_reads": 1,
+            "evidence_ids": ["known"]}
+
+
+def answer(monkeypatch, candidate):
+    from hpc_forest import codex_mailbox
+
+    monkeypatch.setattr(codex_mailbox, "wait_response",
+                        lambda channel, request, sha: result(request, sha, candidate))
+
+
+def logged(root):
+    return sorted(path.name for path in (root / "logs" / "trial").iterdir())
+
+
+@pytest.mark.parametrize("action", ["memory", "research"])
+def test_mailbox_logs_read_actions_without_touching_source_or_mission(
+    setup, tmp_path, monkeypatch, action
+):
+    mission, context, config, _ = setup
+    before = copy.deepcopy(mission)
+    candidate = {**data(), "files": []}
+    if action == "memory":
+        context["memory"] = memory()
+        read = {**empty_read(), "operation": "search", "query": "tiling"}
+        lessons = [LESSON, {**LESSON, "evidence_ids": ["unseen"]}]
+        candidate.update(memory_read=read, memory_lessons=lessons)
+        keys, name = [*LESSONS, "memory_request"], "agent-memory-request.json"
+    else:
+        context["node_research"] = {"enabled": True}
+        read = {"queries": ["loop tiling"], "urls": []}
+        candidate["research"] = read
+        keys, name = ["research_request"], "agent-research-request.json"
+    answer(monkeypatch, candidate)
+    generated = CodexMailboxBackend().generate(mission, context, config, tmp_path)
+    assert generated.error is None and generated.tokens == 150
+    assert list(generated.usage) == [*USAGE, *keys] and generated.usage[keys[-1]] == read
+    if action == "memory":
+        assert generated.usage["memory_lessons"] == [LESSON]
+        assert generated.usage["rejected_memory_lessons"] == [UNSEEN]
+    assert logged(tmp_path) == sorted([name, "codex-request.json", "codex-response.json"])
+    assert json.loads((tmp_path / "logs" / "trial" / name).read_bytes()) == read
+    assert (tmp_path / "tree/src/main.c").read_text() == "int original;\n" and mission == before
+
+
+@pytest.mark.parametrize("with_memory", [False, True])
+def test_mailbox_logs_the_applied_result_and_keeps_the_commits_of_retained_sources(
+    setup, tmp_path, monkeypatch, with_memory
+):
+    mission, context, config, _ = setup
+    mission.sources, mission.source_commits = ["s1", "s2"], ["c1", "c2"]
+    files = [{"path": "src/main.c", "content": "int received;\r\n"},
+             {"path": "src/sub/new.h", "content": "\xe9"}]
+    proposal = {**data(), "hypothesis": "h" * 3001, "transformations": ["blocking"],
+                "sources_kept": ["s2"], "files": files}
+    candidate = dict(proposal)
+    if with_memory:
+        context["memory"] = memory()
+        candidate.update(memory_read=empty_read(), memory_lessons=[LESSON])
+    answer(monkeypatch, candidate)
+    generated = CodexMailboxBackend().generate(mission, context, config, tmp_path)
+    assert generated.error is None
+    assert list(generated.usage) == USAGE + (LESSONS if with_memory else [])
+    assert logged(tmp_path) == ["agent-result.json", "codex-request.json", "codex-response.json"]
+    assert json.loads((tmp_path / "logs" / "trial" / "agent-result.json").read_bytes()) == proposal
+    assert (tmp_path / "tree/src/main.c").read_bytes() == b"int received;\r\n"
+    assert (tmp_path / "tree/src/sub/new.h").read_bytes() == "\xe9".encode()
+    assert mission.hypothesis == "h" * 3000
+    assert mission.transformations == {"retained": ["blocking"],
+                                       "files": ["src/main.c", "src/sub/new.h"]}
+    assert (mission.sources, mission.source_commits) == (["s2"], ["c2"])
+
+
+@pytest.mark.parametrize("research", [False, True])
+def test_mailbox_lessons_survive_a_rejected_edit_but_not_a_rejected_documentation_action(
+    setup, tmp_path, monkeypatch, research
+):
+    mission, context, config, _ = setup
+    before = copy.deepcopy(mission)
+    context["memory"] = memory()
+    candidate = {**data(), "files": [{"path": "../trusted/test.py", "content": "forbidden"}],
+                 "memory_read": empty_read(), "memory_lessons": [LESSON]}
+    if research:
+        context["node_research"] = {"enabled": True}
+        candidate["research"] = {"queries": ["loop tiling"], "urls": []}
+    answer(monkeypatch, candidate)
+    generated = CodexMailboxBackend().generate(mission, context, config, tmp_path)
+    if research:
+        assert generated.error == (
+            "Invalid Codex source proposal: A documentation action cannot contain a candidate")
+        assert list(generated.usage) == USAGE
+    else:
+        assert generated.error == ("Invalid Codex source proposal: "
+                                   "Local model attempted to write outside allowed source paths")
+        assert list(generated.usage) == [*USAGE, *LESSONS]
+        assert generated.usage["memory_lessons"] == [LESSON]
+        assert generated.usage["rejected_memory_lessons"] == []
+    assert logged(tmp_path) == ["codex-request.json", "codex-response.json"]
+    assert (tmp_path / "tree/src/main.c").read_text() == "int original;\n" and mission == before
+
+
+def test_mailbox_lessons_are_kept_with_a_documentation_request(setup, tmp_path, monkeypatch):
+    mission, context, config, _ = setup
+    before = copy.deepcopy(mission)
+    context.update(memory=memory(), node_research={"enabled": True})
+    read = {"queries": ["loop tiling"], "urls": []}
+    answer(monkeypatch, {**data(), "files": [], "memory_read": empty_read(),
+                         "memory_lessons": [LESSON], "research": read})
+    generated = CodexMailboxBackend().generate(mission, context, config, tmp_path)
+    assert generated.error is None
+    assert list(generated.usage) == [*USAGE, *LESSONS, "research_request"]
+    assert generated.usage["memory_lessons"] == [LESSON]
+    assert generated.usage["rejected_memory_lessons"] == []
+    assert generated.usage["research_request"] == read
+    assert logged(tmp_path) == ["agent-research-request.json", "codex-request.json",
+                                "codex-response.json"]
+    assert (tmp_path / "tree/src/main.c").read_text() == "int original;\n" and mission == before
+
+
+def test_owner_identity_is_checked_by_controller_and_worker_with_their_own_messages(setup, tmp_path):
+    channel = setup[3]
+    identity = owner_identity("a" * 32, model=MODEL, effort=EFFORT)
+    assert list(identity) == ["protocol", "session_id", "model", "reasoning_effort"]
+    marker = json.loads((channel / "OWNER.json").read_text())
+    assert list(marker) == ["protocol", "session_id", "owner", "model", "reasoning_effort"]
+    assert identity == {key: marker[key] for key in identity}
+    worker = Worker(LocalTransfer(channel), "/scratch/hpc-forest-gpt61sol-max-test/results-1/mailbox",
+                    "a" * 32, tmp_path / "worker", None, set(), transport_smoke=True)
+    asyncio.run(worker.hello())
+    ready = json.loads((tmp_path / "worker" / "worker-ready.json").read_text())
+    assert list(ready)[:5] == [*identity, "mode"] and {key: ready[key] for key in identity} == identity
+    for key in identity:
+        atomic_json(channel / "OWNER.json", {**marker, key: "changed"})
+        with pytest.raises(InfrastructureError, match="^Mailbox ownership/model contract changed$"):
+            check_channel(channel, "a" * 32, model=MODEL, effort=EFFORT)
+        with pytest.raises(InfrastructureError, match="^The remote channel owner does not match$"):
+            asyncio.run(worker.hello())
+
+
+def test_worker_lists_and_handles_only_exact_request_names(tmp_path):
+    name = "a" * 32 + ".request.json"
+    names = [name, "A" * 32 + ".request.json", name + "\n", "b" * 31 + ".request.json", name + ".writing"]
+    files = RomeoFiles.__new__(RomeoFiles)
+
+    async def listing(tool, **kwargs):
+        return {"entries": [{"name": value} for value in names]
+                + [{"name": "c" * 32 + ".request.json", "is_dir": True}]}
+
+    files.call = listing
+    assert asyncio.run(files.requests("/mailbox")) == [name]
+    worker = Worker(LocalTransfer(tmp_path), "/scratch/hpc-forest-gpt61sol-max-test/results-1/mailbox",
+                    "a" * 32, tmp_path / "worker", None, set(), transport_smoke=True)
+    worker.completed.add("a" * 32)
+    assert asyncio.run(worker.handle(name)) is False
+    for unsafe in names[1:]:
+        with pytest.raises(InfrastructureError, match="^Unsafe request filename$"):
+            asyncio.run(worker.handle(unsafe))
+
+
+def test_generations_that_never_start_share_one_result_across_backends(setup, tmp_path, config, monkeypatch):
+    first, second = deadline_not_started(), deadline_not_started()
+    assert first == second == Generated(0, {"llm_calls": 0, "generation_not_started": "search_deadline"},
+                                        error="Search generation deadline reached before invocation")
+    assert first.usage is not second.usage and list(first.usage) == ["llm_calls", "generation_not_started"]
+    assert NO_INTEGRATION_SOURCES == "No admissible integration sources"
+    monkeypatch.setattr(ollama_backend, "resolve_model", lambda settings: pytest.fail("Model contacted"))
+    mission = setup[0]
+    expired = {"deadline": time.time() + 60, "generation_deadline": time.time() - 1}
+    assert CodexMailboxBackend().generate(mission, expired, setup[2], tmp_path) == first
+    assert ollama_backend.OllamaBackend().generate(mission, expired, config, tmp_path) == first
+    mission.role = "G"
+    for backend in (CodexMailboxBackend(), ollama_backend.OllamaBackend()):
+        assert backend.generate(mission, {"sources": []}, config, tmp_path) == Generated(
+            error=NO_INTEGRATION_SOURCES)

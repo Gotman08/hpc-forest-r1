@@ -11,17 +11,22 @@ from hpc_forest.memory.retrieval import MemoryReader, card, evidence_ids
 
 from . import independent_budget, mother
 from .adaptive_budget import record_timing
-from .core import CandidateRejected, InfrastructureError, Mission, atomic_json
+from .core import CandidateRejected, InfrastructureError, Mission, atomic_json, baseline_experiment
 from .integration_contract import limits as limits
 from .integration_contract import selection_messages as selection_messages
 from .integration_contract import validate_decision
+from .support.budgets import FINISH_STARTED
+
+
+def _original(epoch, baseline):
+    """The reference program as an assembly source; its measured outcome fields come last."""
+    return {"id": baseline_experiment(epoch["id"]), "role": "baseline",
+            "commit": epoch["base_commit"], "transformations": {}, **baseline}
 
 
 def _reference(controller, epoch, baseline):
     archive = controller.db.archive(epoch["id"])
-    original = {"id": f"baseline-e{epoch['id']}", "role": "baseline", "commit": epoch["base_commit"],
-                "transformations": {}, **baseline}
-    return min([original, *archive], key=lambda row: row["mean_seconds"])
+    return min([_original(epoch, baseline), *archive], key=lambda row: row["mean_seconds"])
 
 
 def _select(controller, epoch, baseline, state, number, bounds):
@@ -31,7 +36,7 @@ def _select(controller, epoch, baseline, state, number, bounds):
                       epoch["id"], "G", reference["commit"], None, "Mother", 0, number,
                       str(controller.root / "repo"), budget_phase="postprocess")
     context = mother.mother_context(controller, mission, {
-        "protocol_id": epoch["protocol_id"], "deadline_policy": "finish-started",
+        "protocol_id": epoch["protocol_id"], "deadline_policy": FINISH_STARTED,
         "budget_phase": "postprocess", "deadline": None, "generation_deadline": None})
     context = memory_context.attach_memory(controller, mission, context)
     with MemoryReader(controller.root, mission, controller.config, epoch["protocol_id"]) as reader:

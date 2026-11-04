@@ -8,7 +8,7 @@ from .active_closure_evidence import packet as closure_packet
 from .active_contract import VERSION, settings
 from .active_forest import children, imports, lifecycle, state
 from .active_lifecycle import guarded, hypotheses
-from .core import digest
+from .core import baseline_experiment, digest
 from .evolution_archive import view as diversity_view
 from .exploration_context import summarize
 from .independent_budget import forecast_independent
@@ -34,7 +34,7 @@ def freeze(controller, epoch, role=None):
     for row in db.rows("SELECT * FROM evaluations WHERE epoch=? ORDER BY id", (epoch,)):
         evaluations.setdefault(row["experiment_id"], []).append({"phase": row["phase"],
                                                                 "outcome": json.loads(row["payload"])})
-    baseline_id = f"baseline-e{epoch}"
+    baseline_id = baseline_experiment(epoch)
     baseline = next(v["outcome"] for v in evaluations[baseline_id] if v["phase"] == "search")
     records = [_record(root, baseline_id, "baseline", baseline, evaluations=evaluations[baseline_id])]
     warnings = []

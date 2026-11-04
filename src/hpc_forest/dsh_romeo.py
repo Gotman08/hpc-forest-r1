@@ -7,10 +7,11 @@ import os
 from pathlib import Path, PurePosixPath
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request, build_opener
 
 from .core import InfrastructureError
 from .model_policy import DSH_MODEL, generator_pool
+from .support.redirects import NoRedirect
 
 DEFAULT_URL = "http://127.0.0.1:11318/v1"
 KEY_ENV = "ROMEO_LLM_KEY"
@@ -85,17 +86,12 @@ def overrides(settings: dict | None = None) -> dict:
     }
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def check_available(settings: dict | None = None) -> None:
     """A bounded, read-only check of the existing gateway's served model list."""
     request = Request(base_url(settings) + "/models",
                       headers={"Authorization": "Bearer " + environment(settings)[KEY_ENV]})
     try:
-        with build_opener(_NoRedirect).open(request, timeout=15) as response:
+        with build_opener(NoRedirect).open(request, timeout=15) as response:
             raw = response.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
             raise ValueError("oversized model catalogue")

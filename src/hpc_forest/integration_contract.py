@@ -5,10 +5,18 @@ import copy
 import json
 import math
 
-from hpc_forest.memory.contract import READ_SCHEMA, empty_read, settings, validate_read
+from hpc_forest.memory.contract import (
+    ID_LENGTH,
+    READ_SCHEMA,
+    empty_read,
+    id_list,
+    settings,
+    validate_read,
+)
 
 from .core import CandidateRejected
 from .model_skills import bind
+from .support.validation import unique_ids
 
 
 def limits(config, width):
@@ -33,11 +41,9 @@ def selection_messages(context, config):
     schema = {"type": "object", "additionalProperties": False, "properties": {
         "action": {"type": "string", "enum": actions},
         "read": copy.deepcopy(READ_SCHEMA),
-        "base_id": {"type": "string", "maxLength": 160},
-        "source_ids": {"type": "array", "maxItems": cfg["sources_per_integration"],
-                       "uniqueItems": True, "items": {"type": "string", "maxLength": 160}},
-        "idea_ids": {"type": "array", "maxItems": 6, "uniqueItems": True,
-                     "items": {"type": "string", "maxLength": 160}},
+        "base_id": {"type": "string", "maxLength": ID_LENGTH},
+        "source_ids": id_list(cfg["sources_per_integration"]),
+        "idea_ids": id_list(6),
         "rationale": {"type": "string", "minLength": 1, "maxLength": 2000},
     }, "required": ["action", "read", "base_id", "source_ids", "idea_ids", "rationale"]}
     system = (
@@ -86,14 +92,11 @@ def validate_decision(value, reader, seen, cfg, *, can_finish, must_decide):
         "action", "read", "base_id", "source_ids", "idea_ids", "rationale"}
             or not isinstance(value["action"], str) or value["action"] not in {"read", "integrate", "finish"}
             or not isinstance(value["rationale"], str) or not 1 <= len(value["rationale"]) <= 2000
-            or not isinstance(value["base_id"], str) or len(value["base_id"]) > 160):
+            or not isinstance(value["base_id"], str) or len(value["base_id"]) > ID_LENGTH):
         raise CandidateRejected("Invalid Mother selection")
     validate_read(value["read"])
     for key, bound in (("source_ids", cfg["sources_per_integration"]), ("idea_ids", 6)):
-        ids = value[key]
-        if (not isinstance(ids, list) or len(ids) > bound
-                or any(not isinstance(v, str) or not v or len(v) > 160 for v in ids)
-                or len(set(ids)) != len(ids)):
+        if not unique_ids(value[key], bound, max_length=ID_LENGTH):
             raise CandidateRejected(f"{key} must contain bounded, unique evidence IDs")
     if value["action"] == "finish":
         if not can_finish:

@@ -23,6 +23,7 @@ from .codex_mailbox import (
     PROTOCOL,
     bounded_json,
     json_bytes,
+    owner_identity,
     response_envelope,
     sha256,
     unavailable_usage,
@@ -40,6 +41,7 @@ from .storage.files import atomic_bytes
 from .support.budgets import FINISH_STARTED, expired
 
 HEARTBEAT_INTERVAL_SECONDS = 10
+REQUEST_NAME = re.compile(r"[0-9a-f]{32}\.request\.json")
 
 
 class TransferVerificationError(InfrastructureError):
@@ -141,7 +143,7 @@ class RomeoFiles:
             raise InfrastructureError("Mailbox request listing is truncated")
         return [item["name"] for item in listing["entries"]
                 if not item.get("is_dir") and not item.get("is_symlink")
-                and re.fullmatch(r"[0-9a-f]{32}\.request\.json", item["name"])]
+                and REQUEST_NAME.fullmatch(item["name"])]
 
 
 def validate_remote_channel(channel: str):
@@ -341,8 +343,7 @@ class Worker:
         await retry_transfer(lambda: self.transfer.download(
             self.channel + "/OWNER.json", self.output / "OWNER.json"))
         marker = bounded_json(self.output / "OWNER.json", 4096)
-        expected = {"protocol": PROTOCOL, "session_id": self.session_id,
-                    "model": self.model, "reasoning_effort": self.effort}
+        expected = owner_identity(self.session_id, model=self.model, effort=self.effort)
         if any(marker.get(k) != v for k, v in expected.items()):
             raise InfrastructureError("The remote channel owner does not match")
         if generator_pool(marker) != generator_pool({**expected, "generator_pool": self.generators}):
@@ -403,7 +404,7 @@ class Worker:
                     await task
 
     async def handle(self, filename: str):
-        if not re.fullmatch(r"[0-9a-f]{32}\.request\.json", filename):
+        if not REQUEST_NAME.fullmatch(filename):
             raise InfrastructureError("Unsafe request filename")
         nonce = filename.split(".")[0]
         if nonce in self.completed or nonce in self.retired:

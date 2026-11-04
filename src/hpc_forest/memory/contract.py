@@ -5,13 +5,14 @@ import copy
 import json
 
 from hpc_forest.core import CandidateRejected, ForestError
-from hpc_forest.support.validation import require_integer
+from hpc_forest.support.validation import require_integer, unique_ids
 
 VERSION = "hpc-forest-memory-v1"
 POLICY = "memory-guided-v1"
 DEFAULTS = {"mode": "off", "context_characters": 12000, "page_size": 6,
             "reads_per_mission": 3, "assembly_rounds": 3, "selection_calls": 4,
             "sources_per_integration": 3}
+ID_LENGTH = 160
 
 
 def settings(config):
@@ -54,13 +55,18 @@ def empty_read():
     return {"operation": "none", "query": "", "ids": [], "offset": 0, "path": ""}
 
 
+def id_list(maximum, minimum=0) -> dict:
+    """A fresh schema of distinct evidence IDs; prompts show its keys in this order."""
+    return {"type": "array", **({"minItems": minimum} if minimum else {}), "maxItems": maximum,
+            "uniqueItems": True, "items": {"type": "string", "maxLength": ID_LENGTH}}
+
+
 READ_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
         "operation": {"type": "string", "enum": ["none", "search", "read", "source", "catalog"]},
         "query": {"type": "string", "maxLength": 400},
-        "ids": {"type": "array", "maxItems": 6, "uniqueItems": True,
-                "items": {"type": "string", "maxLength": 160}},
+        "ids": id_list(6),
         "offset": {"type": "integer", "minimum": 0, "maximum": 10000000},
         "path": {"type": "string", "maxLength": 400},
     }, "required": ["operation", "query", "ids", "offset", "path"],
@@ -69,8 +75,7 @@ LESSON_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
         "claim": {"type": "string", "minLength": 1, "maxLength": 1200},
-        "evidence_ids": {"type": "array", "minItems": 1, "maxItems": 6, "uniqueItems": True,
-                         "items": {"type": "string", "maxLength": 160}},
+        "evidence_ids": id_list(6, minimum=1),
         "applicability": {"type": "string", "maxLength": 600},
         "next_experiment": {"type": "string", "maxLength": 600},
     }, "required": ["claim", "evidence_ids", "applicability", "next_experiment"],
@@ -86,9 +91,7 @@ def validate_read(request):
             or not isinstance(request["path"], str) or len(request["path"]) > 400):
         raise CandidateRejected("Memory read exceeds its bounds")
     ids = request["ids"]
-    if (not isinstance(ids, list) or len(ids) > 6
-            or any(not isinstance(v, str) or not v or len(v) > 160 for v in ids)
-            or len(set(ids)) != len(ids)):
+    if not unique_ids(ids, 6, max_length=ID_LENGTH):
         raise CandidateRejected("Invalid memory evidence IDs")
     if request["operation"] == "none" and request != empty_read():
         raise CandidateRejected("Inactive memory read must have empty arguments")
@@ -137,10 +140,7 @@ def _validate_lesson(lesson, allowed):
         if (not isinstance(lesson[key], str) or len(lesson[key]) > limit
                 or (key == "claim" and not lesson[key].strip())):
             raise CandidateRejected("Invalid lesson text")
-    refs = lesson["evidence_ids"]
-    if (not isinstance(refs, list) or not 1 <= len(refs) <= 6
-            or any(not isinstance(v, str) or v not in allowed for v in refs)
-            or len(set(refs)) != len(refs)):
+    if not unique_ids(lesson["evidence_ids"], 6, minimum=1, allowed=allowed):
         raise CandidateRejected("Lesson references unseen or unrelated evidence")
 
 

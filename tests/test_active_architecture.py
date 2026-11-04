@@ -168,6 +168,25 @@ def test_analysts_do_not_starve_unseen_or_older_trees(campaign):
     assert [c["role"] for c in analyst_order(campaign.db, 1)] == ["T1", "T2"]
 
 
+JOB_KEYS = ["id", "epoch", "kind", "role", "budget_role", "snapshot_id", "status", "calls",
+            "visible_ids", "history", "coverage", "maximum"]
+
+
+def test_jobs_without_a_code_packet_persist_no_provided_sources(campaign):
+    one, two = trial(campaign, "T1"), trial(campaign, "T2")
+    for kind, role, visible in (("analyst", "T1", {one.id}), ("mother", None, {one.id, two.id})):
+        job = controls.create(campaign, 1, kind, role)
+        state = campaign.root / "logs" / job["id"] / "state.json"
+        for value in (job, json.loads(state.read_text(encoding="utf-8"))):  # Order reaches the file.
+            assert list(value) == JOB_KEYS
+            assert list(value["coverage"]) == ["reads", "total_records"]
+        assert visible <= set(job["visible_ids"])
+        assert job["visible_ids"] == sorted(job["visible_ids"])
+    trial(campaign, "T1", 6)
+    controls.refresh_queued(campaign, job)
+    assert list(job) == JOB_KEYS and list(job["coverage"]) == ["reads", "total_records"]
+
+
 def test_snapshot_scope_imports_and_immutable_copy(campaign):
     one, two = trial(campaign, "T1"), trial(campaign, "T2")
     snap = freeze(campaign, 1, "T1")
@@ -323,6 +342,14 @@ def test_last_malformed_decision_stops_and_reports_rejection_to_next_milestone(c
     next_job = controls.create(campaign, 1, "mother")
     assert next_job["history"][-1]["controller_rejection"]["job_id"] == job["id"]
     assert not campaign.db.get("active_mother_broken:1")
+
+
+def test_a_fresh_trial_surprises_only_by_beating_the_recorded_baseline(campaign):
+    cfg = {"analysis_every": 9, "surprise_gain": 0.25}  # The fixture baseline measured 10 s.
+    trial(campaign, "T1", seconds=8)
+    assert due(campaign.db, 1, "T1", cfg) is None
+    trial(campaign, "T1", seconds=7)
+    assert due(campaign.db, 1, "T1", cfg) == "measured_gain_surprise"
 
 
 def test_live_analyst_paging_coverage_costs_and_deduplication(campaign):

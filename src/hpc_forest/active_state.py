@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import copy
 import json
-import math
 import time
 
 from .active_forest import children, event, lifecycle, protections, save, state
@@ -13,6 +12,7 @@ from .active_lifecycle import ancestors, guarded, invalidate, request_close
 from .active_settings import enabled, settings
 from .core import InfrastructureError
 from .independent_budget import forecast_independent
+from .support.validation import positive_number
 
 
 def _new_role(db, epoch, current, prefix):
@@ -34,8 +34,7 @@ def measured_source(db, epoch, identity):
         result = {**json.loads(row["payload"]), "id": identity, "role": "baseline", "transformations": {}} if row else {}
     seconds = result.get("mean_seconds")
     if (result.get("correct") is not True or not result.get("commit")
-            or type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0
-            or result.get("score") is None):
+            or not positive_number(seconds) or result.get("score") is None):
         raise InfrastructureError("A seed requires a correct measured final program: " + identity)
     return result
 

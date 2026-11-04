@@ -8,14 +8,11 @@ import time
 import uuid
 from pathlib import Path
 
-from hpc_forest.memory.contract import extract_memory
-
 from . import diagnostics_contract
-from .backends import Generated
+from .backends import NO_INTEGRATION_SOURCES, Generated, deadline_not_started
 from .codex_conversation import next_turn, verify_receipt
 from .core import CandidateRejected, InfrastructureError, Mission, atomic_json
 from .forest import persistent_mother
-from .harness_research import extract_research
 from .integration_contract import selection_messages
 from .mailbox_wire import PROTOCOL, json_bytes, sha256
 from .model_policy import (
@@ -26,9 +23,8 @@ from .model_policy import (
     require_identity,
     require_request_identity,
 )
-from .ollama_backend import validate_files
 from .registry import Registry
-from .source_request import proposal_messages
+from .source_request import apply_proposal, proposal_messages
 from .support.budgets import (
     FINISH_STARTED,
     NATIVE_TOKEN_CEILING,
@@ -56,6 +52,28 @@ def unavailable_usage(request: dict) -> dict:
     return {"tokens": None if observe_only else TOKEN_CEILING,
             "token_accounting": "unknown" if observe_only else "upper_bound",
             "exact_tokens": None, "llm_calls": 1}
+
+
+def settle_response(db, slot: str, request: dict, response: dict,
+                    config: dict) -> tuple[dict, bool]:
+    """Charge a Mother call's exact usage within the ceiling, else its unavailable usage."""
+    usage = response.get("usage") or {}
+    tokens = usage.get("tokens")
+    exact = (usage.get("token_accounting") == "exact" and type(tokens) is int and tokens >= 0
+             and (unlimited_tokens(config) or tokens <= TOKEN_CEILING))
+    missing = unavailable_usage(request)
+    charged = tokens if exact else missing["tokens"]
+    db.settle_tokens(slot, charged, upper_bound=not exact and charged is not None,
+                     observed_tokens=usage.get("observed_tokens", 0))
+    return usage, exact
+
+
+def settle_unavailable(db, slot: str, request: dict) -> dict:
+    """Charge a Mother call that never answered with its unavailable usage, and return it."""
+    missing = unavailable_usage(request)
+    db.settle_tokens(slot, missing["tokens"],
+                     upper_bound=missing["token_accounting"] == "upper_bound")
+    return missing
 
 
 def bounded_json(path: Path, maximum: int = MAX_RESPONSE_BYTES, *, allow_json_fence: bool = False) -> dict:
@@ -89,6 +107,12 @@ def bounded_json(path: Path, maximum: int = MAX_RESPONSE_BYTES, *, allow_json_fe
     return data
 
 
+def owner_identity(session_id: str, *, model: str, effort: str) -> dict:
+    """What the controller and the worker check in OWNER.json; worker-ready.json starts with it."""
+    return {"protocol": PROTOCOL, "session_id": session_id, "model": model,
+            "reasoning_effort": effort}
+
+
 def initialize_channel(root: Path, session_id: str, owner: str, *, model=MODEL, effort=EFFORT, generators=None) -> dict:
     selected = {"model": model, "reasoning_effort": effort, "generator_pool": generators or []}
     pool = generator_pool(selected)
@@ -109,10 +133,8 @@ def check_channel(root: Path, session_id: str, *, model=MODEL, effort=EFFORT, ge
     if root.is_symlink():
         raise InfrastructureError("Channel root must not be a symlink")
     marker = bounded_json(root / "OWNER.json", 4096)
-    if any(marker.get(k) != v for k, v in {
-        "protocol": PROTOCOL, "session_id": session_id, "model": model,
-        "reasoning_effort": effort,
-    }.items()):
+    if any(marker.get(k) != v
+           for k, v in owner_identity(session_id, model=model, effort=effort).items()):
         raise InfrastructureError("Mailbox ownership/model contract changed")
     expected = generator_pool({"model": model, "reasoning_effort": effort, "generator_pool": generators or []})
     if generator_pool(marker) != expected:
@@ -250,6 +272,14 @@ def wait_response(channel: Path, request: dict, request_sha256: str, poll_second
     raise InfrastructureError("Local Codex worker did not finish before the mission deadline")
 
 
+def _final_synthesis(mission: Mission, request_sha: str, receipt: dict, usage: dict) -> dict:
+    """The Mother's final assembly turn, charged to the G mission that carried it."""
+    return {"status": "complete", "phase": "assembly", "final_synthesis": True,
+            "budget_phase": "postprocess", "request_sha256": request_sha,
+            "conversation": receipt, "model_calls": usage.get("llm_calls", 1),
+            "usage_charged_to_g_mission": mission.id}
+
+
 class CodexMailboxBackend:
     supports_harness_research = True
 
@@ -268,10 +298,9 @@ class CodexMailboxBackend:
             finally:
                 db.close()
         if mission.role == "G" and not context.get("sources") and not context.get("assembly_selection"):
-            return Generated(error="No admissible integration sources")
+            return Generated(error=NO_INTEGRATION_SOURCES)
         if expired(generation_deadline(context)):
-            return Generated(0, {"llm_calls": 0, "generation_not_started": "search_deadline"},
-                             error="Search generation deadline reached before invocation")
+            return deadline_not_started()
         settings = config["codex"]
         channel = Path(settings["mailbox_dir"])
         check_channel(channel, settings["session_id"], model=settings["model"], effort=settings["reasoning_effort"],
@@ -334,12 +363,8 @@ class CodexMailboxBackend:
                     db.set(f"mother_conversation:{mission.epoch}", receipt)
                     # Selection and memory reads advance the same conversation but are not code.
                     if not generated.error and not context.get("memory", {}).get("enabled"):
-                        db.set(f"mother_plan:final_synthesis:{mission.epoch}", {
-                            "status": "complete", "phase": "assembly", "final_synthesis": True,
-                            "budget_phase": "postprocess", "request_sha256": request_sha,
-                            "conversation": receipt, "model_calls": usage.get("llm_calls", 1),
-                            "usage_charged_to_g_mission": mission.id,
-                        })
+                        db.set(f"mother_plan:final_synthesis:{mission.epoch}",
+                               _final_synthesis(mission, request_sha, receipt, usage))
                 finally:
                     db.close()
                 generated.usage["conversation"] = receipt
@@ -359,40 +384,14 @@ class CodexMailboxBackend:
                 generated.usage["assembly_decision"] = data
                 atomic_json(logs / "agent-selection.json", data)
                 return generated
-            rejected_lessons = []
-            data, memory_read, lessons = extract_memory(data, context, rejected_lessons=rejected_lessons)
-            data, research = extract_research(data, context)
-            if context.get("memory", {}).get("enabled"):
-                generated.usage["memory_lessons"] = lessons
-                generated.usage["rejected_memory_lessons"] = rejected_lessons
-            if memory_read is not None:
-                generated.usage["memory_request"] = memory_read
-                atomic_json(logs / "agent-memory-request.json", memory_read)
+            if not apply_proposal(data, mission, context, generated.usage, logs):
                 return generated
-            if research is not None:
-                generated.usage["research_request"] = research
-                atomic_json(logs / "agent-research-request.json", research)
-                return generated
-            worktree = Path(mission.worktree)
-            edits = validate_files(worktree, data, mission.sources)
-            for destination, content in edits:
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_text(content, encoding="utf8", newline="")
-            mission.hypothesis = data["hypothesis"][:3000]
-            mission.transformations = {"retained": data["transformations"],
-                                      "files": [p.relative_to(worktree).as_posix() for p, _ in edits]}
-            source_map = dict(zip(mission.sources, mission.source_commits, strict=True))
-            mission.sources = data["sources_kept"]
-            mission.source_commits = [source_map[s] for s in mission.sources]
-            atomic_json(logs / "agent-result.json", data)
             if request.get("conversation") and context.get("memory", {}).get("enabled"):
                 db = Registry(root / "registry.sqlite3")
                 try:
-                    db.set(f"mother_plan:final_synthesis:{mission.epoch}", {
-                        "status": "complete", "phase": "assembly", "final_synthesis": True,
-                        "budget_phase": "postprocess", "request_sha256": request_sha,
-                        "conversation": generated.usage["conversation"],
-                        "model_calls": usage.get("llm_calls", 1), "usage_charged_to_g_mission": mission.id})
+                    db.set(f"mother_plan:final_synthesis:{mission.epoch}",
+                           _final_synthesis(mission, request_sha,
+                                            generated.usage["conversation"], usage))
                 finally:
                     db.close()
         except (CandidateRejected, ValueError, KeyError, TypeError) as exc:

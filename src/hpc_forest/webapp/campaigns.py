@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import csv
 import difflib
-import hashlib
 import io
 import json
 import logging
@@ -11,11 +10,12 @@ import math
 import sqlite3
 from pathlib import Path
 
-from hpc_forest.search.diagnostics import diagnostics
+from hpc_forest.search.diagnostics import diagnostics, trial_generator
 from hpc_forest.support.spreadsheet import inert_row
 
 from ..active_forest import NAME as ACTIVE_FOREST
 from ..compatibility import historical_advisor
+from ..core import text_digest
 from .paths import AppError, NotFound, contained, database_uri, relative_name
 from .store import Store
 
@@ -117,7 +117,7 @@ class Campaigns:
     def register(self, root: Path, name: str | None = None) -> dict:
         root = root.resolve(strict=True)
         _read(root)
-        identifier = hashlib.sha256(str(root).encode()).hexdigest()[:32]
+        identifier = text_digest(str(root))[:32]
         for record in self.store.list("campaign"):
             if record["id"] == identifier:
                 return record
@@ -309,7 +309,7 @@ class Campaigns:
         config = data["metadata"].get("config", {})
         for row in data["trials"]:
             trial = _trial(row)
-            selected = (trial["generator"] or config.get("codex", {})) if config.get("backend") == "codex" else {}
+            selected = trial_generator(config, trial)
             trial.update(generator_model=selected.get("model"), generator_effort=selected.get("reasoning_effort"),
                          expansion=trial["selection"].get("expansion"), selection_seconds=trial["selection"].get("seconds"))
             writer.writerow(inert_row(trial))

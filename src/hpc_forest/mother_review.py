@@ -18,6 +18,7 @@ from .forest import pairwise_mother
 from .independent_budget import forecast_independent
 from .model_skills import bind
 from .mother_contract import MOTHER_TEXT_MAX_CHARACTERS, validated_plan
+from .support.budgets import FINISH_STARTED, OBSERVE_TOKENS
 
 
 def review_page(plan, offset, size, maximum):
@@ -132,8 +133,8 @@ def review_plan(controller, epoch, original, validate=validated_plan):
         request = {"protocol": mailbox.PROTOCOL, "kind": "source-proposal", "meta_role": "mother-plan-review",
             "nonce": uuid.uuid4().hex, "session_id": settings["session_id"], "model": settings["model"],
             "reasoning_effort": settings["reasoning_effort"], "mission_id": f"mother-review-e{epoch['id']}-{number}",
-            "integration_source_ids": [], "token_ceiling": None, "token_policy": "observe-only", "expires_at": None,
-            "deadline_policy": "finish-started", "budget_phase": "search", "archive_request_after_response": True,
+            "integration_source_ids": [], "token_ceiling": None, "token_policy": OBSERVE_TOKENS, "expires_at": None,
+            "deadline_policy": FINISH_STARTED, "budget_phase": "search", "archive_request_after_response": True,
             "conversation": next_turn(db.get(f"mother_conversation:{epoch['id']}"), phase="plan-review"),
             **review_messages(page, total, summary, config.get("skills"))}
         journal = controller.root / "logs" / request["mission_id"]

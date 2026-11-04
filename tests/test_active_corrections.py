@@ -86,6 +86,29 @@ def test_sources_are_provided_before_first_call_and_citations_are_verified(corre
         validate({**grounded(dossier, one.id), "code_findings": []}, dossier, job)
 
 
+def test_code_packet_pages_follow_reads_and_total_in_the_persisted_job(corrected):
+    trial(corrected, "T1")
+    trial(corrected, "T2")
+
+    def check(job, packet):
+        dossier = controls.snapshot(corrected, job)
+        pages = [{k: v for k, v in page.items() if k != "text"}
+                 for page in dossier[packet]["sources"]]
+        state = corrected.root / "logs" / job["id"] / "state.json"
+        for value in (job, json.loads(state.read_text(encoding="utf-8"))):
+            assert list(value["coverage"]) == ["reads", "total_records", "provided_sources"]
+            assert value["coverage"]["provided_sources"] == pages
+        assert set(dossier[packet]["selected_ids"]) <= set(job["visible_ids"])
+        return pages
+
+    analyst = controls.create(corrected, 1, "analyst", "T1")
+    assert check(analyst, "code_packet")
+    check(controls.create(corrected, 1, "mother"), "closure_code_packet")
+    trial(corrected, "T1", 6)
+    controls.refresh_queued(corrected, analyst)
+    assert check(analyst, "code_packet")
+
+
 def test_source_pages_never_allow_citing_partial_or_missing_lines():
     record = {"id": "test", "outcome": {"commit": "a"}, "source_files": {"main.c": "abcdef\nxyz\nlast"}}
     page = source_page(record, "main.c", 3, 8)

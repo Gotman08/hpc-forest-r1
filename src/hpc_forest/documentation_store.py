@@ -10,7 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .core import FileLock, InfrastructureError
+from .core import FileLock, InfrastructureError, text_digest
 from .documentation_fetch import (
     CATALOGUE,
     CATALOGUE_SHA256,
@@ -70,7 +70,7 @@ class DocumentationStore:
     @staticmethod
     def _verified(payload: str) -> dict:
         document = json.loads(payload)
-        if hashlib.sha256(document["text"].encode()).hexdigest() != document["text_sha256"]:
+        if text_digest(document["text"]) != document["text_sha256"]:
             raise ValueError("Cached documentation text changed")
         return document
 
@@ -85,7 +85,7 @@ class DocumentationStore:
             return cached
         # A model pool may request the same large PDF together. Share its first
         # download and extraction, while unrelated URLs remain concurrent.
-        lock = FileLock(self.root / "fetch-locks" / (hashlib.sha256(url.encode()).hexdigest() + ".lock"))
+        lock = FileLock(self.root / "fetch-locks" / (text_digest(url) + ".lock"))
         deadline = time.monotonic() + 150
         while True:
             try:

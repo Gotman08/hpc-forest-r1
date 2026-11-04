@@ -4,12 +4,28 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 from .core import FileLock, InfrastructureError, atomic_json
 from .native_usage import conversation_usage
 
 OUTPUT_LIMIT = "Incomplete response returned, reason: max_output_tokens"
+
+
+def read_events(path: Path) -> Iterator[dict]:
+    """Yield the JSON objects of a Codex JSONL log, one line at a time; a missing log raises.
+
+    Merged stderr can hold bare JSON scalars and stray bytes; Codex events are objects.
+    str.splitlines also splits on U+2028 and U+0085, so an event holding one raw is dropped.
+    """
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            yield event
 
 
 def recoverable_output_limit(request, response, events):
@@ -134,17 +150,10 @@ def run_turn(request: dict, request_sha: str, output: Path, invoke) -> dict:
         try:
             response = invoke()
             state["usage_cumulative"] = conversation_usage(response, previous, turn["turn"])
-            events = []
             log = output / "codex.jsonl"
             # MCP servers share this log through stderr: a stray non-UTF-8 byte
             # must not turn a finished, charged turn into an interrupted one.
-            for line in log.read_text(encoding="utf-8", errors="replace").splitlines() if log.is_file() else []:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(event, dict):
-                    events.append(event)
+            events = list(read_events(log)) if log.is_file() else []
             recovery_reason = ("model_output_limit" if recoverable_output_limit(request, response, events) else
                                "invalid_structured_output" if recoverable_structured_rejection(request, response, events)
                                else None)

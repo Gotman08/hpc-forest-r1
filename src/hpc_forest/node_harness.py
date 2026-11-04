@@ -15,7 +15,7 @@ from hpc_forest.memory.contract import active, enabled
 from hpc_forest.memory.contract import settings as memory_settings
 from hpc_forest.memory.retrieval import MemoryReader, evidence_ids
 
-from .backends import Generated
+from .backends import NO_INTEGRATION_SOURCES, Generated
 from .core import (
     BudgetExhausted,
     CandidateRejected,
@@ -174,7 +174,7 @@ class _Episode:
 
     def run(self):
         if self.mission.role == "G" and not self.context.get("sources"):
-            self.last = Generated(0, {"llm_calls": 0}, error="No admissible integration sources")
+            self.last = Generated(0, {"llm_calls": 0}, error=NO_INTEGRATION_SOURCES)
             return self.result()
         self.open_research()
         for number in range(1, self.attempts + self.read_limit + 1):

@@ -18,7 +18,7 @@ from .knowledge import Knowledge, serve_mcp
 from .pilot import execute, prepare
 from .registry import Registry
 from .reporting import package, report
-from .support.budgets import adaptive
+from .support.budgets import FINISH_STARTED, adaptive
 from .toolchain import compiler_identity
 
 
@@ -173,7 +173,7 @@ def _duration(config: dict, seconds: float) -> None:
     config["budget"].update(wall_seconds=seconds, tokens=None,
                             mission_tokens=None, search_slots=None, max_depth=0)
     config["schedule"]["cycles"] = None
-    config["completion"].update(policy="finish-started", reserve_policy="adaptive",
+    config["completion"].update(policy=FINISH_STARTED, reserve_policy="adaptive",
                                  confirm_final_g=True, postprocess_tokens=None)
     config["harness"]["call_token_ceiling"] = None
 

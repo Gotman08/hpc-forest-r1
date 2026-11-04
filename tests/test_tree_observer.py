@@ -1,5 +1,6 @@
 """Isolation, bounded access, failures and replay protection of offline analysts."""
 import copy
+import hashlib
 import json
 import sqlite3
 
@@ -96,6 +97,22 @@ def test_read_only_snapshot_one_fresh_analyst_per_tree_and_idempotent_run(tmp_pa
     assert file_digest(root / "registry.sqlite3") == before
     assert run(output) == result and len(calls) == 4
     assert (output / "REPORT.md").is_file()
+
+
+def test_text_reads_carry_the_digest_of_the_whole_evidence_text():
+    source = "int é;\n" * (CHUNK_SIZE // 4)  # Two chunks of non-ASCII text.
+    record = {"id": "r1", "kind": "trial", "outcome": {"mean_seconds": 1.5},
+              "source_files": {"src/main.c": source}}
+    dossier, read = {"records": [record]}, {"operation": "source", "evidence_id": "r1",
+                                             "path": "src/main.c"}
+    first, last = (view(dossier, {**read, "offset": offset}) for offset in (0, CHUNK_SIZE))
+    assert first["text"] + last["text"] == source and last["next_offset"] is None
+    assert first["sha256"] == last["sha256"] == hashlib.sha256(source.encode()).hexdigest()
+    evidence = view(dossier, {"operation": "evidence", "evidence_id": "r1", "offset": 0})
+    text = json.dumps({key: value for key, value in record.items() if key != "source_files"},
+                      ensure_ascii=False, sort_keys=True)
+    assert evidence["text"] == text
+    assert evidence["sha256"] == hashlib.sha256(text.encode()).hexdigest()
 
 
 @pytest.mark.parametrize("key,value", [("status", "checkpointed"), ("confirmation_finished:1", None),

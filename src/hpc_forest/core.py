@@ -46,6 +46,10 @@ def file_digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def text_digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 class FileLock:
     """OS-owned lock, released after a crash; never remove a lock held by another process."""
 
@@ -234,6 +238,31 @@ class Mission:
     generator: dict[str, str] = field(default_factory=dict)
     search_action: str = ""
     selection: dict[str, Any] = field(default_factory=dict)
+
+
+def mission_provenance(mission: dict) -> dict:
+    """A trial's delegation fields in report order; its import_ids are the authorized imports."""
+    return {
+        "kind": mission.get("kind", "research"),
+        "base_source_id": mission.get("base_source_id"),
+        "control_decision_id": mission.get("control_decision_id"),
+        "advice_ids": mission.get("advice_ids", []),
+        "authorized_import_ids": mission.get("import_ids", []),
+    }
+
+
+def baseline_experiment(epoch) -> str:
+    """The persisted experiment ID of an epoch's measured reference program."""
+    return f"baseline-e{epoch}"
+
+
+def mission_parent(mission: dict, snapshot: dict) -> str:
+    """The program a trial started from: its parent, else its base source, else the baseline.
+
+    The snapshot's epoch is read only for that last fallback.
+    """
+    return (mission.get("parent_id") or mission.get("base_source_id")
+            or baseline_experiment(snapshot["epoch"]))
 
 
 @dataclass

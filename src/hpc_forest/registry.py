@@ -285,6 +285,11 @@ class Registry:
             args.append(epoch)
         return [{**r, "outcome": json.loads(r["payload"])} for r in self.rows(sql, args)]
 
+    def evaluation_payload(self, experiment: str, phase: str = "search") -> dict | None:
+        row = self.one("SELECT payload FROM evaluations WHERE experiment_id=? AND phase=?",
+                       (experiment, phase))
+        return json.loads(row["payload"]) if row is not None else None
+
     def record_evaluation(self, experiment: str, epoch: int, phase: str, outcome: dict) -> bool:
         with self.connection:
             cursor = self.connection.execute(
@@ -320,6 +325,17 @@ class Registry:
                     results.append({**mission, **outcome})
         # Keep all distinct valid alternatives, not only the winner of each role.
         return sorted(results, key=lambda r: r["mean_seconds"])
+
+    def distinct_archive(self, epoch: int, role: str | None = None) -> list[dict]:
+        """The first, so fastest, archived program of each tree_hash."""
+        # Positional calls only: tests replace archive on the instance with `lambda *args`.
+        archive = self.archive(epoch) if role is None else self.archive(epoch, role)
+        result, seen = [], set()
+        for candidate in archive:
+            if candidate["tree_hash"] not in seen:
+                result.append(candidate)
+                seen.add(candidate["tree_hash"])
+        return result
 
     def costs(self, phase: str | None = None, *, purpose_prefix: str | None = None) -> dict:
         filters, args = [], []

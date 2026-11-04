@@ -23,6 +23,8 @@ ROLE_KEYS = {
     "B": ["SIMD", "J_TILE"],
     "C": ["PARALLEL", "OMP_CHUNK"],
 }
+NO_INTEGRATION_SOURCES = "No admissible integration sources"
+DEADLINE_NOT_STARTED = "Search generation deadline reached before invocation"
 
 
 @dataclass
@@ -32,6 +34,12 @@ class Generated:
     error: str | None = None
     infrastructure_error: bool = False
     tokens_upper_bound: bool = False
+
+
+def deadline_not_started() -> Generated:
+    """A model call never invoked because the search generation deadline had passed."""
+    return Generated(0, {"llm_calls": 0, "generation_not_started": "search_deadline"},
+                     error=DEADLINE_NOT_STARTED)
 
 
 def read_params(worktree: Path) -> dict[str, int]:

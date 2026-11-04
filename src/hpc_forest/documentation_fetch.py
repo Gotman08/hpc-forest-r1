@@ -15,6 +15,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit, urlunsplit
 
+from .core import text_digest
+
 CATALOGUE_PATH = Path(__file__).parent / "assets/documentation/catalogue.json"
 CATALOGUE = json.loads(CATALOGUE_PATH.read_text(encoding="utf8"))
 CATALOGUE_SHA256 = hashlib.sha256(json.dumps(CATALOGUE, sort_keys=True).encode()).hexdigest()
@@ -273,7 +275,7 @@ def fetch_document(url: str) -> dict:
         resolved = original if original == INTEL_ARCHIVE_URL else current
         return {**document, "url": original, "resolved_url": resolved, "source_id": source_id,
                 "media_type": mime, "raw_sha256": hashlib.sha256(raw).hexdigest(),
-                "text_sha256": hashlib.sha256(document["text"].encode()).hexdigest(),
+                "text_sha256": text_digest(document["text"]),
                 "retrieved_at": time.time(), "links": links, "raw": raw}
     raise ValueError("Too many documentation redirects")
 

@@ -6,7 +6,7 @@ import sqlite3
 import uuid
 from pathlib import Path
 
-from .core import ForestError, atomic_json, digest, file_digest
+from .core import ForestError, atomic_json, baseline_experiment, digest, file_digest
 from .model_policy import require_identity
 from .observer_contract import VERSION
 from .performance_evidence import profile
@@ -113,7 +113,7 @@ def freeze(campaign: Path):
             if row["role"] in assignments]
         if not trees or {tree["role"] for tree in trees} != set(assignments):
             raise ForestError("The completed forest does not match its planned research trees")
-        baseline = f"baseline-e{epoch}"
+        baseline = baseline_experiment(epoch)
         evaluations = {}
         for row in connection.execute("SELECT * FROM evaluations WHERE epoch=? ORDER BY id", (epoch,)):
             evaluations.setdefault(row["experiment_id"], []).append({

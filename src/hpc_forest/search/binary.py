@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import math
 import uuid
 from dataclasses import dataclass, field
 
@@ -11,6 +10,7 @@ from treequest.algos.tree import Tree
 from treequest.trial import Trial
 
 from hpc_forest.core import ForestError
+from hpc_forest.support.validation import positive_number
 
 VERSION = "binary-greedy-v3"
 
@@ -95,5 +95,4 @@ class BinaryGreedy:
         data = node.state
         seconds = data.get("mean_seconds")
         return (data.get("status") == "valid" and data.get("correct") is True
-                and node.score is not None and node.score > 0
-                and type(seconds) in (int, float) and math.isfinite(seconds) and seconds > 0)
+                and node.score is not None and node.score > 0 and positive_number(seconds))

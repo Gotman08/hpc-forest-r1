@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from hpc_forest.core import FileLock, ForestError, canonical, digest
+from hpc_forest.core import FileLock, ForestError, canonical, digest, mission_provenance
 from hpc_forest.memory.contract import VERSION, enabled
 from hpc_forest.registry import Registry
 from hpc_forest.source_diversity import source_evidence
@@ -66,12 +66,7 @@ class MemoryStore:
                           "base_commit": mission["base_commit"], "parent_id": mission["parent_id"],
                           "delegation_parent": mission["delegation_parent"],
                           "source_ids": mission["sources"], "source_commits": mission["source_commits"],
-                          "kind": mission.get("kind", "research"),
-                          "base_source_id": mission.get("base_source_id"),
-                          "control_decision_id": mission.get("control_decision_id"),
-                          "advice_ids": mission.get("advice_ids", []),
-                          "authorized_import_ids": mission.get("import_ids", []),
-                          "source_change": source_change},
+                          **mission_provenance(mission), "source_change": source_change},
                 "model_interpretation": {"hypothesis": mission["hypothesis"],
                                          "transformations": mission["transformations"]}})
             for attempt in attempts:

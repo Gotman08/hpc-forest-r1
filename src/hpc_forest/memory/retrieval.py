@@ -2,23 +2,18 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import sqlite3
 from pathlib import Path
 
 from hpc_forest import active_forest
 from hpc_forest.active_settings import enabled as active_enabled
-from hpc_forest.core import CandidateRejected, InfrastructureError, canonical, digest
+from hpc_forest.core import CandidateRejected, InfrastructureError, canonical, digest, text_digest
 from hpc_forest.memory.contract import VERSION, settings, validate_read
 from hpc_forest.memory.overview import tree_overview
 from hpc_forest.memory.store import terms
 from hpc_forest.source_diversity import compact_evidence
 from hpc_forest.support.sources import committed_source_snapshot, source_snapshot
-
-
-def text_digest(content):
-    return hashlib.sha256(content.encode("utf8")).hexdigest()
 
 
 def card(record):

@@ -18,8 +18,9 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
-from .core import CandidateRejected, InfrastructureError, atomic_json
+from .core import CandidateRejected, InfrastructureError, atomic_json, text_digest
 from .support.budgets import expired, time_left
+from .support.redirects import NoRedirect
 
 MAX_RAW_BYTES = 256 * 1024
 MAX_CORPUS_BYTES = 4 * 1024 * 1024
@@ -97,11 +98,6 @@ class _Text(HTMLParser):
             self.parts.append(data)
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 class DocumentationReader:
     def __init__(self, settings: dict, root: Path, deadline: float | None):
         self.settings, self.root, self.deadline = settings, root, deadline
@@ -123,7 +119,7 @@ class DocumentationReader:
                 if (not isinstance(document, dict)
                         or set(document) != {"title", "url", "version", "text", "sha256"}
                         or any(not isinstance(v, str) for v in document.values())
-                        or hashlib.sha256(document["text"].encode()).hexdigest() != document["sha256"]):
+                        or text_digest(document["text"]) != document["sha256"]):
                     raise InfrastructureError("Invalid document provenance")
             self.documents = value["documents"]
 
@@ -148,7 +144,7 @@ class DocumentationReader:
             raise TimeoutError("Documentation deadline reached")
         request = urllib.request.Request(url, headers={"User-Agent": "HPC-Forest-doc-reader/1"})
         # No proxy credentials, redirection, cookies, or authenticated browser state.
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         with opener.open(request, timeout=min(5, remaining)) as response:
             kind = response.headers.get_content_type()
             if kind not in {"text/plain", "text/html", "application/json", "text/markdown"}:

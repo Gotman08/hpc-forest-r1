@@ -102,6 +102,38 @@ def test_cuda_export_accepts_verified_final_g_and_rejects_altered_receipt(tmp_pa
         package(root, tmp_path / "altered.zip")
 
 
+@pytest.mark.parametrize("fault,message", [
+    ("missing", "Confirmed evaluation receipt does not match the selected commit"),
+    ("altered", "Confirmed evaluation receipt does not match the selected commit"),
+    ("other_commit", "No valid exact-commit confirmation"),
+    ("incorrect", "No valid exact-commit confirmation"),
+])
+def test_cuda_export_refuses_a_missing_altered_or_inexact_confirmation(
+    tmp_path, config, need_compiler, fault, message
+):
+    root = create_workspace(tmp_path / "campaign", config, source=cuda_source(tmp_path))
+    confirmation_fixture(root)
+    db = Registry(root / "registry.sqlite3")
+    try:
+        best = db.get("best_confirmed")
+        if fault == "missing":
+            best["experiment_id"] = "unconfirmed"
+        elif fault == "altered":
+            best["evaluation_digest"] = digest({"tampered": True})
+        else:  # A receipt that matches its digest but not the selected program.
+            outcome = asdict(Outcome("valid", correct=fault == "other_commit", mean_seconds=0.1,
+                                     commit="0" * 40 if fault == "other_commit" else best["commit"],
+                                     times=[0.1, 0.1], score=0.5))
+            db.record_evaluation("fixture-A", 1, "confirmation", outcome)
+            best.update(experiment_id="fixture-A", evaluation_digest=digest(outcome))
+        db.set("best_confirmed", best)
+    finally:
+        db.close()
+    with pytest.raises(ForestError, match=f"^{message}$"):
+        package(root, tmp_path / "refused.zip")
+    assert not (tmp_path / "refused.zip").exists()
+
+
 @pytest.mark.parametrize("changes", [
     {"source": "../kernel.cu"}, {"source": "src/../kernel.cu"}, {"launch": "C:/launch.json"},
     {"kernel": "foo();"}, {"kind": "source-only"}, {"launch": "src\\launch.json"},

@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from . import codex_process
-from .core import FileLock, ForestError, InfrastructureError, digest
+from .core import FileLock, ForestError, InfrastructureError, digest, text_digest
 from .mailbox_wire import PROTOCOL, json_bytes, sha256
 from .model_policy import require_identity
 from .observer_contract import CHUNK_SIZE, PAGE_SIZE, VERSION, request_for, validate_response
@@ -43,7 +43,7 @@ def view(dossier, read):
         raise InfrastructureError("Observer text offset is outside its evidence")
     end = min(offset + CHUNK_SIZE, len(raw))
     return {**read, "total_characters": len(raw), "text": raw[offset:end],
-            "next_offset": end if end < len(raw) else None, "sha256": sha256(raw.encode())}
+            "next_offset": end if end < len(raw) else None, "sha256": text_digest(raw)}
 
 
 def _read(path):

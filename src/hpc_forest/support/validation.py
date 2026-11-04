@@ -27,3 +27,22 @@ def require_finite_number(value, name: str) -> int | float:
     if not finite_number(value):
         raise ForestError(f"{name} must be a finite number")
     return value
+
+
+def positive_number(value) -> bool:
+    """Finite int or float above zero, never bool; unlike finite_number, OverflowError escapes."""
+    return type(value) in {int, float} and math.isfinite(value) and value > 0
+
+
+def unique_ids(value, maximum: int, *, minimum: int = 0, allowed=None,
+               max_length: int | None = None) -> bool:
+    """A list of minimum to maximum distinct strings, each in allowed, else 1 to max_length long."""
+    if allowed is None and max_length is None:
+        raise TypeError("unique_ids needs allowed or max_length")
+    if not isinstance(value, list) or len(value) < minimum or len(value) > maximum:
+        return False
+    if allowed is not None:  # An empty allowance is real: it admits no ID.
+        valid = all(isinstance(v, str) and v in allowed for v in value)
+    else:
+        valid = all(isinstance(v, str) and 0 < len(v) <= max_length for v in value)
+    return valid and len(set(value)) == len(value)  # set() only ever sees strings

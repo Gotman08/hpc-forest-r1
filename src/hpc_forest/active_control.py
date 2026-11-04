@@ -24,6 +24,7 @@ from .codex_conversation import next_turn, verify_receipt
 from .core import BudgetExhausted, InfrastructureError, atomic_json, digest
 from .independent_budget import forecast_independent
 from .observer_contract import validate_response
+from .support.budgets import FINISH_STARTED, OBSERVE_TOKENS
 from .tree_observer import view
 
 
@@ -43,25 +44,34 @@ def snapshot(controller, job):
     return value
 
 
+def _exposure(dossier):
+    """A fresh snapshot's first catalog page, the sorted evidence IDs it exposes, and read coverage.
+
+    provided_sources exists only when the snapshot carries a code packet; the job persists it.
+    """
+    initial = view(dossier, {"operation": "catalog", "offset": 0})
+    exposed = {item["id"] for item in initial["items"]} | {
+        item["id"] for tree in dossier["trees"].values() for item in tree["measured_examples"]}
+    coverage = {"reads": [], "total_records": len(dossier["records"])}
+    for name in ("code_packet", "closure_code_packet"):
+        if name in dossier:
+            exposed.update(dossier[name]["selected_ids"])
+            coverage.setdefault("provided_sources", []).extend(
+                {k: v for k, v in page.items() if k != "text"} for page in dossier[name]["sources"])
+    entries = dossier.get("diverse_measured_sources", {}).get("entries", [])
+    exposed |= {entry["id"] for entry in entries} & {record["id"] for record in dossier["records"]}
+    return initial, sorted(exposed), coverage
+
+
 def create(controller, epoch, kind, role=None):
     dossier = freeze(controller, epoch, role)
-    initial = view(dossier, {"operation": "catalog", "offset": 0})
+    initial, visible, coverage = _exposure(dossier)
     identity = "active-" + kind + "-" + uuid.uuid4().hex
     job = {"id": identity, "epoch": epoch, "kind": kind, "role": role,
            "budget_role": "@" + kind + (":" + role if role else ""),
            "snapshot_id": dossier["snapshot_id"], "status": "ready", "calls": [],
-           "visible_ids": sorted({item["id"] for item in initial["items"]} | {
-               item["id"] for tree in dossier["trees"].values() for item in tree["measured_examples"]}),
-           "history": [{"view": initial}], "coverage": {"reads": [], "total_records": len(dossier["records"])},
+           "visible_ids": visible, "history": [{"view": initial}], "coverage": coverage,
            "maximum": settings(controller.config)["analysis_calls" if kind == "analyst" else "steering_calls"]}
-    for packet_name in ("code_packet", "closure_code_packet"):
-        if packet_name in dossier:
-            job["visible_ids"] = sorted(set(job["visible_ids"]) | set(dossier[packet_name]["selected_ids"]))
-            job["coverage"].setdefault("provided_sources", []).extend(
-                {k: v for k, v in page.items() if k != "text"} for page in dossier[packet_name]["sources"])
-    archived = {entry["id"] for entry in dossier.get("diverse_measured_sources", {}).get("entries", [])}
-    available = {record["id"] for record in dossier["records"]}
-    job["visible_ids"] = sorted(set(job["visible_ids"]) | (archived & available))
     if kind == "mother" and controller.db.get(f"active_mother_rejection:{epoch}"):
         job["history"].append({"controller_rejection": controller.db.get(f"active_mother_rejection:{epoch}")})
     atomic_json(controller.root / "logs" / identity / "snapshot.json", dossier)
@@ -106,19 +116,9 @@ def refresh_queued(controller, job):
     directory = controller.root / "logs" / job["id"]
     atomic_json(directory / ("snapshot-queued-" + old_id + ".json"), dossier)
     dossier = freeze(controller, job["epoch"], job["role"])
-    initial = view(dossier, {"operation": "catalog", "offset": 0})
-    job.update(snapshot_id=dossier["snapshot_id"], history=[{"view": initial}],
-               coverage={"reads": [], "total_records": len(dossier["records"])})
-    exposed = {item["id"] for item in initial["items"]} | {
-        item["id"] for tree in dossier["trees"].values() for item in tree["measured_examples"]}
-    for name in ("code_packet", "closure_code_packet"):
-        if name in dossier:
-            exposed.update(dossier[name]["selected_ids"])
-            job["coverage"].setdefault("provided_sources", []).extend(
-                {k: v for k, v in page.items() if k != "text"} for page in dossier[name]["sources"])
-    exposed.update(entry["id"] for entry in dossier.get("diverse_measured_sources", {}).get("entries", [])
-                   if any(record["id"] == entry["id"] for record in dossier["records"]))
-    job["visible_ids"] = sorted(exposed)
+    initial, visible, coverage = _exposure(dossier)
+    job.update(snapshot_id=dossier["snapshot_id"], history=[{"view": initial}], coverage=coverage,
+               visible_ids=visible)
     atomic_json(directory / "snapshot.json", dossier)
     if job["kind"] == "analyst":
         current["analysts"][job["role"]]["watermark"] = watermark(controller.db, job["epoch"], job["role"])
@@ -157,8 +157,8 @@ def begin_call(controller, job):
     request = {"protocol": mailbox.PROTOCOL, "kind": "source-proposal", "nonce": uuid.uuid4().hex,
                "session_id": cfg["session_id"], "model": cfg["model"], "reasoning_effort": cfg["reasoning_effort"],
                "mission_id": job["id"] + f"-call-{number:02d}", "integration_source_ids": [],
-               "expires_at": None, "token_ceiling": None, "token_policy": "observe-only",
-               "deadline_policy": "finish-started", "budget_phase": "search",
+               "expires_at": None, "token_ceiling": None, "token_policy": OBSERVE_TOKENS,
+               "deadline_policy": FINISH_STARTED, "budget_phase": "search",
                "archive_request_after_response": True,
                "active_control": {"version": VERSION, "kind": job["kind"], "snapshot_id": job["snapshot_id"]},
                "meta_role": "active-" + job["kind"], **rendered(job["kind"], payload)}

@@ -187,6 +187,12 @@ def campaign(tmp_path):
     return root
 
 
+def test_a_campaign_record_is_named_by_the_digest_of_its_resolved_root(tmp_path, campaign):
+    record = Campaigns(Store(tmp_path / "store")).register(campaign)
+    root = str(campaign.resolve(strict=True))
+    assert record["id"] == hashlib.sha256(root.encode()).hexdigest()[:32]  # A persisted name.
+
+
 def test_evidence_is_read_only_and_preserves_outcomes(tmp_path, campaign):
     before = (campaign / "registry.sqlite3").read_bytes()
     service = Campaigns(Store(tmp_path / "store"))

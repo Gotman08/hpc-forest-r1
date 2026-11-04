@@ -1,4 +1,6 @@
 import hashlib
+import sqlite3
+import uuid
 
 import pytest
 
@@ -100,3 +102,20 @@ def test_enumeration_has_no_adaptive_g_observation(db):
     state, _ = unpack(db.one("SELECT checkpoint FROM trees WHERE id=?", (tree,))["checkpoint"])
     assert not state.all_rewards_store
     assert len(db.archive(1, "G")) == 1
+
+
+def test_a_rejected_trial_insert_rolls_back_its_checkpoint_update(db, monkeypatch):
+    search = Search(db)
+    first = ask(search, db)
+    search.finish(first, Outcome("valid", commit="a", correct=True, mean_seconds=1, score=0.5))
+    query = "SELECT checkpoint,sha256 FROM trees WHERE id=?"
+    before = dict(db.one(query, (first.tree_id,)))
+    slot = db.reserve("search", "A")
+    monkeypatch.setattr("hpc_forest.search.uuid.uuid4", lambda: uuid.UUID(first.id * 2))
+    with pytest.raises(sqlite3.IntegrityError, match="trials.id"):
+        search.ask(first.tree_id, ["A"], 1, "base", 2, "unused", slot)
+    assert dict(db.one(query, (first.tree_id,))) == before  # One transaction: no new checkpoint.
+    assert [row["id"] for row in db.rows("SELECT id FROM trials")] == [first.id]
+    trial = db.one("SELECT * FROM trials WHERE id=?", (first.id,))
+    assert [trial[k] for k in ("tree_id", "trial_id", "epoch", "role", "state")] == [
+        first.tree_id, first.trial_id, 1, "A", "completed"]

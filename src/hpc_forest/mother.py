@@ -10,7 +10,14 @@ from . import active_settings, diagnostics_contract
 from . import codex_mailbox as mailbox
 from .adaptive_budget import record_timing
 from .codex_conversation import first_turn, verify_receipt
-from .core import BudgetExhausted, InfrastructureError, Mission, atomic_json, digest
+from .core import (
+    BudgetExhausted,
+    InfrastructureError,
+    Mission,
+    atomic_json,
+    baseline_experiment,
+    digest,
+)
 from .diagnostics import Diagnostics
 from .forest import assignment, forest_plan, model_selected, persistent_mother, research_roles
 from .model_policy import generator_pool
@@ -160,7 +167,7 @@ def plan_for(controller, mission, context: dict, phase: str) -> dict:
     if phase == "investigation" and grant:
         service = Diagnostics(controller.root, request["diagnostics"], request)
         discovery = service.audit("capabilities", {"probe": True}, lambda: service.capabilities(probe=True))
-        baseline_id = f"baseline-e{mission.epoch}"
+        baseline_id = baseline_experiment(mission.epoch)
         overview = service.audit("collect", {"source_id": baseline_id, "collector": "runtime"},
             lambda: service.collect(baseline_id, "runtime", "Establish a diagnostic workload and build provenance",
                                     request_key="initial-overview"))
@@ -177,14 +184,8 @@ def plan_for(controller, mission, context: dict, phase: str) -> dict:
         try:
             sha = mailbox.publish_request(Path(settings["mailbox_dir"]), request)
             response = mailbox.wait_response(Path(settings["mailbox_dir"]), request, sha)
-            usage = response.get("usage") or {}
-            exact = (usage.get("token_accounting") == "exact"
-                     and type(usage.get("tokens")) is int and usage["tokens"] >= 0
-                     and (unlimited_tokens(controller.config) or usage["tokens"] <= mailbox.TOKEN_CEILING))
-            missing = mailbox.unavailable_usage(request)
-            tokens = usage.get("tokens") if exact else missing["tokens"]
-            controller.db.settle_tokens(slot, tokens, upper_bound=not exact and tokens is not None,
-                                       observed_tokens=usage.get("observed_tokens", 0))
+            usage, exact = mailbox.settle_response(controller.db, slot, request, response,
+                                                   controller.config)
             result = {"phase": phase, "request_sha256": sha, "response": response,
                       "model_calls": usage.get("llm_calls", 1), "slot_id": slot}
             if response.get("error") or response.get("infrastructure_error") or (
@@ -212,9 +213,7 @@ def plan_for(controller, mission, context: dict, phase: str) -> dict:
                     result.update(status="invalid_model_plan", error=str(exc))
         except (OSError, ValueError, InfrastructureError) as exc:
             # No retry: retain unknown usage when no real token bound was enforced.
-            missing = mailbox.unavailable_usage(request)
-            controller.db.settle_tokens(slot, missing["tokens"],
-                                       upper_bound=missing["token_accounting"] == "upper_bound")
+            missing = mailbox.settle_unavailable(controller.db, slot, request)
             result = {"phase": phase, "status": "interrupted_not_replayed", "error": str(exc),
                       "model_calls": 1, "token_accounting": missing["token_accounting"],
                       "bounded_tokens": missing["tokens"]}
@@ -345,12 +344,7 @@ class MotherContext:
             return super()._sources(mission)
         # Expose every distinct correct measured program from this run. The models,
         # not an operator-selected recipe, decide which ideas to retain in G.
-        result, seen = [], set()
-        for candidate in self.db.archive(mission.epoch):
-            if candidate["tree_hash"] not in seen:
-                result.append(candidate)
-                seen.add(candidate["tree_hash"])
-        return result
+        return self.db.distinct_archive(mission.epoch)
 
     def _context(self, mission, sources):
         context = super()._context(mission, sources)

@@ -7,10 +7,9 @@ from __future__ import annotations
 
 import copy
 import difflib
-import hashlib
 import re
 
-from .core import InfrastructureError
+from .core import InfrastructureError, mission_parent, text_digest
 from .observer_contract import TEXT, obj, schema_for, validate_response
 
 SOURCE_LIMIT = 24000
@@ -45,7 +44,7 @@ def source_page(record, path, start=0, limit=FILE_LIMIT):
     lines = raw[start:end].splitlines()
     return {"evidence_id": record["id"], "path": path,
             "commit": record["outcome"].get("commit"),
-            "sha256": hashlib.sha256(raw.encode()).hexdigest(),
+            "sha256": text_digest(raw),
             "start_line": first, "end_line": first + len(lines) - 1,
             "text": "\n".join(f"{first + i}: {line}" for i, line in enumerate(lines)),
             "offset": start, "next_offset": end if end < len(raw) else None,
@@ -62,7 +61,7 @@ def packet(dossier):
     selected = trials[:1]
     if selected:
         mission = selected[0].get("mission") or {}
-        parent = mission.get("parent_id") or mission.get("base_source_id") or "baseline-e" + str(dossier["epoch"])
+        parent = mission_parent(mission, dossier)
         selected += [r for r in records if r["id"] == parent]
     if valid:
         selected.append(min(valid, key=lambda r: r["outcome"]["mean_seconds"]))

@@ -1,17 +1,20 @@
-"""Render exactly the existing neutral proposal messages for another transport."""
+"""Render exactly the existing neutral proposal messages for another transport.
+
+Both transports also apply the proposal that answers them here, each under its own error prefix.
+"""
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
 from hpc_forest.memory.context import source_view
-from hpc_forest.memory.contract import memory_contract
+from hpc_forest.memory.contract import extract_memory, memory_contract
 
-from .core import Mission
+from .core import Mission, atomic_json
 from .forest import role_goal
-from .harness_research import research_contract
+from .harness_research import extract_research, research_contract
 from .model_skills import bind
-from .proposal_contract import SOURCE_SCHEMA
+from .proposal_contract import SOURCE_SCHEMA, validate_files
 
 
 def proposal_messages(worktree: Path, mission: Mission, context: dict, *, skills=None) -> dict:
@@ -98,3 +101,38 @@ def proposal_messages(worktree: Path, mission: Mission, context: dict, *, skills
         user_content += f"\n--- BEGIN FILE {name} ---\n{content}\n--- END FILE {name} ---\n"
     return {"messages": [{"role": "system", "content": system}, {"role": "user", "content": user_content}],
             "schema": schema, **skill_binding}
+
+
+def apply_proposal(data, mission: Mission, context: dict, usage: dict, logs: Path) -> bool:
+    """Apply one proposal to the mission's worktree; False for a memory or documentation read.
+
+    Lessons reach usage before a read returns and before file validation: rejected files keep them.
+    """
+    rejected_lessons = []
+    data, memory_read, lessons = extract_memory(data, context, rejected_lessons=rejected_lessons)
+    data, research = extract_research(data, context)
+    if context.get("memory", {}).get("enabled"):
+        usage["memory_lessons"] = lessons
+        usage["rejected_memory_lessons"] = rejected_lessons
+    if memory_read is not None:
+        usage["memory_request"] = memory_read
+        atomic_json(logs / "agent-memory-request.json", memory_read)
+        return False
+    if research is not None:
+        usage["research_request"] = research
+        atomic_json(logs / "agent-research-request.json", research)
+        return False
+    worktree = Path(mission.worktree)
+    edits = validate_files(worktree, data, mission.sources)
+    # Validate the entire response before applying any source edit.
+    for destination, content in edits:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(content, encoding="utf-8", newline="")
+    mission.hypothesis = data["hypothesis"][:3000]
+    mission.transformations = {"retained": data["transformations"],
+                               "files": [p.relative_to(worktree).as_posix() for p, _ in edits]}
+    source_map = dict(zip(mission.sources, mission.source_commits, strict=True))
+    mission.sources = data["sources_kept"]
+    mission.source_commits = [source_map[s] for s in mission.sources]
+    atomic_json(logs / "agent-result.json", data)
+    return True

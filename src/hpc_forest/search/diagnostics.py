@@ -6,6 +6,13 @@ import math
 from collections import Counter
 
 from hpc_forest.search.policy import label, settings
+from hpc_forest.support.validation import positive_number
+
+
+def trial_generator(config: dict, mission: dict) -> dict:
+    """A Codex trial's model: its mission's generator, else the campaign identity; {} otherwise."""
+    return ((mission.get("generator") or config.get("codex", {}))
+            if config.get("backend") == "codex" else {})
 
 
 def diagnostics(config: dict, trials: list[dict]) -> dict:
@@ -20,7 +27,7 @@ def diagnostics(config: dict, trials: list[dict]) -> dict:
         if (mission.get("budget_phase", "search") != "search"
                 or mission.get("kind", "research") != "research" or row["role"] == "G"):
             continue
-        selected = (mission.get("generator") or config.get("codex", {})) if config.get("backend") == "codex" else {}
+        selected = trial_generator(config, mission)
         key = (selected.get("model", config.get("backend", "unknown")), selected.get("reasoning_effort"))
         group = models.setdefault(key, {"model": key[0], "effort": key[1], "admitted": 0,
             "scored": 0, "correct": 0, "incorrect": 0, "unscored": 0, "pending": 0,
@@ -33,7 +40,7 @@ def diagnostics(config: dict, trials: list[dict]) -> dict:
         group["pending"] += int(row.get("state") == "pending")
         group["unscored"] += int(not scored and row.get("state") != "pending")
         seconds = outcome.get("mean_seconds")
-        if outcome.get("correct") is True and type(seconds) in (float, int) and math.isfinite(seconds) and seconds > 0:
+        if outcome.get("correct") is True and positive_number(seconds):
             group["best_seconds"] = min(group["best_seconds"] or seconds, seconds)
         selection_seconds = mission.get("selection", {}).get("seconds", 0)
         if type(selection_seconds) in (float, int) and math.isfinite(selection_seconds):

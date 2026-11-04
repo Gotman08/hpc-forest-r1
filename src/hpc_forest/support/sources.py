@@ -9,6 +9,8 @@ from ..gitops import git
 from ..storage.files import is_link
 from .validation import require_integer
 
+MAX_SOURCE_BYTES = 1024 * 1024  # What a model may write and what the controller snapshots back.
+
 
 class SourceLimitExceeded(InfrastructureError):
     """The complete source does not fit; callers must never silently truncate it."""
@@ -28,7 +30,7 @@ def committed_source_snapshot(repo: Path, commit: str) -> dict[str, str]:
             raise InfrastructureError("Integration source must contain regular files only")
         raw = git(repo, "cat-file", "blob", object_id.decode("ascii"), binary=True)
         byte_count += len(raw)
-        if byte_count > 1024 * 1024:
+        if byte_count > MAX_SOURCE_BYTES:
             raise SourceLimitExceeded("Integration source exceeds its snapshot byte limit")
         files[path.decode("utf-8")] = raw.decode("utf-8")
     if not files:
@@ -39,7 +41,7 @@ def committed_source_snapshot(repo: Path, commit: str) -> dict[str, str]:
 def source_snapshot(
     worktree: Path,
     *,
-    max_bytes: int = 1024 * 1024,
+    max_bytes: int = MAX_SOURCE_BYTES,
     max_characters: int | None = None,
     errors: str = "strict",
 ) -> dict[str, str]:

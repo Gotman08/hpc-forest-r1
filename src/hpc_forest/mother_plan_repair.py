@@ -70,14 +70,7 @@ def repair_plan(controller, epoch, initial_request, original, validate=validated
         channel = Path(config["codex"]["mailbox_dir"])
         sha = mailbox.publish_request(channel, request)
         response = mailbox.wait_response(channel, request, sha)
-        usage = response.get("usage") or {}
-        tokens = usage.get("tokens")
-        exact = (usage.get("token_accounting") == "exact" and type(tokens) is int and tokens >= 0
-                 and (unlimited_tokens(config) or tokens <= mailbox.TOKEN_CEILING))
-        missing = mailbox.unavailable_usage(request)
-        tokens = tokens if exact else missing["tokens"]
-        db.settle_tokens(slot, tokens, upper_bound=not exact and tokens is not None,
-                         observed_tokens=usage.get("observed_tokens", 0))
+        usage, exact = mailbox.settle_response(db, slot, request, response, config)
         settled = True
         state.update(request_sha256=sha, response=response)
         if response.get("error") or response.get("infrastructure_error") or (not exact and not unlimited_tokens(config)):
@@ -93,8 +86,7 @@ def repair_plan(controller, epoch, initial_request, original, validate=validated
         return result
     except (OSError, ValueError, KeyError, InfrastructureError) as exc:
         if not settled:
-            missing = mailbox.unavailable_usage(request)
-            db.settle_tokens(slot, missing["tokens"], upper_bound=missing["token_accounting"] == "upper_bound")
+            mailbox.settle_unavailable(db, slot, request)
         state.update(status="failed_not_replayed", error=str(exc))
         raise InfrastructureError("Initial Mother plan correction failed: " + str(exc)) from exc
     finally:

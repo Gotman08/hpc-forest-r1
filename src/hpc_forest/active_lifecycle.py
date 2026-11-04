@@ -2,15 +2,15 @@
 from __future__ import annotations
 
 import json
-import math
 import time
 from statistics import stdev
 
 from .active_closure_evidence import validate_review
 from .active_forest import children, lifecycle, save, state
 from .active_settings import enabled, settings
-from .core import InfrastructureError, digest
+from .core import InfrastructureError, baseline_experiment, digest
 from .independent_budget import forecast_independent
+from .support.validation import positive_number
 
 
 def guarded(db):
@@ -62,7 +62,7 @@ def observe(db, epoch, identity):
     cfg = settings(db.get("config"))
     seconds = result.get("mean_seconds")
     measured = (result.get("correct") is True and result.get("score") is not None
-                and type(seconds) in (int, float) and math.isfinite(seconds) and seconds > 0)
+                and positive_number(seconds))
     best = min(valid, key=lambda r: r["mean_seconds"]) if valid else None
     seed = next((c.get("base_source_id") for c in children(db, epoch)
                  if c["role"] == row["role"] and c.get("kind") == "refinement"), None)
@@ -71,9 +71,7 @@ def observe(db, epoch, identity):
         seeded = json.loads(original["result"]) if original else None
         if seeded and (best is None or seeded["mean_seconds"] < best["mean_seconds"]):
             best = seeded
-    baseline_row = db.one("SELECT payload FROM evaluations WHERE experiment_id=? AND phase='search'",
-                          (f"baseline-e{epoch}",))
-    baseline = json.loads(baseline_row["payload"]) if baseline_row else None
+    baseline = db.evaluation_payload(baseline_experiment(epoch))
 
     def dispersion(outcome):
         samples = outcome.get("times") or []

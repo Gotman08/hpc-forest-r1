@@ -14,7 +14,7 @@ from hpc_forest.backends import Generated
 from hpc_forest.config import load_config, validate
 from hpc_forest.controller import Controller, create_workspace
 from hpc_forest.core import ForestError, InfrastructureError, digest
-from hpc_forest.forest import forest_width
+from hpc_forest.forest import forest_width, validate_forest
 from hpc_forest.mother import render_plan, validated_plan
 from hpc_forest.reporting import package, report
 from hpc_forest.source_request import proposal_messages
@@ -256,3 +256,20 @@ def test_mother_mode_does_not_accept_binary_or_finite_legacy_limits(tmp_path):
     for changes in ({"binary_tree": {"enabled": True}}, {"backend": "recipe"}, {"method": "U"}):
         with pytest.raises(ForestError):
             validate({**config, **changes})
+
+
+@pytest.mark.parametrize("completion", [
+    {"reserve_policy": "fixed"}, {"reserve_policy": None}, {"policy": "hard"},
+    {"confirm_final_g": False}, {"confirm_final_g": 1}, None])
+def test_mother_mode_requires_the_adaptive_finish_started_lifecycle(tmp_path, completion):
+    config = settings(tmp_path)
+    validate(config)
+    validate_forest(config)
+    if completion is None:
+        del config["completion"]
+    else:
+        config["completion"] = {**config["completion"], **completion}
+    message = ("Mother-selected trees require adaptive duration and unlimited tokens, "
+               "slots and cycles")
+    with pytest.raises(ForestError, match=f"^{message}$"):
+        validate_forest(config)

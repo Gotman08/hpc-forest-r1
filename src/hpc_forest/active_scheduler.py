@@ -15,7 +15,7 @@ from .active_contract import enabled, settings
 from .active_forest import children, closing, protections, state
 from .active_snapshot import watermark
 from .adaptive_budget import admit, record_timing
-from .core import BudgetExhausted, ForestError, InfrastructureError
+from .core import BudgetExhausted, ForestError, InfrastructureError, baseline_experiment
 from .independent_budget import forecast_independent
 from .operator_control import stop_requested
 from .research_nodes import (
@@ -44,9 +44,9 @@ def due(db, epoch, role, cfg):
         "SELECT id,result FROM trials WHERE epoch=? AND role=? AND state<>'pending'", (epoch, role))]
     old = [v["mean_seconds"] for identity, v in results if identity not in fresh
            and v.get("correct") is True and v.get("mean_seconds")]
-    base = db.one("SELECT payload FROM evaluations WHERE experiment_id=? AND phase='search'", (f"baseline-e{epoch}",))
-    if base:
-        old.append(json.loads(base["payload"])["mean_seconds"])
+    base = db.evaluation_payload(baseline_experiment(epoch))
+    if base is not None:
+        old.append(base["mean_seconds"])
     if old and any(v.get("correct") is True and v.get("mean_seconds")
                    and v["mean_seconds"] < min(old) * (1 - cfg["surprise_gain"])
                    for identity, v in results if identity in fresh):

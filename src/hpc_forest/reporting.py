@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 import json
 import time
@@ -10,13 +9,21 @@ from pathlib import Path
 
 from hpc_forest.memory.store import memory_summary
 from hpc_forest.search import Search
-from hpc_forest.search.diagnostics import diagnostics
+from hpc_forest.search.diagnostics import diagnostics, trial_generator
 from hpc_forest.search.policy import label as search_label
 
 from .active_reporting import export as export_active
 from .adaptive_budget import admission_deadline
 from .compatibility import RETIRED_SETTINGS, historical_advisor, recorded_topology
-from .core import FileLock, ForestError, atomic_json, digest, verify_protected
+from .core import (
+    FileLock,
+    ForestError,
+    atomic_json,
+    digest,
+    file_digest,
+    mission_provenance,
+    verify_protected,
+)
 from .evolution_archive import view as diversity_view
 from .forest import assignment, forest_plan, research_roles
 from .gitops import git
@@ -37,23 +44,18 @@ def report(root: Path, output: Path | None = None) -> Path:
         for row in db.rows("SELECT * FROM trials ORDER BY created,id"):
             mission = json.loads(row["mission"])
             outcome = json.loads(row["result"]) if row["result"] else {}
+            selected = trial_generator(db.get("config"), mission)
             rows.append(
                 {
                     "id": row["id"],
                     "epoch": row["epoch"],
                     "role": row["role"],
-                    "generator_model": (mission.get("generator") or db.get("config").get("codex", {})).get("model")
-                        if db.get("config").get("backend") == "codex" else None,
-                    "generator_effort": (mission.get("generator") or db.get("config").get("codex", {})).get("reasoning_effort")
-                        if db.get("config").get("backend") == "codex" else None,
+                    "generator_model": selected.get("model"),
+                    "generator_effort": selected.get("reasoning_effort"),
                     "search_action": mission.get("search_action", row["role"]),
                     "selection": mission.get("selection", {}),
                     "research_assignment": assignment(db, row["role"], row["epoch"]),
-                    "kind": mission.get("kind", "research"),
-                    "base_source_id": mission.get("base_source_id"),
-                    "control_decision_id": mission.get("control_decision_id"),
-                    "advice_ids": mission.get("advice_ids", []),
-                    "authorized_import_ids": mission.get("import_ids", []),
+                    **mission_provenance(mission),
                     "budget_phase": mission.get("budget_phase", "search"),
                     "tree_id": row["tree_id"],
                     "trial_id": row["trial_id"],
@@ -257,13 +259,9 @@ def package(root: Path, destination: Path) -> Path:
             if not best:
                 raise ForestError("Packaging requires an independently confirmed commit")
             verify_protected(root / "trusted", db.get("manifest"))
-            row = db.one(
-                "SELECT payload FROM evaluations WHERE experiment_id=? AND phase='confirmation'",
-                (best["experiment_id"],),
-            )
-            if not row or digest(json.loads(row["payload"])) != best["evaluation_digest"]:
+            outcome = db.evaluation_payload(best["experiment_id"], "confirmation")
+            if outcome is None or digest(outcome) != best["evaluation_digest"]:
                 raise ForestError("Confirmed evaluation receipt does not match the selected commit")
-            outcome = json.loads(row["payload"])
             if outcome["correct"] is not True or outcome["commit"] != best["commit"]:
                 raise ForestError("No valid exact-commit confirmation")
             final = db.get(f"final_g_confirmation:{db.get('current_epoch')}")
@@ -271,10 +269,9 @@ def package(root: Path, destination: Path) -> Path:
                     not final or final.get("status") not in {"confirmed", "rejected"}):
                 raise ForestError("Packaging requires the mandatory final G confirmation")
             if mandatory_final_g(db.get("config")):
-                final_evaluation = db.one("SELECT payload FROM evaluations WHERE experiment_id=? AND phase='confirmation'",
-                                          (final["experiment_id"],))
+                final_evaluation = db.evaluation_payload(final["experiment_id"], "confirmation")
                 post = db.get(f"postprocess:{db.get('current_epoch')}", {})
-                if (not final_evaluation or json.loads(final_evaluation["payload"]) != final["outcome"]
+                if (final_evaluation is None or final_evaluation != final["outcome"]
                         or final["experiment_id"] != post.get("mission_id")
                         or final["outcome"].get("commit") != post.get("outcome", {}).get("commit")):
                     raise ForestError("Mandatory final G confirmation receipt does not match its committed program")
@@ -308,7 +305,7 @@ def package(root: Path, destination: Path) -> Path:
                 if delivery_manifest(archive, db.get("config")) != delivery:
                     raise ForestError("Submission delivery differs from the confirmed source archive")
             tmp.replace(destination)
-            sha = hashlib.sha256(destination.read_bytes()).hexdigest()
+            sha = file_digest(destination)
             destination.with_suffix(destination.suffix + ".sha256").write_text(
                 f"{sha}  {destination.name}\n", encoding="ascii"
             )

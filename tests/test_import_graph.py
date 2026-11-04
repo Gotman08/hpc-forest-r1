@@ -7,6 +7,7 @@ import importlib
 import inspect
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -325,7 +326,8 @@ def test_integration_contract_is_pure_and_keeps_the_policy_paths():
 
     edges = graph()
     assert edges["hpc_forest.integration_contract"] <= {
-        "hpc_forest.core", "hpc_forest.model_skills", "hpc_forest.memory", "hpc_forest.memory.contract"}
+        "hpc_forest.core", "hpc_forest.model_skills", "hpc_forest.memory", "hpc_forest.memory.contract",
+        "hpc_forest.support", "hpc_forest.support.validation"}
     assert external("hpc_forest.integration_contract") <= sys.stdlib_module_names
     for module in ("registry", "independent_budget", "codex_mailbox"):
         assert "hpc_forest.integration_policy" not in edges["hpc_forest." + module]
@@ -333,6 +335,157 @@ def test_integration_contract_is_pure_and_keeps_the_policy_paths():
         assert getattr(integration_policy, name) is getattr(integration_contract, name)
     assert registry.limits is independent_budget.limits is integration_contract.limits
     assert codex_mailbox.selection_messages is integration_contract.selection_messages
+
+
+def test_both_transports_apply_proposals_through_source_request():
+    from hpc_forest import codex_mailbox, ollama_backend, proposal_contract, source_request
+
+    edges = graph()
+    # A foundation: support.sources owns the one-MiB bound that validate_files shares with
+    # source snapshots. Applying a proposal reads memory and documentation actions (layer 1),
+    # so it lives with the neutral messages that both transports already import.
+    assert edges["hpc_forest.proposal_contract"] <= {
+        "hpc_forest.core", "hpc_forest.support", "hpc_forest.support.sources"}
+    assert external("hpc_forest.proposal_contract") <= sys.stdlib_module_names
+    assert edges["hpc_forest.source_request"] <= {
+        "hpc_forest.core", "hpc_forest.forest", "hpc_forest.harness_research", "hpc_forest.memory",
+        "hpc_forest.memory.context", "hpc_forest.memory.contract", "hpc_forest.model_skills",
+        "hpc_forest.proposal_contract"}
+    assert "hpc_forest.ollama_backend" not in edges["hpc_forest.codex_mailbox"]
+    for name in ("SOURCE_SCHEMA", "validate_files"):
+        assert getattr(ollama_backend, name) is getattr(proposal_contract, name)
+    for module in (codex_mailbox, ollama_backend):
+        assert module.apply_proposal is source_request.apply_proposal
+
+
+def test_mailbox_identity_unstarted_results_and_evidence_ids_have_one_definition():
+    from hpc_forest import (
+        active_contract,
+        backends,
+        codex_mailbox,
+        codex_worker,
+        controller,
+        integration_contract,
+        node_harness,
+        observer_contract,
+        ollama_backend,
+    )
+    from hpc_forest.memory import contract
+    from hpc_forest.support import validation
+
+    assert codex_worker.owner_identity is codex_mailbox.owner_identity
+    for module in (codex_mailbox, ollama_backend, node_harness):
+        assert module.NO_INTEGRATION_SOURCES is backends.NO_INTEGRATION_SOURCES
+    for module in (codex_mailbox, ollama_backend):
+        assert module.deadline_not_started is backends.deadline_not_started
+    assert controller.DEADLINE_NOT_STARTED is backends.DEADLINE_NOT_STARTED
+    for module in (contract, integration_contract, active_contract):
+        assert module.unique_ids is validation.unique_ids
+    assert integration_contract.id_list is contract.id_list
+    assert integration_contract.ID_LENGTH is contract.ID_LENGTH
+    assert active_contract.require_conclusion is observer_contract.require_conclusion
+    assert active_contract.empty_read is observer_contract.empty_read  # kept import path
+
+
+def test_hashes_predicates_and_trial_projections_have_one_definition():
+    from hpc_forest import (
+        core,
+        dsh_romeo,
+        harness_research,
+        proposal_contract,
+        reliability,
+        reporting,
+    )
+    from hpc_forest.memory import retrieval, store
+    from hpc_forest.search import diagnostics
+    from hpc_forest.support import redirects, sources, validation
+    from hpc_forest.webapp import campaigns
+
+    assert graph()["hpc_forest.support.redirects"] == set()
+    assert external("hpc_forest.support.redirects") <= sys.stdlib_module_names
+    assert harness_research.NoRedirect is dsh_romeo.NoRedirect is redirects.NoRedirect
+    assert retrieval.text_digest is core.text_digest  # kept import path of memory.context
+    assert reliability.positive is validation.positive_number
+    assert proposal_contract.MAX_SOURCE_BYTES is sources.MAX_SOURCE_BYTES
+    for module in (reporting, store):
+        assert module.mission_provenance is core.mission_provenance
+    for module in (reporting, campaigns):
+        assert module.trial_generator is diagnostics.trial_generator
+
+
+def test_baseline_ids_and_native_log_events_have_one_definition():
+    from hpc_forest import (
+        active_analysis,
+        active_closure_evidence,
+        active_lifecycle,
+        active_scheduler,
+        active_snapshot,
+        codex_conversation,
+        codex_process,
+        completion,
+        controller,
+        core,
+        evaluator,
+        integration_policy,
+        mother,
+        observations,
+        observer_snapshot,
+        reliability,
+    )
+
+    for module in (active_lifecycle, active_scheduler, active_snapshot, completion, controller,
+                   evaluator, integration_policy, mother, observations, observer_snapshot,
+                   reliability):
+        assert module.baseline_experiment is core.baseline_experiment
+    for module in (active_analysis, active_closure_evidence):
+        assert module.mission_parent is core.mission_parent
+    assert codex_process.read_events is codex_conversation.read_events
+
+
+def test_consolidated_rules_keep_one_spelling():
+    """Each rule consolidated against duplication is written once; the listed sites differ.
+
+    A re-typed copy fails here even where the identity checks above still pass.
+    """
+    files = module_files(PACKAGE)
+    texts = {name: path.read_text(encoding="utf-8") for name, path in files.items()}
+
+    def found(test):
+        return [(name, line.strip()) for name, text in texts.items()
+                for line in text.splitlines() if test(line)]
+
+    # One persisted experiment-ID format; worktree directory names are a separate layout.
+    assert [name for name, line in found(lambda line: "baseline-e" in line)
+            if '"worktrees"' not in line] == ["hpc_forest.core"]
+    assert {name for name, _ in found(lambda line: "is_junction" in line)} == {
+        "hpc_forest.storage.files"}
+    assert {name for name, _ in found(lambda line: "extract_memory(" in line)} == {
+        "hpc_forest.memory.contract", "hpc_forest.source_request"}
+    # The evidence-ID bound, then two unrelated bounds: a diagnostic argument and a label.
+    bounds = found(lambda line: re.search(r"\b160\b", line))
+    assert {name for name, _ in bounds} == {"hpc_forest.memory.contract",
+                                            "hpc_forest.diagnostic_collectors",
+                                            "hpc_forest.performance_evidence"}
+    assert [line for name, line in bounds if name == "hpc_forest.memory.contract"] == [
+        "ID_LENGTH = 160"]
+    literals, text_hashes = [], []
+    for name, text in texts.items():
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Constant) and node.value in {"finish-started", "observe-only"}:
+                literals.append(name)
+            elif (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Call)
+                  and "sha256" in {getattr(node.func, "attr", None), getattr(node.func, "id", None)}
+                  and getattr(node.args[0].func, "attr", None) == "encode"):
+                text_hashes.append(name)
+    # Policy names outside error messages.
+    assert set(literals) == {"hpc_forest.support.budgets"}
+    # core.digest, core.text_digest and the catalogue binding (JSON with its own separators);
+    # the standalone contract tool cannot import core.
+    assert sorted(name for name in text_hashes if name != "hpc_forest.contracts") == [
+        "hpc_forest.core", "hpc_forest.core", "hpc_forest.documentation_fetch"]
+    edges = graph()
+    for script in ("hpc_forest.contracts", "hpc_forest.webapp.project_protocol"):
+        assert edges[script] == set() and external(script) <= sys.stdlib_module_names
 
 
 def test_completion_owns_the_memory_assembly_loop():
@@ -481,7 +634,7 @@ LEVELS = (
         model_runtime model_skills native_usage observer_io operator_control performance_evidence
         proposal_contract request_pool source_diversity storage storage.backups storage.files
         storage.sqlite submission support support.budgets support.gains support.protocol
-        support.sources support.spreadsheet support.validation toolchain
+        support.redirects support.sources support.spreadsheet support.validation toolchain
         webapp webapp.project_protocol"""),
     # Active-mode settings, the per-epoch active-forest record, forest and memory settings.
     ("settings and forest records", "active_forest active_settings forest memory.contract"),

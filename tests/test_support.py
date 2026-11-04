@@ -1,3 +1,4 @@
+import hashlib
 import json
 import math
 import time
@@ -6,13 +7,36 @@ from types import SimpleNamespace
 
 import pytest
 
+from hpc_forest import codex_mailbox
+from hpc_forest.codex_mailbox import (
+    TOKEN_CEILING,
+    settle_response,
+    settle_unavailable,
+    unavailable_usage,
+)
 from hpc_forest.config import validate
-from hpc_forest.core import ForestError, InfrastructureError
+from hpc_forest.core import (
+    CandidateRejected,
+    ForestError,
+    InfrastructureError,
+    baseline_experiment,
+    mission_parent,
+    mission_provenance,
+    text_digest,
+)
+from hpc_forest.integration_contract import selection_messages
+from hpc_forest.memory.contract import ID_LENGTH, LESSON_SCHEMA, READ_SCHEMA, id_list
 from hpc_forest.mother import PLANNING_SOURCE_CHARACTERS, plan_for
 from hpc_forest.ollama_backend import OllamaBackend
-from hpc_forest.support.budgets import generation_deadline, search_deadline
-from hpc_forest.support.sources import SourceLimitExceeded, source_snapshot
-from hpc_forest.support.validation import require_finite_number, require_integer
+from hpc_forest.search.diagnostics import diagnostics, trial_generator
+from hpc_forest.support.budgets import OBSERVE_TOKENS, generation_deadline, search_deadline
+from hpc_forest.support.sources import MAX_SOURCE_BYTES, SourceLimitExceeded, source_snapshot
+from hpc_forest.support.validation import (
+    positive_number,
+    require_finite_number,
+    require_integer,
+    unique_ids,
+)
 
 
 def test_source_snapshot_is_ordered_bounded_and_preserves_contents(tmp_path):
@@ -80,6 +104,48 @@ def test_integer_validation_rejects_invalid_accounting_values(value):
 def test_nonfinite_and_ambiguous_numbers_are_rejected(value):
     with pytest.raises(ForestError):
         require_finite_number(value, "duration")
+
+
+@pytest.mark.parametrize("value,rule,accepted", [
+    ([], {}, True), (["a", "b"], {}, True), (["x" * 160], {}, True), ([str(i) for i in range(6)], {}, True),
+    (None, {}, False), ("ab", {}, False), (("a",), {}, False), ({"a": 1}, {}, False),
+    ([1], {}, False), ([None], {}, False), ([True], {}, False), ([b"a"], {}, False),
+    ([["x"]], {}, False), (["a", ["x"]], {}, False),  # unhashable: rejected before set(), never raised
+    ([""], {}, False), (["x" * 161], {}, False), (["a", "a"], {}, False),
+    ([str(i) for i in range(7)], {}, False), (["a"] * 7, {}, False),
+    ([], {"minimum": 1}, False), (["a"], {"minimum": 1}, True),
+    (["a"], {"allowed": set()}, False), ([], {"allowed": set()}, True),  # an empty allowance is real
+    ([], {"allowed": set(), "minimum": 1}, False), (["a"], {"allowed": {"a"}, "minimum": 1}, True),
+    (["b"], {"allowed": {"a"}}, False), ([["x"]], {"allowed": {"a"}}, False),
+    (["a", "a"], {"allowed": {"a"}}, False), ([1], {"allowed": {1}}, False),
+    (["", "x" * 161], {"allowed": {"", "x" * 161}}, True),  # membership replaces the length rule
+])
+def test_evidence_id_lists_are_bounded_distinct_strings(value, rule, accepted):
+    if "allowed" not in rule:
+        rule = {**rule, "max_length": ID_LENGTH}
+    assert unique_ids(value, 6, **rule) is accepted
+
+
+def test_evidence_id_lists_need_an_allowance_or_a_length():
+    with pytest.raises(TypeError):
+        unique_ids(["a"], 6)
+    with pytest.raises(TypeError, match="'>' not supported"):
+        unique_ids(["a"], None, max_length=ID_LENGTH)
+
+
+def test_evidence_id_schemas_keep_their_prompt_key_order(config):
+    item = {"type": "string", "maxLength": 160}
+    listed = {"type": "array", "maxItems": 6, "uniqueItems": True, "items": item}
+    lesson = {"type": "array", "minItems": 1, "maxItems": 6, "uniqueItems": True, "items": item}
+    config["memory"] = {"sources_per_integration": 3}
+    selection = selection_messages({"assembly_selection": {}, "memory": {}}, config)["schema"]["properties"]
+    for schema, expected in ((id_list(6), listed), (READ_SCHEMA["properties"]["ids"], listed),
+                             (id_list(6, minimum=1), lesson), (LESSON_SCHEMA["properties"]["evidence_ids"], lesson),
+                             (selection["source_ids"], {**listed, "maxItems": 3}), (selection["idea_ids"], listed)):
+        assert schema == expected and list(schema) == list(expected) and list(schema["items"]) == list(item)
+    assert selection["base_id"] == item and ID_LENGTH == 160
+    first, second = id_list(6), id_list(6)
+    assert first is not second and first["items"] is not second["items"]
 
 
 @pytest.mark.parametrize(
@@ -216,6 +282,156 @@ def test_mother_accepts_complete_source_above_former_limit(mother_setup, monkeyp
     assert data["current_sources_as_data"]["src/main.c"] == source
 
 
+def slot_usage(db, slot):
+    row = db.one("SELECT tokens_used, usage_known, tokens_reserved FROM slots WHERE id=?", (slot,))
+    return row["tokens_used"], row["usage_known"], row["tokens_reserved"]
+
+
+@pytest.mark.parametrize("unlimited,usage,charged,known", [
+    (False, {"token_accounting": "exact", "tokens": 17, "observed_tokens": 5}, 17, 1),
+    (False, {"token_accounting": "exact", "tokens": TOKEN_CEILING}, TOKEN_CEILING, 1),
+    (False, {"token_accounting": "exact", "tokens": TOKEN_CEILING + 1}, TOKEN_CEILING, 2),
+    (False, {"token_accounting": "upper_bound", "tokens": 17}, TOKEN_CEILING, 2),
+    (False, {}, TOKEN_CEILING, 2),
+    (True, {"token_accounting": "exact", "tokens": TOKEN_CEILING + 1}, TOKEN_CEILING + 1, 1),
+    (True, {"token_accounting": "unknown", "tokens": None, "observed_tokens": 40}, 40, 0),
+])
+def test_mother_mailbox_usage_is_exact_only_within_its_contract(db, unlimited, usage, charged, known):
+    slot = db.reserve("search", "mother:preparation", 0 if unlimited else TOKEN_CEILING)
+    request = {"token_policy": OBSERVE_TOKENS} if unlimited else {}
+    config = {"budget": {"tokens": None}} if unlimited else {}  # No budget key: a limited quota.
+    response = {"usage": usage, "data": {}}
+    settled, exact = settle_response(db, slot, request, response, config)
+    assert settled == usage and (settled is usage or not usage) and exact is (known == 1)
+    assert slot_usage(db, slot) == (charged, known, 0)
+
+
+def test_mother_mailbox_ceiling_and_fallback_are_read_when_charging(db, monkeypatch):
+    monkeypatch.setattr(codex_mailbox, "TOKEN_CEILING", 20)
+    slot = db.reserve("search", "mother:preparation", 20)
+    response = {"usage": {"token_accounting": "exact", "tokens": 21}}
+    assert settle_response(db, slot, {}, response, {}) == (response["usage"], False)
+    assert slot_usage(db, slot) == (20, 2, 0)
+    monkeypatch.setattr(codex_mailbox, "unavailable_usage", lambda request: {
+        "tokens": 7, "token_accounting": "upper_bound", "exact_tokens": None, "llm_calls": 1})
+    slot = db.reserve("search", "mother:synthesis", 20)
+    assert settle_unavailable(db, slot, {})["tokens"] == 7 and slot_usage(db, slot) == (7, 2, 0)
+
+
+@pytest.mark.parametrize("observe", [False, True])
+def test_interrupted_mother_call_is_charged_once_without_a_replay(db, observe):
+    request = {"token_policy": OBSERVE_TOKENS} if observe else {}
+    slot = db.reserve("search", "mother:preparation", 0 if observe else TOKEN_CEILING)
+    assert settle_unavailable(db, slot, request) == unavailable_usage(request)
+    assert slot_usage(db, slot) == ((0, 0, 0) if observe else (TOKEN_CEILING, 2, 0))
+
+
+def test_evaluation_payload_reads_one_experiment_phase(db):
+    search = {"correct": True, "mean_seconds": 2.0}
+    confirmation = {"correct": True, "mean_seconds": 1.5}
+    db.record_evaluation("baseline-e1", 1, "search", search)
+    db.record_evaluation("baseline-e1", 1, "confirmation", confirmation)
+    db.record_evaluation("empty", 1, "search", {})
+    assert db.evaluation_payload("baseline-e1") == search
+    assert db.evaluation_payload("baseline-e1", "confirmation") == confirmation
+    assert db.evaluation_payload("baseline-e1", "postprocess") is None
+    assert db.evaluation_payload("empty") == {}  # Found though falsy: callers test `is None`.
+    assert db.evaluation_payload("missing") is None
+
+
+def completed_trial(db, identity, role, tree_hash, seconds, correct=True):
+    outcome = {"correct": correct, "mean_seconds": seconds, "tree_hash": tree_hash}
+    with db.connection:
+        db.connection.execute("INSERT OR IGNORE INTO slots(id,phase,purpose,tokens_reserved,"
+                              "created) VALUES('s','search','x',0,0)")
+        db.connection.execute("INSERT OR IGNORE INTO trees(id,epoch,role,checkpoint,sha256,"
+                              "version) VALUES(?,1,?,x'00','s','v')", (role, role))
+        db.connection.execute("INSERT INTO trials VALUES(?,?,?,1,?,'s',?,x'00','completed',?,?)", (
+            identity, role, identity, role, json.dumps({"id": identity, "role": role}),
+            json.dumps(outcome), time.time()))
+
+
+def test_distinct_archive_keeps_the_fastest_program_of_each_tree(db):
+    for identity, role, tree, seconds in [("a", "T1", "x", 3.0), ("b", "T1", "x", 1.0),
+                                          ("c", "T2", "x", 2.0), ("d", "T2", "y", 0.5)]:
+        completed_trial(db, identity, role, tree, seconds)
+    completed_trial(db, "e", "T1", "z", 0.1, correct=False)
+    assert [r["id"] for r in db.archive(1)] == ["d", "b", "c", "a"]
+    assert [r["id"] for r in db.distinct_archive(1)] == ["d", "b"]
+    assert [r["id"] for r in db.distinct_archive(1, "T2")] == ["d", "c"]
+    assert db.distinct_archive(2) == []
+
+
+def test_distinct_archive_calls_an_instance_patched_archive_positionally(db, monkeypatch):
+    calls = []
+    rows = [{"id": "a", "tree_hash": "x"}, {"id": "b", "tree_hash": "y"},
+            {"id": "c", "tree_hash": "x"}]
+    monkeypatch.setattr(db, "archive", lambda *args: calls.append(args) or rows)
+    assert db.distinct_archive(1) == rows[:2] and db.distinct_archive(1, "T1") == rows[:2]
+    assert calls == [(1,), (1, "T1")]
+
+
+def test_baseline_sources_keep_their_two_record_shapes():
+    from hpc_forest import completion, integration_policy
+
+    epoch = {"id": 2, "base_commit": "base"}
+    baseline = {"mean_seconds": 1.5, "commit": "measured", "correct": True}
+    source = completion._baseline_source(epoch, baseline)
+    assert list(source.items()) == [
+        ("id", "baseline-e2"), ("role", "baseline"), ("commit", "base"), ("transformations", {}),
+        ("mean_seconds", 1.5), ("baseline", True)]
+    # The assembly reference spreads the whole measured outcome, whose commit wins, and has no flag.
+    original = integration_policy._original(epoch, baseline)
+    assert list(original.items()) == [
+        ("id", "baseline-e2"), ("role", "baseline"), ("commit", "measured"),
+        ("transformations", {}), ("mean_seconds", 1.5), ("correct", True)]
+    again = completion._baseline_source(epoch, baseline)
+    assert again["transformations"] is not source["transformations"]
+
+
+def test_a_recorded_baseline_is_reused_or_refused_without_a_reservation(db):
+    from hpc_forest.controller import Controller
+
+    controller = SimpleNamespace(db=db)
+    db.record_evaluation("baseline-e1", 1, "search", {"correct": True, "mean_seconds": 2.0})
+    assert Controller._baseline(controller, {"id": 1}) == {"correct": True, "mean_seconds": 2.0}
+    db.record_evaluation("baseline-e2", 2, "search", {"correct": False, "mean_seconds": None})
+    with pytest.raises(ForestError, match="^Baseline failed validation; inspect evidence"):
+        Controller._baseline(controller, {"id": 2})
+    assert db.costs()["slots"] == 0
+
+
+def seed_trial(db, outcome, **mission):
+    completed_trial(db, "s1", "T1", "x", outcome["mean_seconds"])
+    with db.connection:  # A seed also needs a commit, a score and the mission ordinal.
+        db.connection.execute("UPDATE trials SET result=?,mission=? WHERE id='s1'", (
+            json.dumps(outcome), json.dumps({"id": "s1", "role": "T1", **mission})))
+
+
+@pytest.mark.parametrize("seconds", [True, 0, -1.5, math.inf, math.nan, "2", None, 10**400])
+def test_a_seed_needs_a_positive_finite_measurement(db, seconds):
+    from hpc_forest.active_state import measured_source
+
+    outcome = {"correct": True, "commit": "c", "score": 1.0, "mean_seconds": seconds}
+    seed_trial(db, outcome, ordinal=1)
+    if seconds == 10**400:  # The old predicate let the overflow escape; so does positive_number.
+        with pytest.raises(OverflowError):
+            measured_source(db, 1, "s1")
+        return
+    message = "^A seed requires a correct measured final program: s1$"
+    with pytest.raises(InfrastructureError, match=message):
+        measured_source(db, 1, "s1")
+
+
+def test_a_seed_keeps_its_measured_outcome(db):
+    from hpc_forest.active_state import measured_source
+
+    outcome = {"correct": True, "commit": "c", "score": 1.0, "mean_seconds": 1.5}
+    seed_trial(db, outcome, ordinal=3, transformations={"a": 1})
+    assert measured_source(db, 1, "s1") == {
+        **outcome, "id": "s1", "role": "T1", "transformations": {"a": 1}, "ordinal": 3}
+
+
 def test_expired_local_generation_never_contacts_metadata_or_model(tmp_path, config, monkeypatch):
     monkeypatch.setattr(
         "hpc_forest.ollama_backend.resolve_model",
@@ -236,3 +452,95 @@ def test_spreadsheet_cells_never_start_a_formula():
         assert inert(text) == "'" + text
     row = {"reason": "=danger", "score": -0.5, "note": "measured"}
     assert inert_row(row) == {"reason": "'=danger", "score": -0.5, "note": "measured"}
+
+
+def test_text_digest_hashes_the_utf8_bytes_of_text():
+    assert text_digest("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert text_digest("é") == "4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c"
+    text = "naïve 日本 \U0001f600"
+    assert text_digest(text) == hashlib.sha256(text.encode("utf-8")).hexdigest() == (
+        "cb7466fa2ca9c9fb4599eab0f98177aa4ee729b159f8ee138963189cdb4cffe8")
+    with pytest.raises(UnicodeEncodeError):
+        text_digest("\ud800")
+
+
+@pytest.mark.parametrize("value,expected", [
+    (1, True), (2**63, True), (0.5, True), (5e-324, True), (0, False), (0.0, False), (-0.0, False),
+    (-1, False), (-0.5, False), (math.inf, False), (-math.inf, False), (math.nan, False),
+    (True, False), (False, False), (None, False), ("1", False), ([1], False),
+])
+def test_positive_numbers_are_finite_ints_or_floats_above_zero(value, expected):
+    assert positive_number(value) is expected
+
+
+def test_positive_number_lets_the_overflow_of_a_huge_integer_escape():
+    # The predicates it replaced raised here; finite_number rejects such a value instead.
+    with pytest.raises(OverflowError):
+        positive_number(10**400)
+
+
+def test_mission_provenance_keeps_the_report_order_and_names_imports():
+    mission = {"import_ids": ["i"], "advice_ids": ["a"], "control_decision_id": "d",
+               "base_source_id": "s", "kind": "refinement", "role": "T1"}
+    assert list(mission_provenance(mission).items()) == [
+        ("kind", "refinement"), ("base_source_id", "s"), ("control_decision_id", "d"),
+        ("advice_ids", ["a"]), ("authorized_import_ids", ["i"])]
+    assert mission_provenance({}) == {"kind": "research", "base_source_id": None,
+                                      "control_decision_id": None, "advice_ids": [],
+                                      "authorized_import_ids": []}
+
+
+def test_a_trial_starts_from_its_parent_its_base_source_or_the_epoch_baseline():
+    assert baseline_experiment(3) == "baseline-e3"  # Persisted in registries: never reformat.
+    # The snapshot's epoch is read only when the trial names no parent or base source.
+    assert mission_parent({"parent_id": "p", "base_source_id": "s"}, {}) == "p"
+    assert mission_parent({"parent_id": None, "base_source_id": "s"}, {}) == "s"
+    assert mission_parent({"parent_id": "", "base_source_id": ""}, {"epoch": 3}) == "baseline-e3"
+    assert mission_parent({}, {"epoch": 3}) == "baseline-e3"
+    with pytest.raises(KeyError):
+        mission_parent({}, {})
+    with pytest.raises(AttributeError):  # The mission is read first, as before.
+        mission_parent(["p"], {})
+
+
+def test_trial_generator_is_the_trial_model_or_the_campaign_codex_identity():
+    codex = {"model": "m", "reasoning_effort": "e"}
+    config = {"backend": "codex", "codex": codex}
+    assert trial_generator(config, {"generator": {"model": "g"}}) == {"model": "g"}
+    assert trial_generator(config, {"generator": {}}) is codex
+    assert trial_generator(config, {}) is codex
+    assert trial_generator({"backend": "codex"}, {"generator": None}) == {}
+    ollama = {"backend": "ollama", "codex": codex}
+    assert trial_generator(ollama, {"generator": {"model": "g"}}) == {}
+    assert trial_generator(ollama, None) == {}  # Other backends never read the mission.
+
+
+def test_search_diagnostics_time_only_correct_positive_finite_trials(config):
+    seconds = [0.5, 0.25, 0, -1.0, float("inf"), float("nan"), True, "0.1", None, 0.75]
+    rows = [{"role": "T1", "tree_id": "t1", "mission": {}, "result": {"correct": True,
+                                                                     "mean_seconds": value}}
+            for value in seconds]
+    rows.append({"role": "T1", "tree_id": "t1", "mission": {},
+                 "result": {"correct": False, "mean_seconds": 0.1}})
+    (group,) = diagnostics(config, rows)["models"]
+    assert group["best_seconds"] == 0.25 and group["admitted"] == len(seconds) + 1
+    rows = [{"role": "T1", "tree_id": "t1", "mission": {}, "result": {"correct": True,
+                                                                     "mean_seconds": 0}}]
+    assert diagnostics(config, rows)["models"][0]["best_seconds"] is None
+
+
+def test_one_mib_bounds_proposals_and_snapshots_alike(tmp_path):
+    from hpc_forest.proposal_contract import validate_files
+
+    (tmp_path / "src").mkdir()
+    data = {"hypothesis": "", "transformations": [], "sources_kept": [], "notes": "",
+            "files": [{"path": "src/a.c", "content": "x" * MAX_SOURCE_BYTES}]}
+    assert MAX_SOURCE_BYTES == 1024 * 1024 and len(validate_files(tmp_path, data, [])) == 1
+    data["files"][0]["content"] += "x"
+    with pytest.raises(CandidateRejected, match="^Source result exceeds one MiB$"):
+        validate_files(tmp_path, data, [])
+    (tmp_path / "src" / "a.c").write_bytes(b"x" * MAX_SOURCE_BYTES)
+    assert len(source_snapshot(tmp_path)["src/a.c"]) == MAX_SOURCE_BYTES
+    (tmp_path / "src" / "a.c").write_bytes(b"x" * (MAX_SOURCE_BYTES + 1))
+    with pytest.raises(SourceLimitExceeded, match="bounded snapshot limit"):
+        source_snapshot(tmp_path)

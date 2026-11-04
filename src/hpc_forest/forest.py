@@ -6,6 +6,7 @@ import re
 from .active_forest import children as active_children
 from .active_settings import VERSION, enabled
 from .core import ForestError
+from .support.budgets import adaptive, finish_started
 from .support.validation import require_integer
 
 
@@ -112,8 +113,7 @@ def validate_forest(config: dict) -> None:
                 or not isinstance(identity.get("session_id"), str)
                 or not re.fullmatch(r"[a-f0-9]{32}", identity["session_id"])):
             raise ForestError("Mother-selected trees need an explicit model identity, session and mailbox")
-        if (config.get("completion", {}).get("reserve_policy") != "adaptive"
-                or config.get("completion", {}).get("policy") != "finish-started"
+        if (not adaptive(config) or not finish_started(config)
                 or config.get("completion", {}).get("confirm_final_g") is not True
                 or config["budget"]["tokens"] is not None
                 or config["budget"]["search_slots"] is not None

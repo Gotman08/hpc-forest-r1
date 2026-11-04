@@ -8,6 +8,7 @@ import uuid
 from .core import InfrastructureError
 from .mailbox_wire import PROTOCOL, json_bytes
 from .model_policy import EFFORT, MODEL, require_identity
+from .support.budgets import FINISH_STARTED, OBSERVE_TOKENS
 
 VERSION = "hpc-forest-tree-observation-v1"
 PAGE_SIZE = 6
@@ -53,15 +54,20 @@ def empty_read():
     return {"operation": "none", "evidence_id": "", "path": "", "offset": 0}
 
 
+def require_conclusion(schema: dict, action: str) -> None:
+    """Pin a final call to its concluding action and the empty read."""
+    schema["properties"]["action"]["enum"] = [action]
+    for key, value in empty_read().items():
+        # deepcopy preserves shared TEXT aliases: replacing the property
+        # avoids also constraining claims and evidence IDs to empty strings.
+        fields = schema["properties"]["read"]["properties"]
+        fields[key] = {**fields[key], "enum": [value]}
+
+
 def schema_for(final_call=False):
     schema = copy.deepcopy(SCHEMA)
     if final_call:
-        schema["properties"]["action"]["enum"] = ["report"]
-        for key, value in empty_read().items():
-            # deepcopy preserves shared TEXT aliases: replacing the property
-            # avoids also constraining claims and evidence IDs to empty strings.
-            fields = schema["properties"]["read"]["properties"]
-            fields[key] = {**fields[key], "enum": [value]}
+        require_conclusion(schema, "report")
     return schema
 
 
@@ -69,7 +75,7 @@ def request_for(session_id, tree_id, payload, *, model=MODEL, effort=EFFORT):
     return {"protocol": PROTOCOL, "kind": VERSION, "session_id": session_id,
             "nonce": uuid.uuid4().hex, "tree_id": tree_id, "model": model,
             "reasoning_effort": effort, "budget_phase": "observation",
-            "token_policy": "observe-only", "deadline_policy": "finish-started",
+            "token_policy": OBSERVE_TOKENS, "deadline_policy": FINISH_STARTED,
             "schema": schema_for(payload.get("must_report") is True), "messages": [
                 {"role": "system", "content": SYSTEM},
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]}
@@ -88,8 +94,8 @@ def validate_request(request):
     if (set(request) != allowed or request["kind"] != VERSION
             or request["protocol"] != PROTOCOL or request["schema"] != expected_schema
             or request["budget_phase"] != "observation"
-            or request["token_policy"] != "observe-only"
-            or request["deadline_policy"] != "finish-started"
+            or request["token_policy"] != OBSERVE_TOKENS
+            or request["deadline_policy"] != FINISH_STARTED
             or request["messages"][:1] != [{"role": "system", "content": SYSTEM}]
             or len(request["messages"]) != 2 or request["messages"][1].get("role") != "user"
             or len(json_bytes(request)) > 1024 * 1024):

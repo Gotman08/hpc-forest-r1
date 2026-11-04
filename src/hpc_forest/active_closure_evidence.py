@@ -1,11 +1,10 @@
 """Mechanical evidence checks for closure; semantic conclusions remain hypotheses."""
 from __future__ import annotations
 
-import hashlib
 import math
 
 from .active_analysis import SOURCE_LIMIT, source_page
-from .core import InfrastructureError
+from .core import InfrastructureError, mission_parent, text_digest
 
 
 def packet(snapshot):
@@ -26,7 +25,7 @@ def packet(snapshot):
                 seen.add(identity)
                 record = records.get(ref["evidence_id"], {})
                 raw = record.get("source_files", {}).get(ref["path"])
-                if not isinstance(raw, str) or hashlib.sha256(raw.encode()).hexdigest() != ref["sha256"]:
+                if not isinstance(raw, str) or text_digest(raw) != ref["sha256"]:
                     omitted.append({"evidence_id": ref["evidence_id"], "reason": "source_unavailable"})
                     continue
                 lines = raw.splitlines(keepends=True)
@@ -58,7 +57,7 @@ def check_citations(review, snapshot):
         record = records.get(ref.get("evidence_id"), {})
         text = record.get("source_files", {}).get(ref.get("path"))
         lo, hi = ref.get("start_line"), ref.get("end_line")
-        if (not isinstance(text, str) or ref.get("sha256") != hashlib.sha256(text.encode()).hexdigest()
+        if (not isinstance(text, str) or ref.get("sha256") != text_digest(text)
                 or type(lo) is not int or type(hi) is not int or not 1 <= lo <= hi <= len(text.splitlines())
                 or hi - lo >= 40 or ref["evidence_id"] not in review["evidence_ids"]):
             raise InfrastructureError("Closure needs exact source citations of at most 40 supplied lines")
@@ -75,7 +74,7 @@ def measured_comparison(hypothesis, review, snapshot):
         mission, outcome = record.get("mission") or {}, record.get("outcome", {})
         if record.get("kind") != "trial" or mission.get("role") != hypothesis["tree"]:
             continue
-        parent = mission.get("parent_id") or mission.get("base_source_id") or f"baseline-e{snapshot['epoch']}"
+        parent = mission_parent(mission, snapshot)
         before = records.get(parent, {}).get("outcome", {})
         # The actual direct comparison must be cited. It must start from a source
         # named by the hypothesis, not an unrelated measurement in the same tree.

@@ -24,31 +24,34 @@ from .support.budgets import (
 from .support.sources import SourceLimitExceeded, source_snapshot
 
 PLANNING_SOURCE_CHARACTERS = 128000
+MOTHER_TEXT_MAX_CHARACTERS = 20_000
 
 INVESTIGATION_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "properties": {key: {"type": "string"} for key in (
+    "properties": {key: {"type": "string", "maxLength": MOTHER_TEXT_MAX_CHARACTERS} for key in (
         "observations", "hypotheses", "missing_information", "next_measurements")},
     "required": ["observations", "hypotheses", "missing_information", "next_measurements"],
 }
 
 PLAN_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "properties": {"analysis": {"type": "string"},
-                   **{role: {"type": "string"} for role in ("A", "B", "C", "G")}},
+    "properties": {"analysis": {"type": "string", "maxLength": MOTHER_TEXT_MAX_CHARACTERS},
+                   **{role: {"type": "string", "maxLength": MOTHER_TEXT_MAX_CHARACTERS}
+                      for role in ("A", "B", "C", "G")}},
     "required": ["analysis", "A", "B", "C", "G"],
 }
 
 DECOMPOSITION_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
-        "analysis": {"type": "string"},
+        "analysis": {"type": "string", "maxLength": MOTHER_TEXT_MAX_CHARACTERS},
         "children": {"type": "array", "minItems": 1, "items": {
             "type": "object", "additionalProperties": False,
-            "properties": {"subject": {"type": "string"}, "objective": {"type": "string"}},
+            "properties": {key: {"type": "string", "maxLength": MOTHER_TEXT_MAX_CHARACTERS}
+                           for key in ("subject", "objective")},
             "required": ["subject", "objective"],
         }},
-        "G": {"type": "string"},
+        "G": {"type": "string", "maxLength": MOTHER_TEXT_MAX_CHARACTERS},
     },
     "required": ["analysis", "children", "G"],
 }
@@ -61,7 +64,8 @@ def plan_schema(roles=None, *, choose_trees=False) -> dict:
         return PLAN_SCHEMA
     keys = ["analysis", *roles, "G"]
     return {"type": "object", "additionalProperties": False,
-            "properties": {key: {"type": "string"} for key in keys}, "required": keys}
+            "properties": {key: {"type": "string", "maxLength": MOTHER_TEXT_MAX_CHARACTERS}
+                           for key in keys}, "required": keys}
 
 
 def render_plan(phase: str, sources: dict, statement: str, observed: dict, *,
@@ -118,6 +122,10 @@ def render_plan(phase: str, sources: dict, statement: str, observed: dict, *,
             "costs and explain uncertainty. You may deepen diagnostics before deciding; do not confuse "
             "the preceding model's hypotheses with observations or assume unmeasured gains."
         )
+    system += (
+        f" Each report or planning text field must contain at most {MOTHER_TEXT_MAX_CHARACTERS} "
+        "characters. Keep guidance concise within that limit."
+    )
     system, schema, skill_binding = bind(
         system, schema, skills, role="Mother",
         phase="planning" if phase in {"preparation", "investigation"} else "assembly",
@@ -137,7 +145,7 @@ def validated_plan(value: dict, roles=None, *, choose_trees=False) -> dict:
     if not isinstance(value, dict) or set(value) != set(schema["required"]):
         raise InfrastructureError("The mother returned an invalid planning object")
     text = [v for key, v in value.items() if not choose_trees or key != "children"]
-    if any(not isinstance(v, str) or len(v) > 16000 for v in text):
+    if any(not isinstance(v, str) or len(v) > MOTHER_TEXT_MAX_CHARACTERS for v in text):
         raise InfrastructureError("The mother plan exceeds its bounded text contract")
     if (choose_trees or roles is not None) and any(not v.strip() for v in text):
         raise InfrastructureError("The mother must provide nonempty research guidance")
@@ -148,7 +156,8 @@ def validated_plan(value: dict, roles=None, *, choose_trees=False) -> dict:
         subjects, objectives = set(), set()
         for child in children:
             if (not isinstance(child, dict) or set(child) != {"subject", "objective"}
-                    or any(not isinstance(v, str) or not v.strip() or len(v) > 16000 for v in child.values())):
+                    or any(not isinstance(v, str) or not v.strip()
+                           or len(v) > MOTHER_TEXT_MAX_CHARACTERS for v in child.values())):
                 raise InfrastructureError("Each Mother child needs a subject and a precise objective")
             subject, objective = (" ".join(child[key].split()).casefold() for key in ("subject", "objective"))
             if subject in subjects or objective in objectives:
@@ -213,6 +222,9 @@ def plan_for(controller, mission, context: dict, phase: str) -> dict:
                 "interactions": context.get("interactions", [])}
     if context.get("investigation"):
         observed["investigation_as_data"] = context["investigation"]
+    target_description = controller.config.get("forest", {}).get("target_description")
+    if target_description:
+        observed["optimization_target_as_data"] = target_description
     if dynamic:
         identity = controller.db.get("identity", {})
         observed["execution_target_as_data"] = {"architecture": identity.get("machine"),
@@ -326,7 +338,8 @@ def plan_for(controller, mission, context: dict, phase: str) -> dict:
                     if phase == "investigation":
                         data = response["data"]
                         if (not isinstance(data, dict) or set(data) != set(INVESTIGATION_SCHEMA["required"])
-                                or any(not isinstance(v, str) or not v.strip() or len(v) > 16000 for v in data.values())):
+                                or any(not isinstance(v, str) or not v.strip()
+                                       or len(v) > MOTHER_TEXT_MAX_CHARACTERS for v in data.values())):
                             raise InfrastructureError("Mother returned an invalid investigation report")
                         result.update(status="complete", plan=data)
                     else:

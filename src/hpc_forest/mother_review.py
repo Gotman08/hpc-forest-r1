@@ -31,14 +31,18 @@ def review_page(plan, offset, size, maximum):
 
 
 def review_messages(page, total, summary, skills=None):
+    from .mother import MOTHER_TEXT_MAX_CHARACTERS
+
     schema = {"type": "object", "additionalProperties": False, "properties": {
         "analysis": {"type": "string", "minLength": 1, "maxLength": 2000},
         "shared_assumptions": {"type": "string", "maxLength": 1600},
         "revisions": {"type": "array", "maxItems": len(page), "items": {
             "type": "object", "additionalProperties": False,
             "properties": {"role": {"type": "string", "enum": [item["role"] for item in page]},
-                           "subject": {"type": "string", "minLength": 1, "maxLength": 16000},
-                           "objective": {"type": "string", "minLength": 1, "maxLength": 16000}},
+                           "subject": {"type": "string", "minLength": 1,
+                                       "maxLength": MOTHER_TEXT_MAX_CHARACTERS},
+                           "objective": {"type": "string", "minLength": 1,
+                                         "maxLength": MOTHER_TEXT_MAX_CHARACTERS}},
             "required": ["role", "subject", "objective"]}},
     }, "required": ["analysis", "shared_assumptions", "revisions"]}
     system = (

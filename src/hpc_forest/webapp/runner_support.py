@@ -185,6 +185,7 @@ def prepare_project(root: Path, launch: dict) -> dict:
                             max_workers=3)
     config["schedule"]["integrations_per_cycle"] = 0
     config["forest"] = {"policy": "mother", "conversation": "persistent",
+                        "target_description": contract["target_description"],
                         "integration": "memory-guided-v1", "plan_review_calls": 1,
                         "active": {"mode": "full", "code_analysis": True, "closure_guards": True},
                         "statement": contract["statement"] + "\nCorrectness contract: " + contract["expected_result"]

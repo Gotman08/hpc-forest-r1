@@ -87,6 +87,9 @@ def validate_forest(config: dict) -> None:
         raise ForestError("forest.policy must be fixed or mother")
     if "statement" in settings and not isinstance(settings["statement"], str):
         raise ForestError("forest.statement must be problem text")
+    description = settings.get("target_description", "")
+    if not isinstance(description, str) or len(description) > 6000:
+        raise ForestError("forest.target_description must be text of at most 6000 characters")
     if "conversation" in settings and (settings["conversation"] != "persistent" or not model_selected(config)):
         raise ForestError("A persistent Mother conversation requires Mother-selected trees")
     if "integration" in settings and (settings["integration"] not in {"pairwise", "memory-guided-v1"}

@@ -69,6 +69,7 @@ def freeze(controller, epoch, role=None):
                "contract": {"protocol_id": db.get("protocol_id"), "protocol": controller.config["protocol"],
                    "hardware": db.get("identity"), "compiler": controller.config.get("compiler"),
                    "statement": controller.config["forest"].get("statement"),
+                   "optimization_target_as_data": controller.config["forest"].get("target_description", ""),
                    "model": controller.config["codex"]["model"], "reasoning_effort": controller.config["codex"]["reasoning_effort"]},
                "budget": forecast_independent(db), "inflight": db.get(f"research_pending:{epoch}", [])}
     from .evolution_archive import view as diversity_view

@@ -94,6 +94,16 @@ def trial(controller, role, seconds=8, *, correct=True, status="valid"):
     return mission
 
 
+@pytest.mark.parametrize("role", [None, "T1"])
+def test_live_mother_and_analyst_keep_target_distinct_from_observed_hardware(campaign, role):
+    description = "Contest: EPYC 7713, 256 threads, 512 GB; measured on EPYC 9654."
+    campaign.config["forest"]["target_description"] = description
+    campaign.db.set("identity", {"cpu": "AMD EPYC 9654"})
+    dossier = freeze(campaign, 1, role)
+    assert dossier["contract"]["optimization_target_as_data"] == description
+    assert dossier["contract"]["hardware"]["cpu"] == "AMD EPYC 9654"
+
+
 def test_off_is_default_and_active_requires_persistent_mother_and_scoped_memory(tmp_path):
     cfg = persistent_settings(tmp_path)
     assert not enabled(cfg)

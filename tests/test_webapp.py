@@ -44,6 +44,20 @@ def complete(project):
             "expected_result": "Sortie identique, code de retour 0"}
 
 
+def test_target_description_is_optional_bounded_and_frozen(projects, project):
+    original = complete(project)
+    original.pop("target_description", None)
+    assert validate_contract(original)["target_description"] == ""
+    description = "Contest: EPYC 7713, 256 threads, 512 GB. Measurements: EPYC 9654, 128 cores."
+    projects.update(project["id"], original | {"target_description": description})
+    prepared = projects.prepare(project["id"])
+    projects.update(project["id"], original | {"target_description": "Another target"})
+    assert prepared["contract"]["contract"]["target_description"] == description
+    for invalid in (None, {}, "x" * 6001):
+        with pytest.raises(AppError, match="invalide ou trop long"):
+            validate_contract(original | {"target_description": invalid})
+
+
 @pytest.mark.parametrize("path", [
     "../oops", "a/../../oops", "/absolute", "C:\\Windows\\oops", "a:secret", "a//b",
     "a/./b", "NUL.cpp", "lpt1", "a/b.", "a/b ", "a/\x00x", ".git/config", "a\\..\\b",

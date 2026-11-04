@@ -145,13 +145,20 @@ def job_arguments(mission: dict, settings: dict, launch: dict, bundle_sha: str) 
         f"{python} -u -m hpc_forest.webapp.remote_runner {quote(root)}",
     ])
     seconds = launch["allocation_seconds"]
-    resources = launch.get("execution_validation") or {}
-    return {"name": "fa-" + mission["id"][:20], "command": command,
+    resources = execution_requirements(launch.get("execution_validation")) or {}
+    arguments = {"name": "fa-" + mission["id"][:20], "command": command,
             "arch": "x64cpu" if launch["target"] == "cpu" else "armgpu",
             "workdir": settings["base_dir"], "nodes": 1, "ntasks_per_node": 1,
             "cpus_per_task": resources.get("cpus_per_task", 2), "gpus_per_node": int(launch["target"] == "gpu"),
-            "mem_gb": 8, "time_limit": f"{seconds // 3600:02d}:{seconds // 60 % 60:02d}:00",
+            "mem_gb": resources.get("mem_gb", 8), "time_limit": f"{seconds // 3600:02d}:{seconds // 60 % 60:02d}:00",
             "spack_packages": profile.get("spack_packages", [])}
+    if resources:
+        # The connector prefixes an OpenMP command with srun. A compound shell
+        # program must be one executable argument, not `srun set -eu ...`.
+        arguments.update(command="bash -c " + quote(command), distributed="openmp",
+                         cpu_bind="cores", omp_places=resources["omp_places"],
+                         omp_proc_bind=resources["omp_proc_bind"])
+    return arguments
 
 
 def _slurm_seconds(value: object) -> int | None:
@@ -171,6 +178,8 @@ def review_plan(plan: dict, arguments: dict) -> None:
     expected = {"arch": arguments["arch"], "workdir": arguments["workdir"],
                 "total_cpus": arguments["cpus_per_task"], "total_gpus": arguments["gpus_per_node"],
                 "mem_gb": arguments["mem_gb"]}
+    expected.update({key: arguments[key] for key in
+                     ("distributed", "cpu_bind", "omp_places", "omp_proc_bind") if key in arguments})
     duration = _slurm_seconds(arguments["time_limit"])
     if (plan.get("submittable") is not True or not isinstance(script, str)
             or duration is None or _slurm_seconds(resolved.get("time")) != duration

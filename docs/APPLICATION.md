@@ -297,6 +297,15 @@ contrat restent « parallélisme non vérifié ». L'original séquentiel peut s
 de référence ; il ne peut pas devenir le gagnant d'une campagne qui exige du
 calcul parallèle. Une autre configuration exige une nouvelle campagne.
 
+Les contraintes facultatives `mem_gb`, `cpu_vendor`, `cpu_architecture` et `gcc_version`
+permettent de demander une mémoire explicite et de vérifier la famille de
+machine et la version de GCC avant toute mesure. Le plan est lancé avec une affinité CPU via `srun`
+lorsqu'un contrat de validation est présent. Le modèle réel du processeur est
+conservé dans les preuves ; les anciens contrats sans ces champs restent
+inchangés. Voir [les profils CPU proches d'une cible externe](CPU_PROFILES.md)
+pour préparer une approximation matérielle sans confondre ses scores avec
+ceux de la machine cible.
+
 ## Vérifier
 
 Les contrôles ci-dessous utilisent les fixtures du produit. Les reçus et

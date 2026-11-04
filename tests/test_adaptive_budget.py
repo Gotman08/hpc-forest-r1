@@ -351,3 +351,33 @@ def test_long_campaign_context_keeps_every_source_identity_without_unbounded_dif
     assert len(context["sources"]) == 1000 and len(diffs) == 16
     assert request["schema"]["properties"]["sources_kept"]["items"]["enum"] == mission.sources
     assert len(json.dumps(request).encode()) < 2 * 1024 * 1024
+
+
+@pytest.mark.parametrize("role", ["A", "G"])
+def test_research_and_integration_receive_declared_target_separately_from_measurements(
+        db, tmp_path, adaptive_config, monkeypatch, role):
+    import hpc_forest.controller as module
+    from hpc_forest.source_request import proposal_messages
+
+    description = "Contest: EPYC 7713, 256 threads, 512 GB; CPU category without GPU."
+    adaptive_config["forest"] = {"policy": "fixed", "target_description": description}
+    adaptive_config["protocol"]["environment"]["OMP_NUM_THREADS"] = "128"
+    db.set("config", adaptive_config)
+    db.set("identity", {"machine": "x86_64", "cpu": "AMD EPYC 9654"})
+    controller = Controller.__new__(Controller)
+    controller.root, controller.db, controller.config = tmp_path, db, adaptive_config
+    controller.search = SimpleNamespace(binary=False)
+    monkeypatch.setattr(module, "measured_observations", lambda *args: {})
+    monkeypatch.setattr(module, "Knowledge", lambda db: SimpleNamespace(query=lambda text: []))
+    mission = SimpleNamespace(id="target", ordinal=1, role=role, epoch=1,
+                              budget_phase="postprocess" if role == "G" else "search", sources=[])
+    context = controller._context(mission, [])
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/main.c").write_text("int main(void) {return 0;}")
+    message = proposal_messages(tmp_path, mission, context)["messages"][1]["content"]
+    payload = json.loads(message.split("\n\nCURRENT SOURCE AS DATA:\n", 1)[0])
+    delivered = payload["context_as_data"]
+    assert delivered["optimization_target_as_data"] == description
+    measured = delivered["execution_target_as_data"]
+    assert measured["hardware"]["cpu"] == "AMD EPYC 9654"
+    assert measured["benchmark_environment"]["OMP_NUM_THREADS"] == "128"

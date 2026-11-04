@@ -16,6 +16,10 @@ export function validationControls(contract) {
     number("nodes","Nœuds",c.nodes??1,'min="1" max="1" required')+
     number("sockets_per_node","Processeurs physiques par nœud",c.sockets_per_node,'min="1" max="64" placeholder="Non imposé"')+
     number("cpus_per_task","CPU réservés",c.cpus_per_task??2,'min="1" max="4096" required')+
+    number("mem_gb","Mémoire par nœud (Gio)",c.mem_gb,'min="1" max="1536" placeholder="8 par défaut dans l’application"')+
+    select("cpu_architecture","Architecture CPU",c.cpu_architecture||"",[["","Non imposée"],["x86_64","x86-64"],["aarch64","ARM64"]])+
+    select("cpu_vendor","Fabricant CPU",c.cpu_vendor||"",[["","Non imposé"],["AuthenticAMD","AMD"],["GenuineIntel","Intel"]])+
+    '<label class="field">Version GCC et G++<input name="validation_gcc_version" value="'+e(c.gcc_version||"")+'" placeholder="Non imposée, par exemple 14.2.0"></label>'+
     number("threads_per_core","Threads matériels maximum par cœur",c.threads_per_core??1,'min="1" max="8" required')+
     select("parallelism","Parallélisme du programme",c.parallelism||"not_required",
       [["not_required","Ressources seules · nombre de threads non imposé"],
@@ -41,11 +45,13 @@ export function syncValidationControls(form) {
 export function validationFormValues(values) {
   const result={...values}, config={};
   const numbers=new Set(["nodes","sockets_per_node","cpus_per_task","threads_per_core",
-    "required_threads","min_work_cpu_ns","min_parallel_cpu_ratio"]);
+    "required_threads","min_work_cpu_ns","min_parallel_cpu_ratio","mem_gb"]);
+  const optional=new Set(["mem_gb","cpu_vendor","cpu_architecture","gcc_version"]);
   for(const [key,value] of Object.entries(values)) {
     if(!key.startsWith("validation_")) continue;
     delete result[key];
     const field=key.slice(11);
+    if(optional.has(field)&&value==="") continue;
     if(field!=="enabled") config[field]=numbers.has(field)?(value===""?null:Number(value)):value;
   }
   result.execution_validation=values.validation_enabled==="yes"?config:null;
@@ -57,7 +63,11 @@ export function validationSummary(value={},title="Configuration et validation") 
   const proof=value?.winner||value?.evidence, parallel=proof?.parallelism;
   const region=parallel?.regions?.find(r=>r.passed)||parallel?.regions?.slice(-1)[0];
   const resourceText=required ? required.nodes+' nœud · '+(required.sockets_per_node??"nombre non imposé de")+
-    ' processeur(s) · '+required.cpus_per_task+' CPU réservés' : 'Contrat de ressources non enregistré';
+    ' processeur(s) · '+required.cpus_per_task+' CPU réservés'+
+    (required.mem_gb?' · '+required.mem_gb+' Gio':'')+
+    (required.cpu_vendor?' · '+required.cpu_vendor:'')+
+    (required.cpu_architecture?' · '+required.cpu_architecture:'')+
+    (required.gcc_version?' · GCC '+required.gcc_version:'') : 'Contrat de ressources non enregistré';
   const states={passed:"Parallélisme observé",failed:"Validation refusée",reference_only:"Original de référence · parallélisme non validé",
     not_required:"Parallélisme non exigé"};
   const status=parallel?.status ? states[parallel.status]||"Preuve non reconnue" :
@@ -70,6 +80,7 @@ export function validationSummary(value={},title="Configuration et validation") 
       allocation.allowed_cpus.length+' CPU · '+allocation.physical_cores+' cœurs · '+allocation.sockets.length+' processeur(s) observés':
       allocation?.status==="failed"?'Non conforme':'Non vérifiée')+'</dd></div>'+
     '<div><dt>Calcul</dt><dd>'+e(status)+'</dd></div>'+
+    (allocation?.cpu?'<div><dt>CPU observé</dt><dd>'+e(allocation.cpu.model)+'</dd></div>':'')+
     (region?'<div><dt>Participation</dt><dd>'+e(region.active_threads+' threads avec travail CPU · '+region.distinct_cpus+' CPU distincts')+'</dd></div>':'')+
     '</dl><p class="small muted">CPU réservés et threads de calcul sont vérifiés séparément. La justesse reste soumise aux tests protégés.</p>'+
     (parallel?.limitations?'<p class="small muted">La mesure du travail CPU ne prouve pas à elle seule sa contribution au résultat ; une revue du code reste nécessaire.</p>':'')+

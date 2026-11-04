@@ -473,6 +473,14 @@ class Controller:
                 if mission.budget_phase == "postprocess" else
                 self.config["budget"]["tokens"] - self.db.costs("search")["tokens_used"]),
         }
+        target_description = self.config.get("forest", {}).get("target_description")
+        if target_description:
+            context["optimization_target_as_data"] = target_description
+            context["execution_target_as_data"] = {
+                "hardware": self.db.get("identity", {}),
+                "requirements": self.config.get("execution_validation"),
+                "benchmark_environment": self.config["protocol"]["environment"],
+            }
         if model_selected(self.config):
             from .mother import mother_context
 

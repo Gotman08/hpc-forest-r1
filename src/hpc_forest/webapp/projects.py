@@ -37,7 +37,7 @@ CONTRACT_FIELDS = {
     "build_command", "test_command", "benchmark_command", "expected_result",
     "editable_paths", "target", "duration_minutes", "statement",
     "model", "reasoning_effort", "search", "generator_pool", "evolution",
-    "execution_validation",
+    "execution_validation", "target_description",
 }
 
 
@@ -120,7 +120,7 @@ def infer_contract(files: list[tuple[str, bytes]]) -> dict:
     return {
         "build_command": build, "test_command": test, "benchmark_command": "",
         "expected_result": "", "editable_paths": editable, "target": "cpu",
-        "duration_minutes": 120, "statement": "",
+        "duration_minutes": 120, "statement": "", "target_description": "",
         "model": MODEL, "reasoning_effort": EFFORT,
         "search": search_settings({}), "generator_pool": [],
         "evolution": evolution_settings({"evolution": {"enabled": True}}),
@@ -134,7 +134,7 @@ def validate_contract(value: dict) -> dict:
         except ForestError as exc:
             raise AppError(str(exc)) from exc
         value = {"model": MODEL, "reasoning_effort": EFFORT, "search": {}, "generator_pool": [], "evolution": {},
-                 "execution_validation": None, **value}
+                 "execution_validation": None, "target_description": "", **value}
     if not isinstance(value, dict) or set(value) != CONTRACT_FIELDS:
         raise AppError("Le contrat contient des champs manquants ou non reconnus.")
     try:
@@ -150,7 +150,7 @@ def validate_contract(value: dict) -> dict:
         raise AppError("Choisissez un modèle et un effort compatibles.") from exc
     except ForestError as exc:
         raise AppError("Paramètres de recherche invalides : " + str(exc)) from exc
-    for key in ("build_command", "test_command", "benchmark_command", "expected_result", "statement"):
+    for key in ("build_command", "test_command", "benchmark_command", "expected_result", "statement", "target_description"):
         if not isinstance(value[key], str) or len(value[key]) > (30000 if key == "statement" else 6000):
             raise AppError("Un champ du contrat est invalide ou trop long.")
     for key in ("build_command", "test_command", "benchmark_command"):

@@ -106,6 +106,24 @@ def test_bundle_restores_layout_and_protected_contract(application, tmp_path):
     assert "PYTHONPATH=" in arguments["command"] and "sha256sum -c" in arguments["command"]
 
 
+def test_prepared_target_description_reaches_controller_without_rewriting_resources(application, tmp_path):
+    store, settings, projects, old_prepared, missions = application
+    project = store.get(old_prepared["project_id"])
+    description = "Contest: EPYC 7713, 256 threads, 512 GB. Measured hardware is different."
+    projects.update(project["id"], project["contract"] | {"target_description": description})
+    prepared = projects.prepare(project["id"])
+    mission = missions.launch(prepared["id"])
+    bundle, launch = freeze_bundle(store, mission, settings)
+    root = tmp_path / ("forest-app-" + mission["id"])
+    extract_verified(bundle, root)
+    config = prepare_project(root, launch)
+    assert config["forest"]["target_description"] == description
+    assert description in config["forest"]["statement"]
+    assert config["protocol"]["environment"]["OMP_NUM_THREADS"] == "1"
+    assert job_arguments(mission, settings, launch, file_digest(bundle))["cpus_per_task"] == 2
+    assert not old_prepared["contract"]["contract"].get("target_description")
+
+
 def test_one_forest_keeps_luna_and_rejects_retired_advisor(application, tmp_path):
     store, settings, projects, old_prepared, missions = application
     project = store.get(old_prepared["project_id"])

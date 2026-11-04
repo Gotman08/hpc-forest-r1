@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -27,9 +28,23 @@ def requirements(value: object) -> dict | None:
                 "required_threads": 2, "min_work_cpu_ns": 5000,
                 "min_parallel_cpu_ratio": 1.01, "omp_proc_bind": "close",
                 "omp_places": "cores", "omp_wait_policy": "active"}
-    if not isinstance(value, dict) or set(value) - set(defaults):
+    optional = {"mem_gb", "cpu_vendor", "cpu_architecture", "gcc_version"}
+    if not isinstance(value, dict) or set(value) - (set(defaults) | optional):
         raise ForestError("Configuration de validation inconnue.")
     result = defaults | value
+    # New constraints are opt-in: do not change normalized historical contracts.
+    if "mem_gb" in result and (type(result["mem_gb"]) is not int
+                               or not 1 <= result["mem_gb"] <= 1536):
+        raise ForestError("La mémoire par nœud doit être comprise entre 1 et 1 536 Gio.")
+    if "cpu_vendor" in result and (not isinstance(result["cpu_vendor"], str)
+                                  or result["cpu_vendor"] not in {"AuthenticAMD", "GenuineIntel"}):
+        raise ForestError("Fabricant CPU invalide.")
+    if "cpu_architecture" in result and (not isinstance(result["cpu_architecture"], str)
+                                        or result["cpu_architecture"] not in {"x86_64", "aarch64"}):
+        raise ForestError("Architecture CPU invalide.")
+    if "gcc_version" in result and (not isinstance(result["gcc_version"], str)
+                                   or not re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", result["gcc_version"])):
+        raise ForestError("La version GCC doit avoir la forme majeure.mineure.correctif.")
     if "required_threads" not in value:
         result["required_threads"] = result["cpus_per_task"]
     for key, low, high in (("nodes", 1, 1), ("cpus_per_task", 1, 4096),
@@ -67,7 +82,24 @@ def environment(contract: dict | None) -> dict[str, str]:
             "OMP_WAIT_POLICY": contract["omp_wait_policy"]}
 
 
-def allocation_evidence(contract: dict, *, affinity=None, topology=None, environ=None) -> dict:
+def cpu_identity() -> dict[str, str]:
+    """Read stable hardware identity, excluding frequency and load-dependent fields."""
+    try:
+        result = subprocess.run(["lscpu", "--json"], capture_output=True, text=True, timeout=15,
+                                check=False, env={**os.environ, "LC_ALL": "C"})
+        fields = {row["field"].rstrip(":"): row["data"]
+                  for row in json.loads(result.stdout)["lscpu"]}
+        identity = {"architecture": fields["Architecture"], "vendor": fields["Vendor ID"],
+                    "model": fields["Model name"]}
+        if result.returncode or not all(isinstance(v, str) and v.strip() for v in identity.values()):
+            raise ValueError("Missing CPU identity")
+        return identity
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.TimeoutExpired) as exc:
+        raise InfrastructureError("Cannot read CPU identity") from exc
+
+
+def allocation_evidence(contract: dict, *, affinity=None, topology=None, environ=None,
+                        hardware=None, toolchains=None) -> dict:
     """Check actual allowed CPUs and their physical topology, not env claims alone."""
     contract = requirements(contract)
     env = os.environ if environ is None else environ
@@ -103,11 +135,34 @@ def allocation_evidence(contract: dict, *, affinity=None, topology=None, environ
         reasons.append("Physical socket count mismatch")
     if not core_counts or max(core_counts.values()) > contract["threads_per_core"]:
         reasons.append("Hardware threads per core mismatch")
+    extra = {}
+    if "cpu_vendor" in contract or "cpu_architecture" in contract:
+        hardware = cpu_identity() if hardware is None else hardware
+        extra["cpu"] = hardware
+        for field, key in (("vendor", "cpu_vendor"), ("architecture", "cpu_architecture")):
+            if key in contract and hardware.get(field) != contract[key]:
+                reasons.append("CPU " + field + " mismatch")
+    if "mem_gb" in contract:
+        memory = str(env.get("SLURM_MEM_PER_NODE", ""))
+        extra["requested_memory_mib"] = int(memory) if memory.isdigit() else None
+        if extra["requested_memory_mib"] != contract["mem_gb"] * 1024:
+            reasons.append("SLURM memory request mismatch")
+    if "gcc_version" in contract:
+        if toolchains is None:
+            try:
+                toolchains = {name: subprocess.check_output(
+                    [name, "-dumpfullversion", "-dumpversion"], text=True, timeout=15).strip()
+                    for name in ("gcc", "g++")}
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise InfrastructureError("Cannot read GCC toolchain versions") from exc
+        extra["toolchains"] = toolchains
+        if any(toolchains.get(name) != contract["gcc_version"] for name in ("gcc", "g++")):
+            reasons.append("GCC toolchain version mismatch")
     return {"schema": "forest-allocation-evidence-v1", "status": "failed" if reasons else "passed",
             "observed_at": time.time(), "job_id": env.get("SLURM_JOB_ID"),
             "host": platform.node(), "architecture": platform.machine(),
             "required": contract, "allowed_cpus": sorted(affinity), "topology": selected,
-            "physical_cores": len(core_counts), "sockets": sockets, "reasons": reasons}
+            "physical_cores": len(core_counts), "sockets": sockets, "reasons": reasons, **extra}
 
 
 def assess_parallelism(contract: dict, records: list[dict], allocation: dict) -> dict:

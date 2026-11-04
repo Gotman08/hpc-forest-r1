@@ -2,6 +2,15 @@
 
 ## À venir
 
+- Exemple CUDA : `pilot.py` remplaçait `Evaluator` dans `hpc_forest.controller`,
+  que le contrôleur n'utilise plus depuis le 25 octobre 2026. Une campagne
+  préparée depuis classait donc ses candidats sur la durée totale du processus
+  de mesure (démarrage, compilation NVRTC et contrôles compris) au lieu des
+  événements CUDA, et une panne GPU (code 70) y notait le candidat 0 au lieu de
+  laisser son score absent : ses résultats ne mesurent pas la métrique annoncée.
+  Le pilote installe maintenant `CudaEvaluator` dans `hpc_forest.evaluator`, dont
+  `create_evaluator` sert le contrôleur et le harnais, et s'arrête avant toute
+  mesure si ce n'est pas lui qui serait utilisé.
 - Application : le suivi d'une mission ROMEO lit `progress.json` en entier,
   page par page. Au-delà de 1000 lignes, il n'en lisait que le début ; une
   campagne longue, terminée, restait donc « en cours » et chaque nouvelle

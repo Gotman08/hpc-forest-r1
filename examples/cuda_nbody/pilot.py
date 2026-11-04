@@ -12,7 +12,7 @@ from pathlib import Path
 
 from cuda_evaluator import CudaEvaluator
 
-from hpc_forest import codex_mailbox
+from hpc_forest import codex_mailbox, evaluator
 from hpc_forest.adaptive_budget import record_timing
 from hpc_forest.config import load_config
 from hpc_forest.controller import Controller, create_workspace
@@ -27,6 +27,17 @@ def verify(root, manifest):
     for name, expected in manifest.items():
         if file_digest(root / name) != expected:
             raise InfrastructureError("Frozen payload changed: " + name)
+
+
+def use_cuda_evaluator(settings):
+    """Give search, development checks and confirmation the CUDA-event evaluator.
+
+    The controller and the node harness get each evaluator from
+    evaluator.create_evaluator, which reads this module global at every call.
+    """
+    evaluator.Evaluator = CudaEvaluator
+    if type(evaluator.create_evaluator(None, settings, {}, "")) is not CudaEvaluator:
+        raise InfrastructureError("The controller would not measure CUDA events")
 
 
 def main():
@@ -48,9 +59,6 @@ def main():
     ):
         raise InfrastructureError("Not the owned one-GPU ARM campaign")
     install_identity(plan["model"], plan["effort"])
-    import hpc_forest.controller as module
-
-    module.Evaluator = CudaEvaluator
     output = root / ("results-" + job)
     output.mkdir(exist_ok=False)
     channel = output / "mailbox"
@@ -75,6 +83,7 @@ def main():
             raise InfrastructureError("CUDA scope differs from its integration policy")
         settings["codex"].update(mailbox_dir=str(channel))
         settings["target_id"] = "romeo-cuda-nbody-" + job
+        use_cuda_evaluator(settings)
         campaign = create_workspace(
             output / plan["subject"],
             settings,

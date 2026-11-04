@@ -10,6 +10,7 @@ from hpc_forest.memory.contract import settings as memory_settings
 from . import active_settings
 from .active_forest import children
 from .forest import pairwise_mother, research_roles
+from .integration_contract import limits
 from .support.budgets import mandatory_final_g
 
 
@@ -74,8 +75,6 @@ def forecast_independent(db, roles=(), *, now=None):
     selection_seconds = 0.0
     selection_estimate = {}
     if guided(config):
-        from .integration_policy import limits
-
         bounds = limits(config, len(research_roles(db)))
         nominal_steps = min(bounds["rounds"], settings.get("initial_integration_rounds", 2))
         # Guarded active search protects one measured assembly and one targeted

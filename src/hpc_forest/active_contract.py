@@ -6,11 +6,12 @@ import json
 
 from hpc_forest.memory.contract import active as memory_active
 
+from . import active_analysis
 from .active_analysis import CITATION, citation_exposed, citation_schema, exposed_pages
 from .active_settings import DEFAULT, MODES, VERSION, enabled, settings
 from .core import ForestError, InfrastructureError
 from .forest import persistent_mother
-from .observer_contract import READ, REFS, TEXT, empty_read, obj, schema_for
+from .observer_contract import READ, REFS, TEXT, empty_read, obj, schema_for, validate_response
 from .support.validation import require_integer
 
 ANALYST_SYSTEM = """You are the analyst of ONE active HPC Forest research tree.
@@ -227,8 +228,6 @@ def decision_schema(final_call=False, payload=None):
 
 
 def rendered(kind, payload):
-    from . import active_analysis
-
     code = kind == "analyst" and "code_packet" in payload
     schema = ((active_analysis.schema(payload["must_finish"], payload) if code else schema_for(payload["must_finish"]))
               if kind == "analyst" else decision_schema(payload["must_finish"], payload))
@@ -266,8 +265,6 @@ def validate_request(request):
 
 
 def validate_decision(data, snapshot, visible_ids, *, final_call=False, history=()):
-    from .observer_contract import validate_response
-
     if (not isinstance(data, dict) or set(data) != set(DECISION_SCHEMA["properties"])
             or data["snapshot_id"] != snapshot["snapshot_id"]
             or type(data["plan_revision"]) is not int

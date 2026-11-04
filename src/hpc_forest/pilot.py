@@ -8,6 +8,7 @@ import re
 import uuid
 from pathlib import Path
 
+from .config import load_config, validate
 from .controller import Controller, create_workspace
 from .core import ForestError, atomic_json, digest, file_digest, protected_manifest
 from .reporting import report
@@ -92,8 +93,6 @@ def _input_digest(source, validation):
 
 def prepare_suite(specification: Path, output: Path) -> Path:
     """Write plans only; each supplied program keeps its own protected protocol."""
-    from .config import load_config, validate
-
     specification, output = specification.resolve(strict=True), output.resolve()
     value = json.loads(specification.read_text(encoding="utf8"))
     if not isinstance(value, dict):

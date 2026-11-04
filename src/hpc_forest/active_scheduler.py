@@ -12,10 +12,11 @@ from hpc_forest.search.binary import SearchExhausted
 from . import active_control as controls
 from . import active_lifecycle as lifecycle
 from .active_contract import enabled, settings
+from .active_forest import children, closing, protections, state
 from .active_snapshot import watermark
-from .active_state import children, state
 from .adaptive_budget import admit, record_timing
 from .core import BudgetExhausted, ForestError, InfrastructureError
+from .independent_budget import forecast_independent
 from .operator_control import stop_requested
 from .research_nodes import (
     claim_wave,
@@ -72,11 +73,11 @@ def mother_due(db, epoch, cfg):
     current = state(db, epoch)
     reviewed = set(current.get("mother_evidence_ids", []))
     if any(p.get("remaining", 0) and p["source_id"] not in reviewed
-           for p in current.get("lifecycle", {}).get("protections", {}).values()):
+           for p in protections(current).values()):
         return True
     if current["mother_watermark"] == controls.report_watermark(current):
         return False
-    if current.get("lifecycle", {}).get("closing"):
+    if closing(current):
         return True
     seen = current.get("mother_reports", {})
     fresh = [role for role, item in current["analysts"].items()
@@ -208,7 +209,7 @@ class ActiveRun:
         return (enabled(self.controller.config, "steering")
                 and not any(j["kind"] == "mother" for j in busy)
                 and (any(a.get("report_id") for a in current["analysts"].values())
-                     or current.get("lifecycle", {}).get("closing"))
+                     or closing(current))
                 and lifecycle.ready_for_mother(self.db, self.epoch_id)
                 and mother_due(self.db, self.epoch_id, self.cfg))
 
@@ -276,7 +277,7 @@ class ActiveRun:
                 or stop_requested(self.controller)):
             return True
         # Finish admitted work before reviewing closure.
-        return lifecycle.guarded(self.db) and current.get("lifecycle", {}).get("closing")
+        return lifecycle.guarded(self.db) and closing(current)
 
     def admissible(self, role, running, current):
         if (role in running or role in self.exhausted or role in current["suspended"]
@@ -378,8 +379,6 @@ class ActiveRun:
 
     def guarded_stop(self, research):
         """Without a reviewed closure, stop only once no research tree can be admitted."""
-        from .independent_budget import forecast_independent
-
         if all(r in self.exhausted for r in research):
             self.runtime["stop_reason"] = "all_trees_exhausted"
             return "search_complete"

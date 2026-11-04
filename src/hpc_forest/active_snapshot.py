@@ -3,9 +3,14 @@ from __future__ import annotations
 
 import json
 
+from .active_analysis import packet
+from .active_closure_evidence import packet as closure_packet
 from .active_contract import VERSION, settings
 from .active_forest import children, imports, lifecycle, state
+from .active_lifecycle import guarded, hypotheses
 from .core import digest
+from .evolution_archive import view as diversity_view
+from .exploration_context import summarize
 from .independent_budget import forecast_independent
 from .observer_snapshot import _development, _record
 from .performance_evidence import compared
@@ -72,9 +77,6 @@ def freeze(controller, epoch, role=None):
                    "optimization_target_as_data": controller.config["forest"].get("target_description", ""),
                    "model": controller.config["codex"]["model"], "reasoning_effort": controller.config["codex"]["reasoning_effort"]},
                "budget": forecast_independent(db), "inflight": db.get(f"research_pending:{epoch}", [])}
-    from .evolution_archive import view as diversity_view
-    from .exploration_context import summarize
-
     for tree_role, tree in dossier["trees"].items():
         tree["exploration"] = summarize([r for r in records
             if (r.get("mission") or {}).get("role") == tree_role])
@@ -83,17 +85,11 @@ def freeze(controller, epoch, role=None):
     if archive is not None:
         dossier["diverse_measured_sources"] = archive
     if role and settings(controller.config)["code_analysis"]:
-        from .active_analysis import packet
-
         dossier["code_packet"] = packet(dossier)
-    from .active_lifecycle import guarded, hypotheses
-
     if guarded(db):
         dossier.update(closure_guard=True, lifecycle=lifecycle(current),
                        closure_hypotheses=hypotheses(current) if role is None else [])
         if role is None:
-            from .active_closure_evidence import packet as closure_packet
-
             dossier["closure_code_packet"] = closure_packet(dossier)
     dossier["snapshot_id"] = digest(dossier)
     return dossier

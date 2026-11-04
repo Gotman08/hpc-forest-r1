@@ -7,21 +7,21 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .core import InfrastructureError, Mission, atomic_json, run_process
-from .forest import role_goal
+from .forest import ROLE_PURPOSE, role_goal
+from .model_policy import DSH_MODEL, mission_identity, provider
+from .model_runtime import (
+    environment,
+    overrides,
+    structured_output_args,
+    structured_output_instructions,
+    validate_structured_output,
+)
 from .support.budgets import generation_deadline, time_left
 
 ROLE_KEYS = {
     "A": ["LAYOUT", "TILE"],
     "B": ["SIMD", "J_TILE"],
     "C": ["PARALLEL", "OMP_CHUNK"],
-}
-ROLE_PURPOSE = {
-    "A": "memory locality, loop order, data layout and blocking",
-    "B": "legal SIMD/vectorization and loop dependencies",
-    "C": "OpenMP work sharing, reductions, scheduling and thread granularity",
-    "D": "MPI decomposition and communications on the explicitly configured target",
-    "E": "GPU kernels and end-to-end transfers on the explicitly configured target",
-    "G": "integration of diverse archived transformations; evaluate the full program",
 }
 
 
@@ -83,15 +83,6 @@ class RecipeBackend:
 
 class CodexBackend:
     def generate(self, mission: Mission, context: dict, config: dict, root: Path) -> Generated:
-        from .model_policy import DSH_MODEL, mission_identity, provider
-        from .model_runtime import (
-            environment,
-            overrides,
-            structured_output_args,
-            structured_output_instructions,
-            validate_structured_output,
-        )
-
         selected = mission_identity(config, mission)
         executable = shutil.which(config["codex"]["executable"])
         if not executable:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import math
 
+from .active_analysis import SOURCE_LIMIT, source_page
 from .core import InfrastructureError
 
 
@@ -13,8 +14,6 @@ def packet(snapshot):
     Keep the envelope bounded. Omitted lines stay accessible through explicit
     reads, never become proof of absence, and never authorize invented citations.
     """
-    from .active_analysis import SOURCE_LIMIT, source_page
-
     records = {r["id"]: r for r in snapshot["records"]}
     sources, selected, omitted, seen = [], {}, [], set()
     remaining = SOURCE_LIMIT

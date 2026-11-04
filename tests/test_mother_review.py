@@ -111,6 +111,50 @@ def test_review_is_charged_persisted_and_not_replayed_on_resume(memory_db, monke
     assert controller.db.get("mother_plan:preparation:1") == original
 
 
+def test_runtime_replaced_validator_governs_plan_review(memory_db, monkeypatch):
+    # Controlled studies replace mother.validated_plan to freeze the initial plan.
+    from hpc_forest import mother
+
+    controller, original, calls = review_fixture(memory_db, monkeypatch)
+    frozen, validate = copy.deepcopy(original["plan"]), mother.validated_plan
+
+    def unchanged(value, roles=None, *, choose_trees=False):
+        result = validate(value, roles, choose_trees=choose_trees)
+        if choose_trees and result != frozen:
+            raise InfrastructureError("Mother changed the frozen initial plan; research must not start")
+        return result
+
+    monkeypatch.setattr(mother, "validated_plan", unchanged)
+    plan = prepare_forest(controller, {"id": 1, "base_commit": "base", "protocol_id": "p"}, {})
+    assert len(calls) == 2
+    assert plan["children"] == [{"role": f"T{index}", **child}
+                                for index, child in enumerate(frozen["children"], 1)]
+    assert plan["review_coverage"]["reviewed_topics"] == 0
+    pages = controller.db.get("mother_plan_review:1")["pages"]
+    assert [page["status"] for page in pages] == ["rejected", "rejected"]
+    assert all("frozen initial plan" in page["error"] for page in pages)
+
+
+def test_prepare_forest_hands_review_the_current_mother_validator(memory_db, monkeypatch):
+    from hpc_forest import mother
+
+    controller, original, calls = review_fixture(memory_db, monkeypatch)
+    seen = []
+
+    def replaced(value, roles=None, *, choose_trees=False):
+        return value
+
+    def review(controller, epoch, result, validate=None):
+        seen.append(validate)
+        return result
+
+    monkeypatch.setattr(mother, "validated_plan", replaced)
+    monkeypatch.setattr(mother, "review_plan", review)
+    plan = prepare_forest(controller, {"id": 1, "base_commit": "base", "protocol_id": "p"}, {})
+    assert not calls and plan["parallelism"] == 3
+    assert len(seen) == 1 and seen[0] is replaced is mother.validated_plan
+
+
 def test_review_skips_model_when_time_is_reserved_for_real_code(memory_db, monkeypatch):
     controller, original, calls = review_fixture(memory_db, monkeypatch)
     controller.db.set("deadline", 0)

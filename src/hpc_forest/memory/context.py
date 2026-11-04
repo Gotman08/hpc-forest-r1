@@ -5,7 +5,7 @@ import copy
 
 from hpc_forest.core import atomic_json, canonical
 from hpc_forest.memory.contract import VERSION, active, settings
-from hpc_forest.memory.retrieval import MemoryReader, evidence_ids, text_digest
+from hpc_forest.memory.retrieval import MemoryReader, bounded_page, evidence_ids, text_digest
 from hpc_forest.support.sources import source_snapshot
 
 
@@ -71,8 +71,6 @@ def source_view(worktree, context):
     if len(canonical(files)) <= limit:
         return files, context
     context = copy.deepcopy(context)
-    from hpc_forest.memory.retrieval import bounded_page
-
     manifest = [{"path": path, "characters": len(content), "sha256": text_digest(content)}
                 for path, content in files.items()]
     context["memory"]["current_source_manifest"] = bounded_page(

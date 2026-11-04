@@ -13,9 +13,11 @@ from hpc_forest.search import Search
 from hpc_forest.search.diagnostics import diagnostics
 from hpc_forest.search.policy import label as search_label
 
+from .active_reporting import export as export_active
 from .adaptive_budget import admission_deadline
 from .compatibility import RETIRED_SETTINGS, historical_advisor, recorded_topology
 from .core import FileLock, ForestError, atomic_json, digest, verify_protected
+from .evolution_archive import view as diversity_view
 from .forest import assignment, forest_plan, research_roles
 from .gitops import git
 from .model_skills import campaign_traces
@@ -124,9 +126,6 @@ def report(root: Path, output: Path | None = None) -> Path:
             "search_topology": recorded_topology(db) if RETIRED_SETTINGS.intersection(config) else Search(db).snapshot(),
             "search_diagnostics": diagnostics(config, db.rows("SELECT * FROM trials ORDER BY created,id")),
         }
-        from .active_reporting import export as export_active
-        from .evolution_archive import view as diversity_view
-
         payload["active_architecture"] = export_active(db, output)
         historical = historical_advisor(config, db.get("advisor_totals", {}))
         if historical is not None:

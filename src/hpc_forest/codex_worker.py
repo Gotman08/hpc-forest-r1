@@ -15,6 +15,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from functools import partial
 from pathlib import Path, PurePosixPath
 
+from .active_contract import validate_request as validate_control
 from .codex_mailbox import (
     EFFORT,
     MAX_REQUEST_BYTES,
@@ -30,9 +31,11 @@ from .codex_process import check_dependencies, run_codex
 from .core import FileLock, InfrastructureError, atomic_json
 from .diagnostics_mcp import DiagnosticsMCP
 from .documentation_mcp import DocumentationMCP
+from .forest import forest_width
 from .model_mcp import RomeoMCP, load_server
 from .model_policy import generator_pool, require_request_identity
 from .model_runtime import authenticate
+from .request_pool import RequestPool
 from .storage.files import atomic_bytes
 from .support.budgets import FINISH_STARTED, expired
 
@@ -161,8 +164,6 @@ def validate_request(request: dict, session_id: str, nonce: str, *, model=MODEL,
     if request.get("kind") not in {"source-proposal", "transport-smoke"}:
         raise InfrastructureError("Unsupported mailbox request kind")
     if "active_control" in request:
-        from .active_contract import validate_request as validate_control
-
         validate_control(request)
     if "expires_at" not in request or (request["expires_at"] is not None and (
         type(request["expires_at"]) not in {int, float} or not math.isfinite(request["expires_at"])
@@ -271,8 +272,6 @@ class Worker:
         return await self.transfer_call(lambda: self.transfer.requests(self.channel))
 
     async def controller_forest_width(self):
-        from .forest import forest_width
-
         path = self.output / "forest-plan.json"
         await self.transfer_call(lambda: self.transfer.download(self.channel + "/forest-plan.json", path))
         return forest_width(bounded_json(path, MAX_REQUEST_BYTES), self.session_id)
@@ -513,8 +512,6 @@ async def main_async(args):
                             documentation=getattr(args, "mother_trees", False) and not args.transport_smoke)
             await worker.hello()
             end = None if worker.finish_started else time.monotonic() + args.max_seconds
-            from .request_pool import RequestPool
-
             pool = RequestPool(worker)
             try:
                 async with worker.keepalive(worker.finish_started):

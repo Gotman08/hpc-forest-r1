@@ -4,6 +4,7 @@ import hashlib
 import importlib.metadata
 import io
 import json
+import math
 import os
 import platform
 import random
@@ -23,6 +24,7 @@ from .core import (
     FileLock,
     InfrastructureError,
     Outcome,
+    atomic_json,
     digest,
     expand_command,
     file_digest,
@@ -51,7 +53,6 @@ MAX_VERIFIED_OUTPUT = 16 * 1024 * 1024
 def create_evaluator(root, config, manifest, protocol_id, deadline=None):
     """Use the same protected evaluator for search, harness checks and confirmation."""
     if config.get("app_protocol"):
-        from .webapp.runner_support import ProjectEvaluator
         return ProjectEvaluator(root, config, manifest, protocol_id, deadline)
     return Evaluator(root, config, manifest, protocol_id, deadline)
 
@@ -320,8 +321,6 @@ class Evaluator:
                 outcome.status, outcome.correct, outcome.score = "cancelled_budget", None, None
                 outcome.reason = "Campaign deadline exhausted during parallelism observation"
                 evidence["parallelism"] = {"status": "not_verified", "reason": outcome.reason}
-                from .core import atomic_json
-
                 atomic_json(destination, evidence)
                 return
             # The observer exits 70 when it cannot start. Protocol 2 credits a 70 to
@@ -338,8 +337,6 @@ class Evaluator:
                 if evidence["parallelism"]["status"] != "passed":
                     outcome.status, outcome.correct, outcome.score = "incorrect", False, 0.0
                     outcome.reason = "Required GNU OpenMP team, CPU work or placement not observed"
-        from .core import atomic_json
-
         atomic_json(destination, evidence)
         outcome.logs.append(str(destination))
 
@@ -697,3 +694,29 @@ class Evaluator:
             "protocol": self.protocol,
             "protected_files": self.manifest,
         }
+
+
+class ProjectEvaluator(Evaluator):
+    RUNNER_OWNED_BENCHMARK = True  # project_protocol.py exits 70 only for its own failures.
+
+    def _sample_output(self, item, index):
+        # The protected runner keeps the program's own output of the last timed run.
+        path = Path(item[1]["build"]) / "benchmark-run.log"
+        if not path.is_file() or path.stat().st_size > MAX_VERIFIED_OUTPUT:
+            return None
+        return path.read_bytes()
+
+    def _variables(self, worktree, build, phase):
+        result = super()._variables(worktree, build, phase)
+        result["binary"] = str(build / "project" / self.config["app_protocol"]["binary"])
+        return result
+
+    def _sample(self, item, index):
+        before = len(item[0].times)
+        super()._sample(item, index)
+        if len(item[0].times) > before:
+            sample = json.loads((item[2] / f"sample-{index}.log").read_text(encoding="utf8"))
+            seconds = sample.get("seconds")
+            if type(seconds) not in {int, float} or not math.isfinite(seconds) or seconds <= 0:
+                raise InfrastructureError("Invalid protected project measurement")
+            item[0].times[-1] = seconds

@@ -1,29 +1,30 @@
-"""Frozen project preparation, native worker authorization and result packaging."""
+"""Frozen project preparation and result packaging."""
 from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import re
 import shlex
 import shutil
 import sqlite3
 import tempfile
-import time
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
 from hpc_forest.search.policy import settings as search_settings
 
+from ..app_authorization import validate_authorization as validate_authorization
 from ..compatibility import require_current
 from ..config import load_config, validate
 from ..core import InfrastructureError, atomic_json, file_digest
-from ..evaluator import MAX_VERIFIED_OUTPUT, Evaluator
+from ..dsh_romeo import validate_remote
+from ..evaluator import ProjectEvaluator as ProjectEvaluator
 from ..evolution_archive import settings as evolution_settings
+from ..execution_validation import environment
 from ..gitops import git
-from ..model_policy import generator_pool, require_identity
+from ..model_policy import generator_pool
 from .paths import MAX_EXPANDED, MAX_FILES, AppError, contained, regular_zip_entry, relative_name
 from .projects import SOURCE_SUFFIXES, validate_contract
 
@@ -69,30 +70,6 @@ def editable_files(manifest: dict) -> list[str]:
     if any(any(s.lower() in {"tests", "test", "validation"} for s in Path(p).parts) for p in selected):
         raise AppError("Les tests doivent rester hors du périmètre modifiable.")
     return selected
-
-
-def validate_authorization(path: Path, gate: dict, required: set[str]) -> dict:
-    require_identity({"model": gate.get("next_model"), "reasoning_effort": gate.get("reasoning_effort")})
-    parent = path.parent.resolve()
-    if (not re.fullmatch(r"forest-app-[0-9a-f]{32}", parent.name)
-            or parent.name != "forest-app-" + str(gate.get("mission_id"))
-            or required != {gate.get("mission_id")} or not re.fullmatch(r"[0-9a-f]{32}", gate.get("session_id", ""))
-            or type(gate.get("expires_at")) not in {int, float} or gate["expires_at"] <= time.time()
-            or gate.get("manifest_sha256") != file_digest(parent / "launch.json")):
-        raise InfrastructureError("Invalid or expired application mission authorization")
-    manifest = json.loads((parent / "launch.json").read_text(encoding="utf8"))
-    if any(gate.get(g) != manifest.get(m) for g, m in (
-            ("mission_id", "id"), ("session_id", "session_id"), ("next_model", "model"),
-            ("reasoning_effort", "effort"))):
-        raise InfrastructureError("Application authorization differs from its frozen mission")
-    if gate.get("dsh_romeo") != manifest.get("dsh_romeo"):
-        raise InfrastructureError("dsh-romeo connection differs from its frozen mission")
-    if generator_pool({"model": gate["next_model"], "reasoning_effort": gate["reasoning_effort"],
-                       "generator_pool": gate.get("generator_pool", [])}) != generator_pool({
-            "model": manifest["model"], "reasoning_effort": manifest["effort"],
-            "generator_pool": manifest.get("generator_pool", [])}):
-        raise InfrastructureError("Application authorization changed its generator pool")
-    return gate
 
 
 def prepare_attachments(unpacked: Path, validation: Path, manifest: dict) -> str:
@@ -175,8 +152,6 @@ def prepare_project(root: Path, launch: dict) -> dict:
                            mailbox_dir=str(root / "campaign/mailbox"), executable=launch["codex"])
     config["codex"]["generator_pool"] = contract["generator_pool"]
     if "dsh_romeo" in launch:
-        from ..dsh_romeo import validate_remote
-
         config["codex"]["dsh_romeo"] = validate_remote(launch["dsh_romeo"])
     config["search"] = contract["search"]
     config["evolution"] = contract["evolution"]
@@ -213,40 +188,12 @@ def prepare_project(root: Path, launch: dict) -> dict:
                                             "OPENBLAS_NUM_THREADS": "1"},
                                timeout_seconds=120, build_timeout_seconds=300)
     if contract.get("execution_validation"):
-        from ..execution_validation import environment
-
         if launch.get("execution_validation") != contract["execution_validation"]:
             raise InfrastructureError("Frozen execution validation differs from launch resources")
         config["execution_validation"] = contract["execution_validation"]
         config["protocol"]["environment"].update(environment(contract["execution_validation"]))
     validate(config)
     return config
-
-
-class ProjectEvaluator(Evaluator):
-    RUNNER_OWNED_BENCHMARK = True  # project_protocol.py exits 70 only for its own failures.
-
-    def _sample_output(self, item, index):
-        # The protected runner keeps the program's own output of the last timed run.
-        path = Path(item[1]["build"]) / "benchmark-run.log"
-        if not path.is_file() or path.stat().st_size > MAX_VERIFIED_OUTPUT:
-            return None
-        return path.read_bytes()
-
-    def _variables(self, worktree, build, phase):
-        result = super()._variables(worktree, build, phase)
-        result["binary"] = str(build / "project" / self.config["app_protocol"]["binary"])
-        return result
-
-    def _sample(self, item, index):
-        before = len(item[0].times)
-        super()._sample(item, index)
-        if len(item[0].times) > before:
-            sample = json.loads((item[2] / f"sample-{index}.log").read_text(encoding="utf8"))
-            seconds = sample.get("seconds")
-            if type(seconds) not in {int, float} or not math.isfinite(seconds) or seconds <= 0:
-                raise InfrastructureError("Invalid protected project measurement")
-            item[0].times[-1] = seconds
 
 
 def package_project(root: Path, campaign: Path, best: dict) -> Path:

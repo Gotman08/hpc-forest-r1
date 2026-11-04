@@ -6,6 +6,7 @@ import math
 import treequest as tq
 
 from hpc_forest.core import ForestError, InfrastructureError
+from hpc_forest.search.baselines import SamplingBaseline
 
 ALGORITHMS = {
     "ab-mcts-a": "AB-MCTS-A (Sakana)",
@@ -75,8 +76,6 @@ def make_algorithm(value: dict):
     if algorithm == "standard-mcts":
         return tq.StandardMCTS(samples_per_action=value["samples_per_action"],
                                exploration_weight=value["exploration_weight"])
-    from hpc_forest.search.baselines import SamplingBaseline
-
     return SamplingBaseline(algorithm)
 
 

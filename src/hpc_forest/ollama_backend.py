@@ -10,6 +10,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 
+from hpc_forest.memory.contract import extract_memory
+
 from .backends import Generated
 from .core import CandidateRejected, InfrastructureError, Mission, atomic_json
 from .harness_research import extract_research
@@ -249,8 +251,6 @@ class OllamaBackend:
             return generated
         try:
             data = json.loads(response["message"]["content"])
-            from hpc_forest.memory.contract import extract_memory
-
             rejected_lessons = []
             data, memory_read, lessons = extract_memory(data, context, rejected_lessons=rejected_lessons)
             data, research = extract_research(data, context)

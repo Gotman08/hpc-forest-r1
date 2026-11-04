@@ -6,10 +6,11 @@ import pytest
 from test_independent_budget import independent
 
 from hpc_forest.adaptive_budget import forecast, record_timing
+from hpc_forest.completion import integrate_memory
 from hpc_forest.config import validate
 from hpc_forest.core import ForestError
 from hpc_forest.independent_budget import assembly_admission
-from hpc_forest.integration_policy import integrate_memory, limits
+from hpc_forest.integration_policy import limits
 from hpc_forest.memory.contract import POLICY
 
 
@@ -156,3 +157,28 @@ def test_invalid_selection_priors_fail_before_execution(config, key, value):
     config["completion"][key] = value
     with pytest.raises(ForestError):
         validate(config)
+
+
+def test_memory_assembly_uses_the_current_budget_functions(db, tmp_path, monkeypatch):
+    config = memory_budget(db)
+    admissions, protected = [], []
+    def admit(db):
+        admissions.append(len(admissions) + 1)
+        return {"can_start_round": True}
+    def choose(controller, epoch, baseline, state, number, bounds):
+        return {"action": "integrate", "base_id": "baseline-e1", "source_ids": ["baseline-e1"],
+                "idea_ids": []}
+    def integrate(controller, epoch, baseline, state, *, sources, merge):
+        protected.append(merge["protected_refinement"])
+        state["steps"].append({"mission_id": f"g-{merge['round']}", "outcome": {"correct": True}})
+        return SimpleNamespace(id=f"g-{merge['round']}"), {"correct": True}, {"status": "complete"}
+    monkeypatch.setattr("hpc_forest.independent_budget.assembly_admission", admit)
+    monkeypatch.setattr("hpc_forest.independent_budget.required_assembly_rounds", lambda config: 2)
+    monkeypatch.setattr("hpc_forest.integration_policy._select", choose)
+    monkeypatch.setattr("hpc_forest.completion._integrate", integrate)
+    state = {}
+    controller = SimpleNamespace(db=db, config=config, root=tmp_path)
+    integrate_memory(controller, {"id": 1, "base_commit": "base"}, {"mean_seconds": 2}, state)
+    assert admissions == [1, 2] and protected == [False, True]
+    assert state["mission_id"] == "g-2" and state["best_reference_id"] == "baseline-e1"
+    assert "stop_decision" not in state

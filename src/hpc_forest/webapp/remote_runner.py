@@ -14,9 +14,12 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
+from hpc_forest.search.policy import make_algorithm, settings
+
 from ..codex_mailbox import initialize_channel
 from ..codex_worker import Worker
 from ..core import FileLock, InfrastructureError, atomic_json, file_digest
+from ..execution_validation import allocation_evidence
 from ..model_runtime import authenticate
 from ..request_pool import RequestPool
 from .runner_support import (
@@ -103,8 +106,6 @@ def supervise(root: Path):
     launch = json.loads((root / "launch.json").read_text(encoding="utf8"))
     cpus = sorted(os.sched_getaffinity(0))
     if launch.get("execution_validation"):
-        from ..execution_validation import allocation_evidence
-
         observation = allocation_evidence(launch["execution_validation"])
         atomic_json(root / "allocation-validation.json", observation)
         if observation["status"] != "passed":
@@ -121,8 +122,6 @@ def supervise(root: Path):
                         dsh_settings=launch.get("dsh_romeo"), check_catalog=True)
     phase(root, "preparing", model=launch["model"], effort=launch["effort"], **auth)
     config = prepare_project(root, launch)
-    from hpc_forest.search.policy import make_algorithm, settings
-
     make_algorithm(settings(config))  # Fail before initialization if optional dependencies are missing.
     create_workspace(root / "campaign", config, root / "source", root / "validation")
     initialize_channel(root / "campaign/mailbox", launch["session_id"], os.environ["SLURM_JOB_ID"],

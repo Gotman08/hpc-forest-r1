@@ -216,6 +216,30 @@ def test_no_arbitrary_tree_count_and_no_old_topic_schema():
     assert set(rendered["schema"]["properties"]) == {"analysis", "children", "G"}
 
 
+def test_mother_plan_skips_flattening_subclasses_without_a_compiler(tmp_path):
+    from hpc_forest.mother import MotherContext
+
+    class Flat(Controller):
+        def plan(self):
+            return [[role] for batch in super().plan() for role in batch]
+
+    class Combined(MotherContext, Flat):
+        pass
+
+    config = settings(tmp_path)
+    validate(config)
+    children = [{"role": f"T{index}", **child}
+                for index, child in enumerate(decomposition(3)["children"], 1)]
+    controller = object.__new__(Combined)
+    controller.config = config
+    controller.db = {"config": config, "current_epoch": 1, "forest_plan:1": {"children": children}}
+    expected = Controller.plan(controller)
+    assert expected[0] == ["T1", "T2", "T3"]
+    assert Controller._batches(controller) == controller._batches() == expected
+    assert controller.plan() == expected
+    assert Flat.plan(controller)[:3] == [["T1"], ["T2"], ["T3"]]
+
+
 def test_controller_owned_width_cannot_be_replaced_by_an_unrelated_plan():
     record = {"protocol": "hpc-forest-mother-forest-v1", "session_id": "a" * 32,
               "status": "complete", "parallelism": 8,

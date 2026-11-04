@@ -5,8 +5,9 @@ import json
 import re
 from pathlib import Path
 
-from hpc_forest.core import canonical, digest
+from hpc_forest.core import FileLock, ForestError, canonical, digest
 from hpc_forest.memory.contract import VERSION, enabled
+from hpc_forest.registry import Registry
 from hpc_forest.source_diversity import source_evidence
 
 SCHEMA = """
@@ -127,9 +128,6 @@ def sync_memory(db, root):
 
 def rebuild_memory(root):
     """Recreate derived memory under the campaign lock; never replay an experiment."""
-    from hpc_forest.core import FileLock, ForestError
-    from hpc_forest.registry import Registry
-
     root = Path(root).resolve(strict=True)
     with FileLock(root / "campaign.lock"):
         db = Registry(root / "registry.sqlite3")

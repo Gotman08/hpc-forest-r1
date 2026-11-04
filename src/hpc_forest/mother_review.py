@@ -17,6 +17,7 @@ from .core import BudgetExhausted, InfrastructureError, atomic_json, canonical
 from .forest import pairwise_mother
 from .independent_budget import forecast_independent
 from .model_skills import bind
+from .mother_contract import MOTHER_TEXT_MAX_CHARACTERS, validated_plan
 
 
 def review_page(plan, offset, size, maximum):
@@ -31,8 +32,6 @@ def review_page(plan, offset, size, maximum):
 
 
 def review_messages(page, total, summary, skills=None):
-    from .mother import MOTHER_TEXT_MAX_CHARACTERS
-
     schema = {"type": "object", "additionalProperties": False, "properties": {
         "analysis": {"type": "string", "minLength": 1, "maxLength": 2000},
         "shared_assumptions": {"type": "string", "maxLength": 1600},
@@ -64,9 +63,7 @@ def review_messages(page, total, summary, skills=None):
             "required_schema": schema}, ensure_ascii=False)}]}
 
 
-def revise(plan, page, value):
-    from .mother import validated_plan
-
+def revise(plan, page, value, validate=validated_plan):
     if (not isinstance(value, dict) or set(value) != {"analysis", "shared_assumptions", "revisions"}
             or not isinstance(value["analysis"], str) or not 1 <= len(value["analysis"]) <= 2000
             or not isinstance(value["shared_assumptions"], str) or len(value["shared_assumptions"]) > 1600
@@ -80,7 +77,7 @@ def revise(plan, page, value):
             raise InfrastructureError("Plan critique revises an unseen or repeated role")
         allowed.remove(item["role"])
         updated["children"][int(item["role"][1:]) - 1] = {key: item[key] for key in ("subject", "objective")}
-    return validated_plan(updated, choose_trees=True)
+    return validate(updated, choose_trees=True)
 
 
 def review_admission(db, width):
@@ -101,7 +98,7 @@ def review_admission(db, width):
             "can_review": remaining is None or remaining >= required}
 
 
-def review_plan(controller, epoch, original):
+def review_plan(controller, epoch, original, validate=validated_plan):
     db, config = controller.db, controller.config
     key = f"mother_plan_review:{epoch['id']}"
     previous = db.get(key)
@@ -157,7 +154,7 @@ def review_plan(controller, epoch, original):
             db.set(f"mother_conversation:{epoch['id']}", receipt)
             result["conversation"] = receipt
             try:
-                result["plan"] = revise(result["plan"], page, response["data"])
+                result["plan"] = revise(result["plan"], page, response["data"], validate=validate)
                 summary = response["data"]["shared_assumptions"]
                 entry["status"] = "accepted"
                 reviewed += len(page)

@@ -1,7 +1,6 @@
 """One-way source proposals through an owned mailbox; evaluation stays on ROMEO."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -11,11 +10,14 @@ from pathlib import Path
 
 from hpc_forest.memory.contract import extract_memory
 
+from . import diagnostics_contract
 from .backends import Generated
 from .codex_conversation import next_turn, verify_receipt
 from .core import CandidateRejected, InfrastructureError, Mission, atomic_json
 from .forest import persistent_mother
 from .harness_research import extract_research
+from .integration_contract import selection_messages
+from .mailbox_wire import PROTOCOL, json_bytes, sha256
 from .model_policy import (
     EFFORT,
     MODEL,
@@ -25,6 +27,7 @@ from .model_policy import (
     require_request_identity,
 )
 from .ollama_backend import validate_files
+from .registry import Registry
 from .source_request import proposal_messages
 from .support.budgets import (
     FINISH_STARTED,
@@ -37,7 +40,6 @@ from .support.budgets import (
     unlimited_tokens,
 )
 
-PROTOCOL = "hpc-forest-codex-mailbox-v1"
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 HEARTBEAT_GRACE_SECONDS = 180
@@ -54,14 +56,6 @@ def unavailable_usage(request: dict) -> dict:
     return {"tokens": None if observe_only else TOKEN_CEILING,
             "token_accounting": "unknown" if observe_only else "upper_bound",
             "exact_tokens": None, "llm_calls": 1}
-
-
-def json_bytes(value: dict) -> bytes:
-    return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
-
-
-def sha256(raw: bytes) -> str:
-    return hashlib.sha256(raw).hexdigest()
 
 
 def bounded_json(path: Path, maximum: int = MAX_RESPONSE_BYTES, *, allow_json_fence: bool = False) -> dict:
@@ -132,8 +126,6 @@ def make_request(mission: Mission, context: dict, config: dict) -> dict:
     if not unlimited_tokens(config) and config["budget"]["mission_tokens"] < TOKEN_CEILING:
         raise InfrastructureError("Insufficient conservative Codex token reservation")
     if context.get("assembly_selection"):
-        from .integration_policy import selection_messages
-
         rendered = selection_messages(context, config)
     else:
         rendered = proposal_messages(Path(mission.worktree), mission, context, skills=config.get("skills"))
@@ -263,8 +255,6 @@ class CodexMailboxBackend:
 
     def generate(self, mission: Mission, context: dict, config: dict, root: Path) -> Generated:
         if persistent_mother(config):
-            from .registry import Registry
-
             db = Registry(root / "registry.sqlite3")
             try:
                 if mission.role == "G":
@@ -287,11 +277,9 @@ class CodexMailboxBackend:
         check_channel(channel, settings["session_id"], model=settings["model"], effort=settings["reasoning_effort"],
                       generators=settings.get("generator_pool"))
         request = make_request(mission, context, config)
-        from .diagnostics_contract import authorize
-
         refinement = context.get("post_integration_refinement")
-        authorize(root, request, config=config, refinement=bool(refinement),
-                  source_ids=refinement["source_ids"] if refinement else None)
+        diagnostics_contract.authorize(root, request, config=config, refinement=bool(refinement),
+                                       source_ids=refinement["source_ids"] if refinement else None)
         selected = mission_identity(config, mission)
         logs = root / "logs" / mission.id
         atomic_json(logs / "codex-request.json", request)
@@ -339,8 +327,6 @@ class CodexMailboxBackend:
         if generated.error and not rejected_assembly:
             return generated
         if request.get("conversation") is not None:
-            from .registry import Registry
-
             try:
                 receipt = verify_receipt(request, request_sha, response)
                 db = Registry(root / "registry.sqlite3")

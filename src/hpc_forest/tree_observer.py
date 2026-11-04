@@ -1,4 +1,4 @@
-"""Isolated post-confirmation analysts; no import of Controller, Search or Registry."""
+"""Isolated post-confirmation analysts; no import of Controller or Search."""
 from __future__ import annotations
 
 import json
@@ -7,8 +7,8 @@ import time
 from pathlib import Path
 
 from . import codex_process
-from .codex_mailbox import PROTOCOL, json_bytes, sha256
 from .core import FileLock, ForestError, InfrastructureError, digest
+from .mailbox_wire import PROTOCOL, json_bytes, sha256
 from .model_policy import require_identity
 from .observer_contract import CHUNK_SIZE, PAGE_SIZE, VERSION, request_for, validate_response
 from .observer_io import save

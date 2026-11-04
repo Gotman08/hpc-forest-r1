@@ -9,6 +9,7 @@ from statistics import median
 
 from .core import BudgetExhausted, ForestError
 from .forest import model_selected, pairwise_mother, persistent_mother, research_roles
+from .independent_budget import forecast_independent
 from .support.budgets import adaptive, mandatory_final_g, search_deadline
 from .support.validation import require_finite_number
 
@@ -54,8 +55,6 @@ def forecast(db, roles=(), *, now: float | None = None) -> dict:
     if db.get(f"research_scheduler:{db.get('current_epoch')}", {}).get("policy") in {
         "independent-v1", "active-independent-v1",
     }:
-        from .independent_budget import forecast_independent
-
         return forecast_independent(db, roles, now=now)
     config = db.get("config")
     history = db.get("timing_samples", {})

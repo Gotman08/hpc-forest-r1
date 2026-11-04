@@ -11,6 +11,8 @@ from hpc_forest.memory.contract import guided
 from .adaptive_budget import admission_deadline, forecast
 from .core import BudgetExhausted, ForestError, canonical
 from .forest import forest_plan, model_selected, pairwise_mother, research_roles
+from .integration_contract import limits
+from .storage.sqlite import backup_database
 from .support.budgets import (
     adaptive,
     expired,
@@ -67,8 +69,6 @@ class Registry:
             return
         previous = {row["name"] for row in self.connection.execute("PRAGMA table_info(slots)")}
         if previous and "tokens_settled" not in previous:
-            from .storage.sqlite import backup_database
-
             backup_database(path, path.with_name(path.name + ".before-tokens-settled-" + uuid.uuid4().hex + ".sqlite3"))
         self.connection.execute("PRAGMA foreign_keys=ON")
         self.connection.execute("PRAGMA journal_mode=WAL")
@@ -171,8 +171,6 @@ class Registry:
                 if purpose != expected:
                     raise ForestError("Pairwise integration reservations must follow their recorded sequence")
             if phase == "postprocess" and guided(c):
-                from .integration_policy import limits
-
                 bounds = limits(c, len(research_roles(self)))
                 limit = bounds["postprocess_slots"]
                 allowed = {f"{scope}memory:code:{number}" for number in range(1, bounds["rounds"] + 1)}

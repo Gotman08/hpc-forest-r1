@@ -330,6 +330,26 @@ def test_launch_authorization_binds_model_session_digest_and_expiry(application,
             validate_authorization(path, {**gate, **changes}, {mission["id"]})
 
 
+def test_worker_dependency_gate_checks_the_application_authorization(application, tmp_path):
+    from hpc_forest.codex_process import check_dependencies
+
+    store, settings, _, prepared, missions = application
+    mission = missions.launch(prepared["id"])
+    bundle, launch = freeze_bundle(store, mission, settings)
+    root = tmp_path / ("forest-app-" + mission["id"])
+    extract_verified(bundle, root)
+    gate = {"schema": "forest-app-authorization-v1", "mission_id": mission["id"],
+            "session_id": launch["session_id"], "next_model": launch["model"],
+            "reasoning_effort": launch["effort"], "expires_at": time.time() + 60,
+            "manifest_sha256": file_digest(root / "launch.json")}
+    receipt = root / "authorization.json"
+    atomic_json(receipt, gate)
+    assert check_dependencies(receipt, {mission["id"]}) == gate
+    atomic_json(receipt, {**gate, "expires_at": 1})
+    with pytest.raises(InfrastructureError, match="expired application mission authorization"):
+        check_dependencies(receipt, {mission["id"]})
+
+
 @pytest.mark.parametrize("command", ["/usr/bin/program", "../program", "python3 script.py", ""])
 def test_benchmark_requires_a_project_executable(command):
     with pytest.raises(AppError):

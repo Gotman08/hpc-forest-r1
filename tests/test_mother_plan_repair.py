@@ -1,13 +1,25 @@
 """Rejected initial JSON may be corrected, never replayed or accepted as a plan."""
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
-from test_mother_conversation import first_turn, native_campaign, request_for
+from test_memory import memory_db as memory_fixture
+from test_mother_conversation import (
+    first_turn,
+    native_campaign,
+    persistent_settings,
+    receipt_for,
+    request_for,
+)
+from test_mother_forest import decomposition
 
-from hpc_forest import codex_process
+from hpc_forest import codex_mailbox as mailbox
+from hpc_forest import codex_process, mother
 from hpc_forest.codex_conversation import run_turn
-from hpc_forest.core import InfrastructureError
+from hpc_forest.core import InfrastructureError, digest
+
+memory_db = memory_fixture
 
 
 @pytest.mark.parametrize("fault", [None, "transport", "forbidden_tool", "runtime", "failed_turn",
@@ -92,3 +104,74 @@ def test_initial_plan_correction_precedes_dispatch_and_preserves_native_chain(
             before = len(fixture.calls)
             controller.run()
             assert len(fixture.calls) == before
+
+
+def rejected_plan_fixture(memory_db, monkeypatch, repaired):
+    """Persistent planning whose initial JSON is rejected; the correction returns repaired."""
+    db, _, _, root = memory_db
+    config = persistent_settings(root)
+    db.set("config", config)
+    (root / "tree" / "src").mkdir(parents=True)
+    (root / "tree" / "src" / "main.c").write_text("int main(void) { return 0; }\n")
+    calls = []
+
+    def receive(channel, request, sha):
+        calls.append(request["meta_role"])
+        reply = {"conversation": receipt_for(request, sha),
+                 "usage": {"tokens": 3, "token_accounting": "exact", "llm_calls": 1}}
+        if request["meta_role"] != "mother-preparation":
+            return {**reply, "data": repaired}
+        rejection = {"reason": "invalid_structured_output"}
+        return {**reply, "error": "Invalid structured JSON", "data": None, "rejection": rejection,
+                "recovery": {**rejection, "continuation": "same_native_thread"}}
+
+    monkeypatch.setattr(mailbox, "publish_request", lambda channel, request: digest(request))
+    monkeypatch.setattr(mailbox, "wait_response", receive)
+    controller = SimpleNamespace(db=db, config=config, root=root, statement="Offline fixture")
+    mission = SimpleNamespace(id="mother-root-e1", epoch=1, worktree=str(root / "tree"))
+    return controller, mission, calls
+
+
+def initial_plan(controller, mission):
+    return mother.plan_for(controller, mission, {"deadline_policy": "finish-started"}, "preparation")
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_runtime_replaced_validator_governs_plan_repair(memory_db, monkeypatch, frozen):
+    # Controlled studies replace mother.validated_plan to freeze the initial plan.
+    controller, mission, calls = rejected_plan_fixture(memory_db, monkeypatch, decomposition(3))
+    validate, expected = mother.validated_plan, decomposition(2)
+
+    def unchanged(value, roles=None, *, choose_trees=False):
+        result = validate(value, roles, choose_trees=choose_trees)
+        if choose_trees and result != expected:
+            raise InfrastructureError("Mother changed the frozen initial plan; research must not start")
+        return result
+
+    if frozen:
+        monkeypatch.setattr(mother, "validated_plan", unchanged)
+        with pytest.raises(InfrastructureError, match="correction failed: Mother changed the frozen"):
+            initial_plan(controller, mission)
+        assert controller.db.get("mother_plan_repair:1")["status"] == "failed_not_replayed"
+    else:
+        result = initial_plan(controller, mission)
+        assert result["repaired_initial_plan"] and result["plan"] == decomposition(3)
+    assert calls == ["mother-preparation", "mother-plan-repair"]
+
+
+def test_plan_for_hands_repair_the_current_mother_validator(memory_db, monkeypatch):
+    controller, mission, calls = rejected_plan_fixture(memory_db, monkeypatch, decomposition(1))
+    seen = []
+
+    def replaced(value, roles=None, *, choose_trees=False):
+        return value
+
+    def repair(controller, epoch, request, result, validate=None):
+        seen.append(validate)
+        return result
+
+    monkeypatch.setattr(mother, "validated_plan", replaced)
+    monkeypatch.setattr(mother, "repair_plan", repair)
+    assert initial_plan(controller, mission)["status"] == "model_or_interface_failure"
+    assert calls == ["mother-preparation"]
+    assert len(seen) == 1 and seen[0] is replaced is mother.validated_plan

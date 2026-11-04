@@ -17,6 +17,7 @@ from hpc_forest.search.policy import settings as search_settings
 from ..compatibility import RETIRED_SETTINGS, RETIREMENT_MESSAGE, require_current, without_retired
 from ..core import ForestError, InfrastructureError
 from ..evolution_archive import settings as evolution_settings
+from ..execution_validation import requirements
 from ..model_policy import EFFORT, MODEL, generator_pool, require_identity
 from ..storage.files import atomic_bytes
 from .paths import (
@@ -138,8 +139,6 @@ def validate_contract(value: dict) -> dict:
     if not isinstance(value, dict) or set(value) != CONTRACT_FIELDS:
         raise AppError("Le contrat contient des champs manquants ou non reconnus.")
     try:
-        from ..execution_validation import requirements
-
         value["execution_validation"] = requirements(value["execution_validation"])
         require_identity(value)
         pool = generator_pool(value)

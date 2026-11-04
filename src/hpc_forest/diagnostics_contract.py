@@ -8,6 +8,7 @@ import re
 import time
 from pathlib import Path
 
+from . import independent_budget
 from .core import ForestError, InfrastructureError, atomic_json, digest, file_digest
 from .registry import Registry
 from .storage.files import is_link
@@ -93,12 +94,10 @@ def authorize(root: Path, request: dict, *, source_ids=None, collect=None, confi
                   or db.get(f"search_closed:{epoch}") is not None)
         refinement_seconds = 0.0
         if refinement and request.get("budget_phase") == "postprocess":
-            from .independent_budget import assembly_admission, required_assembly_rounds
-
             post = db.get(f"postprocess:{epoch}", {})
             steps = post.get("steps", [])
-            budget = assembly_admission(db)
-            if (required_assembly_rounds(config) > 1 and any(s.get("outcome", {}).get("correct") for s in steps)
+            budget = independent_budget.assembly_admission(db)
+            if (independent_budget.required_assembly_rounds(config) > 1 and any(s.get("outcome", {}).get("correct") for s in steps)
                     and source_ids and budget["remaining_seconds"] is not None):
                 refinement_seconds = min(45.0, max(0, budget["remaining_seconds"] - budget["finish_seconds"]))
         if refinement_seconds > 0:

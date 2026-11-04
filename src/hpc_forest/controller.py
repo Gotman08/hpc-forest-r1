@@ -10,9 +10,16 @@ from importlib.resources import files
 from pathlib import Path
 from statistics import median
 
+from hpc_forest.memory import context as memory_context
+from hpc_forest.memory.store import sync_memory
 from hpc_forest.search import Search
 from hpc_forest.search.binary import SearchExhausted, enabled
 
+from . import active_forest, forest_scheduler
+from .active_reporting import summary as active_summary
+from .active_settings import enabled as active_enabled
+from .active_state import context as active_context
+from .active_state import measured_source
 from .adaptive_budget import (
     admission_deadline,
     admit,
@@ -23,6 +30,8 @@ from .adaptive_budget import (
 from .backends import CodexBackend, RecipeBackend
 from .completion import finalize
 from .config import load_config, validate
+from .control_versions import contracts as control_contracts
+from .control_versions import verify as verify_control_contracts
 from .core import (
     BudgetExhausted,
     CandidateRejected,
@@ -38,6 +47,8 @@ from .core import (
     verify_protected,
 )
 from .evaluator import create_evaluator, target_identity
+from .evolution_archive import attach as attach_diversity
+from .evolution_archive import record as record_diversity
 from .forest import (
     assignment,
     forest_plan,
@@ -49,6 +60,8 @@ from .forest import (
 from .gitops import commit_candidate, git, initialize_source, make_worktree
 from .harness_research import DocumentationReader
 from .knowledge import Knowledge
+from .model_policy import require_identity
+from .node_harness import wrap_backend
 from .observations import measured_observations
 from .ollama_backend import OllamaBackend, resolve_model
 from .registry import Registry
@@ -122,8 +135,6 @@ def create_workspace(
         raise ForestError(f"Refusing to overwrite an existing directory: {destination}")
     config = json.loads(json.dumps(config or load_config()))
     validate(config)
-    from .control_versions import contracts
-
     if config["backend"] == "ollama":
         config["ollama"] = resolve_model(config["ollama"])
     config["target_id"] = config.get("target_id", local_target_id())
@@ -186,7 +197,7 @@ def create_workspace(
             "status": "ready",
             "started": None,
             "deadline": None,
-            "control_contracts": contracts(config),
+            "control_contracts": control_contracts(config),
         }.items():
             db.set(key, value)
         with db.connection:
@@ -256,12 +267,8 @@ class Controller:
                 self.db.event("progress_write_failed", {"reason": str(exc)})
 
     def _start(self) -> None:
-        from .control_versions import verify as verify_control_contracts
-
         verify_control_contracts(self.db, self.config)
         if self.config["backend"] == "codex":
-            from .model_policy import require_identity
-
             require_identity(self.config.get("codex", {}))
         verify_protected(self.root / "trusted", self.db.get("manifest"))
         if target_identity(self.config) != self.db.get("identity"):
@@ -332,6 +339,9 @@ class Controller:
         return asdict(result)
 
     def plan(self) -> list[list[str]]:
+        return self._batches()
+
+    def _batches(self) -> list[list[str]]:
         roles = research_roles(self.db) if model_selected(self.config) else self.config["roles"]
         if persistent_mother(self.config):
             # Keep the original N AB-MCTS processes searching until the adaptive reserve.
@@ -361,8 +371,6 @@ class Controller:
 
     def _sources(self, mission: Mission) -> list[dict]:
         if mission.kind == "intermediate_integration":
-            from .active_state import measured_source
-
             child = assignment(self.db, mission.role, mission.epoch)
             return [measured_source(self.db, mission.epoch, identity) for identity in child["source_ids"]]
         if mission.role != "G":
@@ -404,8 +412,6 @@ class Controller:
         return result
 
     def _context(self, mission: Mission, sources: list[dict]) -> dict:
-        from hpc_forest.memory.store import sync_memory
-
         sync_memory(self.db, self.root)
         annotations = []
         pairwise = pairwise_mother(self.config) and mission.budget_phase == "postprocess"
@@ -485,36 +491,22 @@ class Controller:
             from .mother import mother_context
 
             context = mother_context(self, mission, context)
-        from .active_contract import enabled as active_enabled
-
         if active_enabled(self.config):
-            from .active_forest import state as active_state
-            from .active_state import context as active_context
-
             advice = active_context(self.db, mission)
             context["active_advice_as_interpretation"] = advice
             if mission.role == "G":
-                context["forest_reports_as_interpretations"] = active_state(self.db, mission.epoch)["analysts"]
+                context["forest_reports_as_interpretations"] = active_forest.state(self.db, mission.epoch)["analysts"]
             if mission.kind == "intermediate_integration":
                 context["intermediate_integration"] = {
                     "decision_id": mission.control_decision_id, "source_ids": mission.sources,
                     "base_source_id": mission.base_source_id,
                     "rule": "A new program evaluated independently; no source reward is copied"}
-        from hpc_forest.memory.context import attach_memory
-
-        from .evolution_archive import attach as attach_diversity
-
-        return attach_memory(self, mission, attach_diversity(self, mission, context))
+        return memory_context.attach_memory(self, mission, attach_diversity(self, mission, context))
 
     def _new_mission(self, role: str, epoch: dict, reserved_slot=None) -> tuple[Mission, dict, str]:
-        from .active_contract import enabled as active_enabled
-
         if active_enabled(self.config):
-            from .active_forest import closing as active_closing
-            from .active_forest import state as active_state
-
-            current = active_state(self.db, epoch["id"])
-            if (current["closed"] or active_closing(current)
+            current = active_forest.state(self.db, epoch["id"])
+            if (current["closed"] or active_forest.closing(current)
                     or role in current["suspended"] or self.db.get(f"active_mother_broken:{epoch['id']}")):
                 raise BudgetExhausted("Active controller closed or suspended new admissions")
             if assignment(self.db, role, epoch["id"]) is None:
@@ -545,8 +537,6 @@ class Controller:
                 route_generators=(child or {}).get("kind", "research") == "research",
             )
         if active_enabled(self.config):
-            from .active_state import context as active_context
-
             advice = active_context(self.db, mission)
             mission.kind = (child or {}).get("kind", "research")
             mission.base_source_id = (child or {}).get("base_source_id")
@@ -673,10 +663,6 @@ class Controller:
                 self.db.settle_tokens(slot, 0 if self.config["backend"] == "recipe" else None)
             outcome = Outcome("infrastructure_error", reason=str(exc))
         self.search.finish(mission, outcome)
-        from hpc_forest.memory.store import sync_memory
-
-        from .evolution_archive import record as record_diversity
-
         record_diversity(self, mission, outcome)
         sync_memory(self.db, self.root)
         row = self.db.one("SELECT created FROM trials WHERE id=?", (mission.id,))
@@ -706,8 +692,6 @@ class Controller:
     def run(self, max_batches: int | None = None, *, on_progress=None) -> dict:
         self.on_progress = on_progress
         if self.config.get("harness", {}).get("enabled"):
-            from .node_harness import wrap_backend
-
             self.backend = wrap_backend(self.backend, self.config)
         with FileLock(self.root / "campaign.lock"):
             self._start()
@@ -718,8 +702,6 @@ class Controller:
                 self.evaluator.deadline = search_deadline(
                     self.evaluator.deadline, self.config["budget"]["confirmation_seconds"])
             self.search.recover_pending()
-            from hpc_forest.memory.store import sync_memory
-
             sync_memory(self.db, self.root)
             if not unlimited_tokens(self.config) and not soft and self.db.costs()["unknown_usage_calls"]:
                 raise BudgetExhausted("Unknown previous LLM usage; start a new budgeted campaign")
@@ -745,12 +727,10 @@ class Controller:
             self._initialize_trees(epoch["id"])
             self.db.set("status", "running")
             if persistent_mother(self.config):
-                from .active_contract import enabled as active_enabled
-
                 if active_enabled(self.config):
                     from .active_scheduler import run_research
                 else:
-                    from .forest_scheduler import run_research
+                    run_research = forest_scheduler.run_research
 
                 run_research(self, epoch, baseline, max_rounds=max_batches)
                 if self.db.get("status") != "checkpointed":
@@ -1043,8 +1023,6 @@ class Controller:
             return self.epoch()
 
     def status(self) -> dict:
-        from .active_reporting import summary as active_summary
-
         return {
             "status": self.db.get("status"),
             "active_architecture": active_summary(self.db),

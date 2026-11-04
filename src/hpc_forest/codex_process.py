@@ -7,21 +7,25 @@ import shutil
 import time
 from pathlib import Path
 
+from .active_contract import validate_request as validate_control_request
+from .app_authorization import validate_authorization
 from .codex_conversation import run_turn, workspace_for
 from .codex_mailbox import (
     EFFORT,
     MODEL,
     TOKEN_CEILING,
     bounded_json,
+    json_bytes,
     response_envelope,
     sha256,
 )
 from .core import CandidateRejected, InfrastructureError, atomic_json, run_process
+from .diagnostics_contract import load_grant
 from .diagnostics_mcp import INSTRUCTIONS as DIAGNOSTIC_INSTRUCTIONS
 from .diagnostics_mcp import DiagnosticsMCP
 from .documentation_mcp import DOCUMENTATION_INSTRUCTIONS, DOCUMENTATION_TOOLS, DocumentationMCP
 from .model_mcp import DISABLED_MODEL_TOOLS, RomeoMCP
-from .model_policy import DSH_MODEL, require_identity, require_request_identity
+from .model_policy import DSH_MODEL, provider, require_identity, require_request_identity
 from .model_runtime import environment as model_environment
 from .model_runtime import overrides as provider_overrides
 from .model_runtime import (
@@ -30,14 +34,13 @@ from .model_runtime import (
     validate_structured_output,
 )
 from .model_skills import consume_report, usage_trace, verify_binding
+from .observer_contract import validate_request as validate_observer_request
 from .support.budgets import FINISH_STARTED, OBSERVE_TOKENS, time_left
 
 
 def check_dependencies(receipt: Path, required_jobs: set[str]) -> dict:
     gate = bounded_json(receipt, 65536)
     if gate.get("schema") == "forest-app-authorization-v1":
-        from .webapp.runner_support import validate_authorization
-
         return validate_authorization(receipt, gate, required_jobs)
     if gate.get("status") == "harness_comparison_explicitly_authorized":
         if (gate.get("schema") != "hpc-forest-explicit-harness-comparison-v1"
@@ -285,9 +288,7 @@ def run_codex(request: dict, request_sha: str, output: Path, dependency_receipt:
         if dsh_settings != gate.get("dsh_romeo"):
             raise InfrastructureError("dsh-romeo connection differs from the authorized mission")
     if "active_control" in request:
-        from .active_contract import validate_request
-
-        validate_request(request)
+        validate_control_request(request)
         romeo_mcp = documentation_mcp = None  # Only the separately scoped diagnostic service is allowed.
     if request.get("model") == DSH_MODEL and request.get("meta_role") == "mother-plan-review":
         # The critique uses its persisted planning context. Keep this bounded
@@ -301,8 +302,6 @@ def run_codex(request: dict, request_sha: str, output: Path, dependency_receipt:
     if request.get("diagnostics") is not None:
         if diagnostics_mcp is None:
             raise InfrastructureError("The controller requested diagnostics but the native worker did not bind them")
-        from .diagnostics_contract import load_grant
-
         load_grant(diagnostics_mcp.root, diagnostics_mcp.binding, request)
     elif diagnostics_mcp is not None:
         raise InfrastructureError("Diagnostic tools require a controller request grant")
@@ -343,8 +342,6 @@ def run_codex(request: dict, request_sha: str, output: Path, dependency_receipt:
 
 def _invoke(request, request_sha, output, executable, timeout, observe_only,
             romeo_mcp=None, documentation_mcp=None, diagnostics_mcp=None, dsh_settings=None):
-    from .model_policy import provider
-
     options = {"romeo_mcp": romeo_mcp}
     if dsh_settings is not None:
         options["dsh_settings"] = dsh_settings
@@ -433,9 +430,5 @@ def run_observer(request: dict, output: Path, executable="codex") -> dict:
     This separate entry point cannot dispatch a search or assembly request and
     does not use the historical experiment authorization gates.
     """
-    from .observer_contract import validate_request
-
-    validate_request(request)
-    from .codex_mailbox import json_bytes
-
+    validate_observer_request(request)
     return _invoke(request, sha256(json_bytes(request)), output, executable, None, True)

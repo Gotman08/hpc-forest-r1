@@ -11,6 +11,9 @@ import uuid
 from pathlib import Path
 
 from . import codex_mailbox as mailbox
+from . import diagnostics_contract
+from .active_analysis import source_page
+from .active_analysis import validate as validate_analysis
 from .active_contract import VERSION, rendered, settings, validate_decision
 from .active_forest import save as save_forest
 from .active_forest import state
@@ -19,6 +22,7 @@ from .active_state import apply
 from .adaptive_budget import admit, record_timing
 from .codex_conversation import next_turn, verify_receipt
 from .core import BudgetExhausted, InfrastructureError, atomic_json, digest
+from .independent_budget import forecast_independent
 from .observer_contract import validate_response
 from .tree_observer import view
 
@@ -137,8 +141,6 @@ def begin_call(controller, job):
     dossier = snapshot(controller, job)
     number = len(job["calls"]) + 1
     # If there is room for only one nominal call, ask for a report immediately.
-    from .independent_budget import forecast_independent
-
     estimate = forecast_independent(db, [role])
     nominal = estimate["next_work_seconds"]
     last = (number == job["maximum"] or estimate["remaining_seconds"] is not None
@@ -162,9 +164,7 @@ def begin_call(controller, job):
                "meta_role": "active-" + job["kind"], **rendered(job["kind"], payload)}
     if job["kind"] == "mother":
         request["conversation"] = next_turn(db.get(f"mother_conversation:{job['epoch']}"), phase="steering")
-    from .diagnostics_contract import authorize
-
-    authorize(controller.root, request, source_ids=job["visible_ids"], config=controller.config)
+    diagnostics_contract.authorize(controller.root, request, source_ids=job["visible_ids"], config=controller.config)
     directory = controller.root / "logs" / job["id"] / f"call-{number:02d}"
     atomic_json(directory / "request.json", request)
     sha = mailbox.sha256(mailbox.json_bytes(request))
@@ -230,9 +230,7 @@ def finish_call(controller, job, response, finished):
         dossier = snapshot(controller, job)
         try:
             if job["kind"] == "analyst" and "code_packet" in dossier:
-                from .active_analysis import validate
-
-                data = validate(response.get("data"), dossier, job, final_call=call["must_finish"])
+                data = validate_analysis(response.get("data"), dossier, job, final_call=call["must_finish"])
             else:
                 data = (validate_response(response.get("data"), set(job["visible_ids"]), final_call=call["must_finish"])
                         if job["kind"] == "analyst" else
@@ -248,8 +246,6 @@ def finish_call(controller, job, response, finished):
         if data["action"] == "read":
             page = view(dossier, data["read"])
             if ("code_packet" in dossier or "closure_code_packet" in dossier) and data["read"]["operation"] == "source":
-                from .active_analysis import source_page
-
                 record = next(r for r in dossier["records"] if r["id"] == data["read"]["evidence_id"])
                 page["citable_source"] = source_page(record, data["read"]["path"], data["read"]["offset"], 12000)
             if data["read"]["operation"] == "catalog":

@@ -11,10 +11,11 @@ from . import codex_mailbox as mailbox
 from .adaptive_budget import record_timing
 from .codex_conversation import next_turn, verify_receipt
 from .core import BudgetExhausted, InfrastructureError, atomic_json
+from .mother_contract import validated_plan
 from .support.budgets import unlimited_tokens
 
 
-def repair_plan(controller, epoch, initial_request, original):
+def repair_plan(controller, epoch, initial_request, original, validate=validated_plan):
     """Retain the rejected reply and bill a new nonce in its verified native thread."""
     response = original.get("response") or {}
     turn = initial_request.get("conversation") or {}
@@ -82,9 +83,7 @@ def repair_plan(controller, epoch, initial_request, original):
         if response.get("error") or response.get("infrastructure_error") or (not exact and not unlimited_tokens(config)):
             raise InfrastructureError("Mother plan correction failed: " + str(response.get("error")))
         receipt = verify_receipt(request, sha, response)
-        from .mother import validated_plan
-
-        plan = validated_plan(response["data"], choose_trees=True)
+        plan = validate(response["data"], choose_trees=True)
         result = {**original, "status": "complete", "plan": plan, "conversation": receipt,
                   "request_sha256": sha, "response": response, "repair_slot_id": slot,
                   "model_calls": original["model_calls"] + usage.get("llm_calls", 1),

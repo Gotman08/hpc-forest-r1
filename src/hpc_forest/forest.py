@@ -42,14 +42,22 @@ def assignment(db, role: str, epoch: int) -> dict | None:
     return next((child for child in plan["children"] if child["role"] == role), None) if plan else None
 
 
+ROLE_PURPOSE = {
+    "A": "memory locality, loop order, data layout and blocking",
+    "B": "legal SIMD/vectorization and loop dependencies",
+    "C": "OpenMP work sharing, reductions, scheduling and thread granularity",
+    "D": "MPI decomposition and communications on the explicitly configured target",
+    "E": "GPU kernels and end-to-end transfers on the explicitly configured target",
+    "G": "integration of diverse archived transformations; evaluate the full program",
+}
+
+
 def role_goal(role: str, context: dict) -> str:
     child = context.get("research_tree")
     if child is not None:
         if child.get("role") != role or not child.get("objective"):
             raise ForestError("Research objective does not belong to this tree")
         return child["objective"]
-    from .backends import ROLE_PURPOSE
-
     if role not in ROLE_PURPOSE:
         raise ForestError("Research tree has no model-authored objective: " + role)
     return ROLE_PURPOSE[role]

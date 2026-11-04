@@ -5,8 +5,8 @@ import copy
 import json
 import uuid
 
-from .codex_mailbox import PROTOCOL, json_bytes
 from .core import InfrastructureError
+from .mailbox_wire import PROTOCOL, json_bytes
 from .model_policy import EFFORT, MODEL, require_identity
 
 VERSION = "hpc-forest-tree-observation-v1"

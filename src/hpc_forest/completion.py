@@ -5,12 +5,16 @@ import json
 import time
 from pathlib import Path
 
-from hpc_forest.memory.contract import guided
+from hpc_forest.memory.contract import POLICY, guided
+from hpc_forest.memory.contract import enabled as memory_enabled
+from hpc_forest.memory.retrieval import MemoryReader, bounded_page, card
 
+from . import independent_budget
 from .adaptive_budget import record_timing
 from .core import ForestError, InfrastructureError
 from .forest import forest_plan, pairwise_mother, persistent_mother, research_roles
 from .gitops import make_worktree
+from .integration_contract import limits
 from .node_harness import wrap_backend
 from .support.budgets import mission_token_reservation, unlimited_tokens
 
@@ -59,8 +63,6 @@ def _mission(controller, epoch: dict, baseline: dict, state: dict, *, sources=No
         context["integration_pair"] = {**merge, "input_ids": [s["id"] for s in sources],
             "context_compaction": "codex-cli-automatic"}
     if merge is not None and guided(controller.config):
-        from hpc_forest.memory.retrieval import MemoryReader, bounded_page, card
-
         with MemoryReader(controller.root, mission, controller.config, epoch["protocol_id"]) as reader:
             ideas = [card(reader.exact(identity)) for identity in merge["idea_ids"]]
             context["integration_ideas"] = bounded_page(ideas, offset=0, total=len(ideas),
@@ -101,8 +103,6 @@ def _integrate(controller, epoch, baseline, state, *, sources=None, merge=None):
     if merge is not None:
         state["steps"][-1].update(status="failed" if failed else "complete",
             outcome=outcome, mother=mother, retained_ids=mission.sources)
-        from hpc_forest.memory.contract import enabled as memory_enabled
-
         if memory_enabled(controller.config):
             row = controller.db.one("SELECT payload FROM memory_facts WHERE id=?", (mission.id,))
             if row:
@@ -156,6 +156,39 @@ def _pairwise(controller, epoch, baseline, state):
         frontier = next_frontier
 
 
+def integrate_memory(controller, epoch, baseline, state):
+    from . import integration_policy
+
+    bounds = limits(controller.config, len(research_roles(controller.db)))
+    state.update(integration_policy=POLICY, limits=bounds, steps=[], selections=[],
+                 context_compaction="bounded-retrieval-and-codex-cli-automatic")
+    for number in range(1, bounds["rounds"] + 1):
+        budget = independent_budget.assembly_admission(controller.db)
+        if state["steps"] and not budget["can_start_round"]:
+            state["stop_decision"] = {"action": "finish", "controller_budget_stop": True,
+                "reason": "Remaining time reserved for independent confirmation", **budget}
+            controller.db.event("memory_assembly_budget_stop", state["stop_decision"])
+            break
+        decision = integration_policy._select(controller, epoch, baseline, state, number, bounds)
+        if decision["action"] == "finish":
+            state["stop_decision"] = {**decision, "coverage": state.get("coverage")}
+            break
+        candidates = {row["id"]: row for row in controller.db.archive(epoch["id"])}
+        original = {"id": f"baseline-e{epoch['id']}", "role": "baseline", "commit": epoch["base_commit"],
+                    "transformations": {}, **baseline}
+        candidates[original["id"]] = original
+        sources = [candidates[identity] for identity in decision["source_ids"]]
+        merge = {"round": number, "pair": 1, "step": number, "final": number == bounds["rounds"],
+                 "base_id": decision["base_id"], "idea_ids": decision["idea_ids"],
+                 "protected_refinement": 1 < number <= independent_budget.required_assembly_rounds(controller.config),
+                 "selection": decision}
+        mission, outcome, mother = _integrate(controller, epoch, baseline, state, sources=sources, merge=merge)
+        state.update(mission_id=mission.id, outcome=outcome, mother=mother,
+                     best_reference_id=integration_policy._reference(controller, epoch, baseline)["id"])
+        controller.db.set(f"postprocess:{epoch['id']}", state)
+        controller.db.event("mother_memory_integration", state["steps"][-1])
+
+
 def finalize(controller, epoch: dict, baseline: dict) -> dict:
     """Called under the campaign lock; a claimed finalization is never replayed."""
     db = controller.db
@@ -187,8 +220,6 @@ def finalize(controller, epoch: dict, baseline: dict) -> dict:
     controller.backend = wrap_backend(controller.backend, controller.config)
     try:
         if guided(controller.config):
-            from .integration_policy import integrate_memory
-
             integrate_memory(controller, epoch, baseline, state)
         elif pairwise_mother(controller.config):
             _pairwise(controller, epoch, baseline, state)

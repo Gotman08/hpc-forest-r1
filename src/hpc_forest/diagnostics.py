@@ -25,6 +25,7 @@ from .core import (
     file_digest,
     verify_protected,
 )
+from .diagnostic_evidence import sqlite_page
 from .diagnostics_contract import identifier, load_grant, owned, target_lock
 from .storage.files import is_link
 from .webapp.project_protocol import execution_environment
@@ -616,8 +617,6 @@ class Diagnostics:
         return path, entry
 
     def table(self, evidence_id, artifact, **options):
-        from .diagnostic_evidence import sqlite_page
-
         path, entry = self._artifact(evidence_id, artifact)
         return {**entry, **sqlite_page(path, **options)}
 

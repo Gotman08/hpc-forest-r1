@@ -12,6 +12,7 @@ import math
 import re
 
 from .core import ForestError, digest
+from .exploration_context import source_context
 from .support.sources import committed_source_snapshot
 
 VERSION = "forest-diversity-archive-v2-source-context"
@@ -112,8 +113,6 @@ def attach(controller, mission, context):
         result = {**context, "diverse_measured_sources": archive}
         if (getattr(mission, "budget_phase", "search") == "search"
                 and getattr(mission, "kind", "research") == "research" and mission.role != "G"):
-            from .exploration_context import source_context
-
             result["exploration_context"] = source_context(controller, mission, archive)
         return result
     return context

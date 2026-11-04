@@ -9,6 +9,7 @@ from pathlib import Path
 from .core import ForestError, atomic_json, digest, file_digest
 from .model_policy import require_identity
 from .observer_contract import VERSION
+from .performance_evidence import profile
 from .support.sources import committed_source_snapshot
 
 
@@ -35,8 +36,6 @@ def _diagnostics(root, outcome):
 
 
 def _record(root, key, kind, outcome, *, mission=None, evaluations=None, files=None):
-    from .performance_evidence import profile
-
     record = {"id": key, "kind": kind, "outcome": outcome, "mission": mission,
               "evaluations": evaluations or [], "diagnostics": _diagnostics(root, outcome)}
     record["performance_by_configuration"] = profile(record["diagnostics"])

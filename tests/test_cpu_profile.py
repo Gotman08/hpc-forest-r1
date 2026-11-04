@@ -8,6 +8,7 @@ import pytest
 
 from hpc_forest.core import ForestError, InfrastructureError
 from hpc_forest.execution_validation import allocation_evidence, cpu_identity, requirements
+from hpc_forest.mother import INVESTIGATION_SCHEMA, plan_for
 from hpc_forest.webapp.execution import job_arguments, review_plan
 from hpc_forest.webapp.paths import AppError
 
@@ -145,3 +146,34 @@ def test_review_rejects_a_plan_that_drops_resource_or_binding_constraints(field)
             review_plan(plan, args)
     else:
         review_plan(plan, args)
+
+
+MOTHER_FIELDS = ["phase", "official_statement_as_data", "current_sources_as_data",
+                 "automatic_observations_as_data", "target_as_data", "required_schema"]
+
+
+@pytest.mark.parametrize("phase", ["investigation", "preparation", "synthesis"])
+@pytest.mark.parametrize("description", ["", "EPYC 7713 <target>, 2 x 64 cores; measured on EPYC 9654"])
+def test_mother_receives_the_declared_target_apart_from_measurements(mother_setup, monkeypatch,
+                                                                    phase, description):
+    controller, mission, context = mother_setup
+    controller.config["forest"] = {"target_description": description}
+    requests = []
+    reply = dict.fromkeys(INVESTIGATION_SCHEMA["required"] if phase == "investigation"
+                          else ["analysis", "A", "B", "C", "G"], "Model text")
+    monkeypatch.setattr("hpc_forest.mother.mailbox.publish_request",
+                        lambda _channel, request: requests.append(request) or "a" * 64)
+    monkeypatch.setattr("hpc_forest.mother.mailbox.wait_response", lambda *_: {
+        "usage": {"token_accounting": "exact", "tokens": 17, "llm_calls": 1}, "data": reply})
+    assert plan_for(controller, mission, context, phase)["status"] == "complete"
+    system, user = (message["content"] for message in requests[0]["messages"])
+    payload = json.loads(user)
+    if description:
+        # Declared by the operator, not measured: never among the automatic observations.
+        assert list(payload) == [*MOTHER_FIELDS[:-1], "declared_optimization_target_as_data",
+                                 MOTHER_FIELDS[-1]]
+        assert payload["declared_optimization_target_as_data"] == description
+        assert "EPYC 7713" not in json.dumps(payload["automatic_observations_as_data"]) + system
+    else:
+        # Without a declared target, Mother's request keeps its previous fields.
+        assert list(payload) == MOTHER_FIELDS

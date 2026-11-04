@@ -38,15 +38,22 @@
   restée « Plan prêt » (`planned`) avec un plan SLURM d'une version antérieure,
   sans ces options, échouait à chaque nouvelle revue et ne partait jamais ; ce
   plan n'a jamais été soumis, la mission revient donc à `staging` et un nouveau
-  plan est préparé et revu avant la soumission.
-  Le champ `target_description` du contrat, ou `forest.target_description` dans
-  une configuration CLI, décrit en 6 000 caractères au plus le matériel visé par
-  l'optimisation, distinct du matériel de mesure ; il est figé à la préparation
-  et transmis à Mother, aux chercheurs, aux intégrations et aux analystes. Les
-  textes de plan, d'enquête et de revue de Mother partagent une limite de
-  20 000 caractères (16 000 auparavant), annoncée dans son prompt et appliquée
-  par ses schémas et ses validateurs. Voir
+  plan est préparé et revu avant la soumission. Voir
   [les profils CPU](docs/CPU_PROFILES.md).
+- Cible déclarée : le champ `target_description` du contrat, ou
+  `forest.target_description` dans une configuration CLI, décrit en 6 000
+  caractères au plus le matériel visé par l'optimisation, distinct du matériel
+  de mesure ; il est figé à la préparation et transmis à Mother, aux
+  chercheurs, aux intégrations et aux analystes. Mother le reçoit dans un champ
+  propre, `declared_optimization_target_as_data`, et non plus parmi ses
+  observations automatiques. Sa requête change donc pour les campagnes qui
+  déclarent une cible : elles forment une nouvelle série, distincte des
+  campagnes lancées avant ce changement avec le même contrat. Une mission déjà
+  lancée garde son moteur figé. Sans cible déclarée, la requête de Mother est
+  inchangée.
+- Mother : ses textes de plan, d'enquête et de revue partagent une limite de
+  20 000 caractères (16 000 auparavant), annoncée dans son prompt et appliquée
+  par ses schémas et ses validateurs.
 - Checkout public limité au produit, à ses exemples et à sa documentation ;
   campagnes, résultats et journaux conservés localement et ignorés par Git.
 - Licence MIT pour le code propre de Forest (fichier `LICENSE` et métadonnées

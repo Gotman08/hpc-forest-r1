@@ -98,9 +98,6 @@ def plan_for(controller, mission, context: dict, phase: str) -> dict:
                 "interactions": context.get("interactions", [])}
     if context.get("investigation"):
         observed["investigation_as_data"] = context["investigation"]
-    target_description = controller.config.get("forest", {}).get("target_description")
-    if target_description:
-        observed["optimization_target_as_data"] = target_description
     if dynamic:
         identity = controller.db.get("identity", {})
         observed["execution_target_as_data"] = {"architecture": identity.get("machine"),
@@ -124,7 +121,8 @@ def plan_for(controller, mission, context: dict, phase: str) -> dict:
                "expires_at": generation_deadline(context, 600),
                **render_plan(phase, sources, controller.statement, observed,
                    roles=research_roles(controller.db, mission.epoch) if dynamic else None,
-                   choose_trees=dynamic and phase == "preparation", skills=controller.config.get("skills"))}
+                   choose_trees=dynamic and phase == "preparation", skills=controller.config.get("skills"),
+                   declared_target=controller.config.get("forest", {}).get("target_description", ""))}
     if persistent:
         request["conversation"] = first_turn()
         request["messages"][0]["content"] += (

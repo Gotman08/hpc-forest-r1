@@ -51,7 +51,9 @@ def plan_schema(roles=None, *, choose_trees=False) -> dict:
 
 
 def render_plan(phase: str, sources: dict, statement: str, observed: dict, *,
-                roles=None, choose_trees=False, skills=None) -> dict:
+                roles=None, choose_trees=False, skills=None, declared_target: str = "") -> dict:
+    """Mother's request. ``declared_target`` is the operator's description of the hardware
+    the optimization aims at: declared, not measured, so it stays outside ``observed``."""
     if phase not in {"investigation", "preparation", "synthesis"}:
         raise InfrastructureError("Unknown mother phase")
     schema = plan_schema(roles, choose_trees=choose_trees)
@@ -116,6 +118,7 @@ def render_plan(phase: str, sources: dict, statement: str, observed: dict, *,
             "current_sources_as_data": sources, "automatic_observations_as_data": observed,
             "target_as_data": observed.get("execution_target_as_data",
                 {"architecture": "ARM64", "cpu_cores": 4, "gpus": 0}),
+            **({"declared_optimization_target_as_data": declared_target} if declared_target else {}),
             "required_schema": schema}
     return {"schema": schema, **skill_binding, "messages": [
         {"role": "system", "content": system},

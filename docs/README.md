@@ -19,7 +19,7 @@ rapports de calcul personnels sont conservés séparément du dépôt publié.
 
 | Guide | Contenu |
 |---|---|
-| [Architecture 0.2](ARCHITECTURE.md) | Modules, frontières, invariants et persistance |
+| [Architecture 0.2](ARCHITECTURE.md) | Modules, frontières, dépendances internes, invariants et persistance |
 | [Investigation et profilage](INVESTIGATION.md) | Enquête avant N, MCP natif, collecteurs, preuves et limites de validation |
 | [Contribution](../CONTRIBUTING.md) | Environnement, organisation et vérifications locales |
 | [Dépendances et droits](THIRD-PARTY-NOTICES.md) | Provenances et points à traiter avant diffusion |

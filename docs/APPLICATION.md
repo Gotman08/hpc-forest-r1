@@ -156,7 +156,8 @@ Créer `romeo.json` dans le stockage de l'application à partir de
 le répertoire de travail, le profil OAuth privé et les exécutables distants.
 Il ne contient aucun jeton OAuth.
 
-Les runtimes doivent déjà contenir les dépendances du moteur et le client Codex
+Les runtimes doivent déjà contenir les dépendances du moteur, y compris
+`jsonschema`, importé par toute validation de configuration, et le client Codex
 pour l'architecture cible. Installer et compiler sur les nœuds de calcul, jamais
 sur le login. Pour les modèles OpenAI, la CLI officielle vérifie la connexion
 ChatGPT au démarrage du job ; les identifiants restent dans le profil privé distant.

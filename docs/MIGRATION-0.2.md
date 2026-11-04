@@ -62,6 +62,17 @@ propre est signalé comme tel. Panne du nœud, expiration SLURM/OAuth et échec
 de génération ne déclenchent aucune nouvelle allocation automatique.
 La reprise du suivi n'est pas une promesse de reprise du calcul.
 
+## Mise à jour du contrôleur
+
+Chaque campagne enregistre l'empreinte des fichiers Python du paquet comme
+identité d'implémentation. Après une mise à jour qui les modifie, une campagne
+locale commencée avec le contrôleur précédent refuse la reprise et la
+confirmation (« Target changed; create a new campaign rather than mix
+measurements ») : la terminer avec sa propre révision ou en commencer une
+nouvelle. Les missions déjà sur ROMEO gardent leur moteur figé. Les runtimes
+ROMEO qui exécutent le contrôleur doivent contenir `jsonschema`, importé par
+toute validation de configuration.
+
 ## Imports internes
 
 Les composants de recherche sont regroupés sous `hpc_forest.search` et ceux de
@@ -71,3 +82,34 @@ mémoire sous `hpc_forest.memory`. Par exemple, `search_policy` devient
 publiques restent disponibles ; les intégrations utilisant ces anciens modules
 internes doivent adapter leurs imports. Les scripts d'expérience archivés se
 reproduisent avec leur révision et leur environnement d'origine.
+
+La refonte de maintenance postérieure à la 0.2.0 déplace des définitions dans
+d'autres modules, nouveaux ou existants, sans renommer de fichier. Leur ancien
+chemin reste valide :
+
+- `mother` : `MOTHER_TEXT_MAX_CHARACTERS`, `INVESTIGATION_SCHEMA`,
+  `PLAN_SCHEMA`, `DECOMPOSITION_SCHEMA`, `plan_schema`, `render_plan` et
+  `validated_plan` sont définis dans `mother_contract` ;
+- `integration_policy` : `limits`, `selection_messages` et `validate_decision`
+  sont définis dans `integration_contract` ;
+- `active_state` : `key`, `state`, `children` et `imports`, ainsi que
+  `active_lifecycle.lifecycle`, sont définis dans `active_forest` ;
+- `active_contract` : `VERSION`, `MODES`, `DEFAULT`, `settings` et `enabled`
+  sont définis dans `active_settings` ;
+- `ollama_backend.validate_files` est défini dans `proposal_contract` ;
+- `codex_mailbox` : `PROTOCOL`, `json_bytes` et `sha256` sont définis dans
+  `mailbox_wire` ;
+- `backends.ROLE_PURPOSE` est défini dans `forest` ;
+- `webapp.runner_support` : `ProjectEvaluator` est défini dans `evaluator` et
+  `validate_authorization` dans `app_authorization` ;
+- `memory.retrieval.text_digest` est défini dans `core`, et
+  `reliability.positive` est `support.validation.positive_number`.
+
+Seul `integration_policy.integrate_memory` change de chemin : il devient
+`completion.integrate_memory`. Des noms privés sont remplacés par un nom
+public : `forest_scheduler._generate` par `research_nodes.generate_node`,
+`dsh_romeo._NoRedirect` et `harness_research._NoRedirect` par
+`support.redirects.NoRedirect`, `support.sources._is_link` par
+`storage.files.is_link` et `active_state._planned` par `active_forest.children`.
+Un nom qu'un module importait seulement pour son propre usage peut ne plus y
+figurer : l'importer depuis son module de définition.

@@ -11,6 +11,14 @@ ambigus sont refusés ; les tailles sont bornées. L'original, ses empreintes,
 le contrat et les validations sont conservés. Seules les sources autorisées
 sont superposées à la copie évaluée. Documents et sorties restent des données.
 
+L'interface échappe chaque valeur interpolée dans ses gabarits et n'insère du
+HTML que par `render()`. L'échappement protège le texte et les valeurs
+d'attribut entre guillemets doubles : chaque valeur interpolée dans un attribut
+est placée entre guillemets doubles, et les noms de balise ou d'attribut ne
+viennent jamais des données. La politique CSP garde `script-src 'self'` ; sa
+directive `style-src` conserve `'unsafe-inline'` pour les attributs `style` des
+vues.
+
 La compilation et les programmes importés/générés **s'exécutent avec les droits
 du compte ROMEO**. Les restrictions de fichiers et empreintes détectent certains
 écarts ; elles ne sont pas un bac à sable OS. Un programme hostile sous le même

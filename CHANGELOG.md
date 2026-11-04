@@ -29,6 +29,47 @@
   durées des arbres sur des étiquettes noires dans les deux thèmes.
 - En-tête allégé, durées lisibles dans les arbres denses, graphiques de résultat,
   pagination de l’historique et séparation des modèles et efforts dans les paramètres.
+- Identité d'implémentation du contrôleur modifiée, comme à chaque changement
+  des sources Python du paquet : terminer les campagnes en cours avant la mise
+  à jour. Une campagne locale commencée avec l'ancien contrôleur refuse la
+  reprise et la confirmation ; `hpc-forest-r1 reliability` range les campagnes
+  des deux implémentations dans des groupes distincts. Les nouveaux bundles de
+  mission listent les nouveaux modules, et les nouvelles préparations copient
+  un `contract_tool.py` aux octets différents, de même comportement. Voir
+  [la migration](docs/MIGRATION-0.2.md#mise-à-jour-du-contrôleur).
+- Configuration : des valeurs malformées qui faisaient échouer la validation
+  avec `TypeError`, `AttributeError` ou `KeyError` donnent maintenant le message
+  du champ, par exemple « protocol must be an object » ou « harness must be an
+  object » quand ces sections ne sont pas des objets. La CLI affiche alors
+  `hpc-forest: ...` et sort avec le code 2 au lieu d'une trace Python ;
+  `hpc-forest-maintenance migrate-config` affiche le message et sort avec le
+  code 1.
+- Contraintes par champ de la configuration exprimées en parties de schéma JSON
+  Draft 2020-12 (`config_schema.py`) : `jsonschema` est donc importé par tout
+  processus qui charge une configuration, et les runtimes ROMEO qui exécutent le
+  contrôleur doivent le contenir (version 4.26.0 dans les verrous). Sous Windows
+  sans prise en charge des chemins longs, un environnement Python dont le chemin
+  est trop long ne peut pas lire les schémas de `jsonschema_specifications` : la
+  validation échoue alors avec `FileNotFoundError`.
+- Interface : chaque valeur interpolée est échappée par défaut. Accessibilité :
+  les liens de navigation gardent leur nom quand leur texte est masqué et
+  signalent la page courante ; les onglets sont reliés à leur panneau ; la
+  variante affichée est annoncée sans interrompre la lecture en cours ; les
+  boutons de fermeture se lisent « Fermer : » suivi du titre de leur panneau ;
+  la zone de dépôt est un groupe nommé sans arrêt de tabulation propre ; le
+  focus est conservé entre deux rendus et placé sur la région principale après
+  une navigation ; le défilement est immédiat quand le mouvement est réduit. Le
+  bouton de thème a pour nom son libellé visible, « Mode clair » ou « Mode
+  sombre », et décrit l'action dans son info-bulle. `styles.css` est réorganisé
+  sans changement visuel.
+- Interne : graphe d'import sans cycle, en couches vérifiées par les tests ;
+  routes HTTP réparties par ressource ; étapes communes aux deux ordonnanceurs
+  dans `research_nodes.py` ; persistance de l'enregistrement de forêt active
+  confiée à `active_forest.py`, ses transitions restant dans `active_state`,
+  `active_lifecycle` et `active_control` ; règles dupliquées réunies en une
+  définition ; grandes fonctions découpées ; `integrate_memory` déplacé de
+  `integration_policy` vers `completion`. Voir
+  [l'architecture](docs/ARCHITECTURE.md#dépendances-internes).
 
 ## 0.2.0 — 28 octobre 2026
 

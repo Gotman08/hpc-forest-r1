@@ -17,7 +17,11 @@ d’exemple est refusée). Les dossiers distants sont placés sous
 l’option `--romeo-user`. Le job utilise un Python ROMEO déjà installé avec les
 dépendances de Forest : par défaut
 `/scratch_p/<identifiant>/hpc-forest-localmodels-20261015-r1/venv-r3/bin/python`,
-modifiable avec `--remote-python`.
+modifiable avec `--remote-python`. Ce Python doit contenir `jsonschema`, que le
+contrôleur importe pour valider sa configuration (version 4.26.0 dans les
+verrous). Le chemin par défaut désigne un environnement daté du 15 octobre 2026,
+antérieur à cette dépendance : vérifier sa présence dans un job court sur un
+nœud de calcul, ou en désigner un autre.
 
 `preparation.json` décrit les empreintes des entrées, les ressources proposées
 et les paramètres du futur lancement. Le modèle et l’effort sont figés dans

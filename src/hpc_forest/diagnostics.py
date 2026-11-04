@@ -26,6 +26,7 @@ from .core import (
     verify_protected,
 )
 from .diagnostics_contract import identifier, load_grant, owned, target_lock
+from .storage.files import is_link
 from .webapp.project_protocol import execution_environment
 
 
@@ -67,8 +68,7 @@ def tree_files(repo, commit, *, deadline=None):
 def files_under(root):
     """Never traverse links left by a workload; keep raw files in place."""
     for base, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = [d for d in dirs if not (Path(base) / d).is_symlink()
-                   and not (hasattr(Path(base) / d, "is_junction") and (Path(base) / d).is_junction())]
+        dirs[:] = [d for d in dirs if not is_link(Path(base) / d)]
         for name in names:
             path = Path(base) / name
             if path.is_file() and not path.is_symlink():

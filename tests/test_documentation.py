@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import socket
+import sqlite3
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -184,6 +185,35 @@ def test_shared_campaign_snapshots_keep_the_first_version_and_detect_corruption(
         db.execute("UPDATE documents SET payload=? WHERE url=?", (json.dumps(document), URL))
     with pytest.raises(ValueError, match="changed"):
         store.read(URL)
+
+
+def test_search_refuses_a_changed_snapshot_of_its_source(tmp_path, monkeypatch):
+    store = DocumentationStore(tmp_path / "docs", "campaign")
+    monkeypatch.setattr(documentation_store, "fetch_document", fetched)
+    store.read(URL)
+    with store.connection() as db:
+        document = json.loads(db.execute("SELECT payload FROM documents WHERE url=?", (URL,)).fetchone()[0])
+        db.execute("UPDATE documents SET payload=? WHERE url=?", (json.dumps({**document, "text": "changed"}), URL))
+    with pytest.raises(ValueError, match="^Cached documentation text changed$"):
+        store.search("vectorization", "gcc")
+
+
+def test_connection_is_one_unit_of_work_with_plain_rows(tmp_path, monkeypatch):
+    calls, connect = [], sqlite3.connect
+
+    def spy(*args, **options):
+        calls.append((args, options))
+        return connect(*args, **options)
+    monkeypatch.setattr(sqlite3, "connect", spy)
+    store = DocumentationStore(tmp_path / "docs", "campaign")
+    assert calls == [((store.root / "index.sqlite3",), {"timeout": 30})]
+    with pytest.raises(RuntimeError, match="rolled back"), store.connection() as db:
+        db.execute("INSERT INTO accesses VALUES('x','request',0,'read','{}')")
+        raise RuntimeError("rolled back")
+    with pytest.raises(sqlite3.ProgrammingError):
+        db.execute("SELECT 1")
+    with store.connection() as db:
+        assert db.execute("SELECT count(*) FROM accesses").fetchone() == (0,)
 
 
 def test_concurrent_readers_return_one_snapshot_and_keep_separate_access_receipts(tmp_path, monkeypatch):

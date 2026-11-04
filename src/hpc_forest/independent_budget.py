@@ -5,16 +5,17 @@ import time
 from statistics import median
 
 from hpc_forest.memory.contract import guided
+from hpc_forest.memory.contract import settings as memory_settings
 
+from . import active_settings
+from .active_forest import children
 from .forest import pairwise_mother, research_roles
 from .support.budgets import mandatory_final_g
 
 
 def required_assembly_rounds(config):
-    from .active_contract import enabled, settings
-    from .memory.contract import settings as memory_settings
-
-    protected = guided(config) and enabled(config, "full") and settings(config)["closure_guards"]
+    protected = (guided(config) and active_settings.enabled(config, "full")
+                 and active_settings.settings(config)["closure_guards"])
     return min(2, memory_settings(config)["assembly_rounds"]) if protected else 1
 
 
@@ -29,8 +30,6 @@ def forecast_independent(db, roles=(), *, now=None):
     def typical(stage, default):
         values = history.get(stage)
         return median(values[-5:]) if values else default
-
-    from .active_state import children
 
     inherited = {c["role"]: c["cost_role"] for c in children(db, epoch) if c.get("cost_role")}
 

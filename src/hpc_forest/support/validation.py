@@ -15,11 +15,15 @@ def require_integer(value, name: str, *, minimum: int = 0, maximum: int | None =
     return value
 
 
-def require_finite_number(value, name: str) -> int | float:
+def finite_number(value) -> bool:
+    """An int or float, never bool, that converts to a finite float."""
     try:
-        valid = type(value) in {int, float} and math.isfinite(value)
+        return type(value) in {int, float} and math.isfinite(value)
     except OverflowError:
-        valid = False
-    if not valid:
+        return False
+
+
+def require_finite_number(value, name: str) -> int | float:
+    if not finite_number(value):
         raise ForestError(f"{name} must be a finite number")
     return value

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .core import ForestError, InfrastructureError, atomic_json, digest, file_digest
 from .registry import Registry
+from .storage.files import is_link
 
 VERSION = "hpc-forest-diagnostics-v3-refinement-profiling"
 DEFAULTS = {"enabled": False, "require_allocation": True, "max_collections": 12,
@@ -55,7 +56,7 @@ def owned(root: Path, name: str) -> Path:
         raise ValueError("Diagnostic path leaves its root")
     cursor = result
     while cursor != root:
-        if cursor.is_symlink() or (hasattr(cursor, "is_junction") and cursor.is_junction()):
+        if is_link(cursor):
             raise ValueError("Diagnostic links are forbidden")
         cursor = cursor.parent
     return result

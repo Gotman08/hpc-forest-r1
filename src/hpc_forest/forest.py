@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from .active_forest import children as active_children
+from .active_settings import VERSION, enabled
 from .core import ForestError
 from .support.validation import require_integer
 
@@ -26,24 +28,16 @@ def forest_plan(db, epoch: int | None = None) -> dict | None:
 def research_roles(db, epoch: int | None = None) -> list[str]:
     if not model_selected(db.get("config")):
         return db.get("config")["roles"][:]
-    from .active_contract import enabled
-
     if enabled(db.get("config")):
-        from .active_state import children
-
-        return [c["role"] for c in children(db, epoch if epoch is not None else db.get("current_epoch"))
+        return [c["role"] for c in active_children(db, epoch if epoch is not None else db.get("current_epoch"))
                 if c.get("kind") != "intermediate_integration"]
     plan = forest_plan(db, epoch)
     return [child["role"] for child in plan["children"]] if plan else []
 
 
 def assignment(db, role: str, epoch: int) -> dict | None:
-    from .active_contract import enabled
-
     if enabled(db.get("config")):
-        from .active_state import children
-
-        return next((child for child in children(db, epoch) if child["role"] == role), None)
+        return next((child for child in active_children(db, epoch) if child["role"] == role), None)
     plan = forest_plan(db, epoch)
     return next((child for child in plan["children"] if child["role"] == role), None) if plan else None
 
@@ -72,8 +66,6 @@ def forest_width(record: dict, session_id: str) -> int:
         raise ForestError("Invalid or unrelated controller research forest")
     extra = record.get("active_control")
     if extra is not None:
-        from .active_contract import VERSION
-
         if (not isinstance(extra, dict) or set(extra) != {"version", "control_workers"}
                 or extra["version"] != VERSION or type(extra["control_workers"]) is not int
                 or not 1 <= extra["control_workers"] <= 4):

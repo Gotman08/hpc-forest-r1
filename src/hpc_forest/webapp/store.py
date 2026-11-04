@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from ..storage.sqlite import transaction
 from .paths import NotFound
+
+
+def _record(row) -> dict:
+    return {**json.loads(row["payload"]), "id": row["id"], "kind": row["kind"],
+            "created": row["created"], "updated": row["updated"]}
 
 
 class Store:
@@ -26,15 +31,8 @@ class Store:
                 CREATE INDEX IF NOT EXISTS record_kind ON records(kind, updated);
             """)
 
-    @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.database, timeout=10)
-        db.row_factory = sqlite3.Row
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+        return transaction(self.database, timeout=10, rows=True)
 
     def create(self, kind: str, payload: dict, identifier: str | None = None) -> dict:
         now = time.time()
@@ -49,16 +47,14 @@ class Store:
             row = db.execute("SELECT * FROM records WHERE id=?", (identifier,)).fetchone()
         if row is None or (kind is not None and row["kind"] != kind):
             raise NotFound("Projet ou mission introuvable.")
-        return {**json.loads(row["payload"]), "id": row["id"], "kind": row["kind"],
-                "created": row["created"], "updated": row["updated"]}
+        return _record(row)
 
     def list(self, kind: str) -> list[dict]:
         with self.connect() as db:
             rows = db.execute(
                 "SELECT * FROM records WHERE kind=? ORDER BY updated DESC",
                 (kind,)).fetchall()
-        return [{**json.loads(r["payload"]), "id": r["id"], "kind": r["kind"],
-                 "created": r["created"], "updated": r["updated"]} for r in rows]
+        return [_record(r) for r in rows]
 
     def update(self, identifier: str, payload: dict, *, kind: str) -> dict:
         with self.connect() as db:
@@ -69,15 +65,21 @@ class Store:
                 raise NotFound("Projet ou mission introuvable.")
         return self.get(identifier, kind)
 
-    def mutate(self, identifier: str, change, *, kind: str) -> dict:
-        """Serialize a read-modify-write, preserving concurrent fields/attachments."""
+    @contextmanager
+    def _claimed(self, identifier: str, kind: str):
+        """Lock the database, then yield the connection and the record's current payload."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT payload FROM records WHERE id=? AND kind=?",
                              (identifier, kind)).fetchone()
             if row is None:
                 raise NotFound("Projet ou mission introuvable.")
-            payload = change(json.loads(row["payload"]))
+            yield db, json.loads(row["payload"])
+
+    def mutate(self, identifier: str, change, *, kind: str) -> dict:
+        """Serialize a read-modify-write, preserving concurrent fields/attachments."""
+        with self._claimed(identifier, kind) as (db, payload):
+            payload = change(payload)
             db.execute("UPDATE records SET payload=?,updated=? WHERE id=? AND kind=?",
                        (json.dumps(payload, ensure_ascii=False, allow_nan=False), time.time(), identifier, kind))
         return self.get(identifier, kind)
@@ -92,13 +94,7 @@ class Store:
 
     def transition(self, identifier: str, expected: str, changes: dict, *, kind: str) -> bool:
         """Claim a lifecycle transition before any irreversible external action."""
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT payload FROM records WHERE id=? AND kind=?",
-                             (identifier, kind)).fetchone()
-            if row is None:
-                raise NotFound("Projet ou mission introuvable.")
-            payload = json.loads(row["payload"])
+        with self._claimed(identifier, kind) as (db, payload):
             if payload.get("state") != expected:
                 return False
             payload.update(changes)

@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from ..core import FileLock, ForestError, file_digest
-from .files import atomic_json, extended_path, plain_path
+from .files import atomic_json, extended_path, is_link, plain_path
 from .sqlite import backup_database
 
 
@@ -41,7 +41,7 @@ def _files(root: Path):
         folders.sort()
         for name in [*folders, *sorted(names)]:
             path = current / name
-            if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+            if is_link(path):
                 raise ForestError("Backup refuses links: " + str(plain_path(path)))
         for name in sorted(names):
             path = current / name

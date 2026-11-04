@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import copy
 import json
-import math
 import re
 import sys
 import tomllib
@@ -12,6 +11,7 @@ from hpc_forest.memory.contract import validate_settings as validate_memory
 
 from .adaptive_budget import validate_adaptive
 from .compatibility import require_current
+from .config_schema import REPEAT, check, check_budget
 from .core import ForestError
 from .forest import persistent_mother, validate_forest
 from .model_policy import EFFORT, MODEL, require_identity
@@ -25,8 +25,7 @@ from .support.budgets import (
     unlimited_tokens,
 )
 from .support.protocol import CURRENT as PROTOCOL_VERSION
-from .support.protocol import SUPPORTED as SUPPORTED_PROTOCOLS
-from .support.validation import require_finite_number, require_integer
+from .support.validation import require_integer
 
 DEFAULT = {
     "problem": "matmul",
@@ -119,42 +118,70 @@ def config_from_data(changes: dict) -> dict:
 
 
 def validate(c: dict) -> None:
+    """Historical order: the first violation decides the message (see config_schema)."""
     from .execution_validation import requirements
 
     requirements(c.get("execution_validation"))
     from hpc_forest.search.policy import settings as search_settings
 
-    from .model_policy import generator_pool
-
-    search_settings(c)
+    search_settings(c)  # Also owns binary_tree.enabled.
     from .evolution_archive import settings as evolution_settings
 
     evolution_settings(c)
     require_current(c)
-    codex = c.get("codex", {})
-    if not isinstance(codex, dict):
-        raise ForestError("codex must be an object")
-    if "generator_pool" in codex:
-        generator_pool(codex)
-        if codex["generator_pool"] and (c["backend"] != "codex" or c.get("binary_tree", {}).get("enabled")):
-            raise ForestError("Mixed generators require the Codex backend and a non-binary search policy")
-    if c.get("backend") == "codex":
-        require_identity(c.get("codex", {}))
+    check(c, "config", "codex")
+    _generators(c)
     validate_memory(c)
     from .diagnostics_contract import validate as validate_investigation
 
     validate_investigation(c)
     validate_submission(c)
+    _skills(c)
+    check(c, "completion")
+    validate_adaptive(c)
+    _completion(c)
+    _binary_method(c)
+    validate_forest(c)
+    from .active_contract import validate_settings as validate_active
+
+    validate_active(c)
+    _harness(c)
+    check(c, "problem", "method", "backend")
+    _ollama(c)
+    check(c, "roles", "budget")
+    check_budget(c["budget"])
+    check(c, "limits")
+    _confirmation_window(c)
+    check(c, "protocol", "schedule")
+    _integrations(c)
+    check(c, "commands", "minimum_gain")
+
+
+def _generators(c: dict) -> None:
+    from .model_policy import generator_pool
+
+    codex = c.get("codex", {})
+    if "generator_pool" in codex:
+        generator_pool(codex)
+        if codex["generator_pool"] and (
+            c["backend"] != "codex" or c.get("binary_tree", {}).get("enabled")
+        ):
+            raise ForestError(
+                "Mixed generators require the Codex backend and a non-binary search policy")
+    if c.get("backend") == "codex":
+        require_identity(c.get("codex", {}))
+
+
+def _skills(c: dict) -> None:
     validate_skills(c.get("skills"))
     if (c.get("skills") or {}).get("enabled") and (
         c["backend"] != "codex" or c["codex"].get("transport") != "codex-mailbox"
     ):
         raise ForestError("Project skills require the structured Codex mailbox backend")
+
+
+def _completion(c: dict) -> None:
     completion = c.get("completion", {})
-    if (not isinstance(completion, dict)
-            or completion.get("policy", "hard") not in {"hard", FINISH_STARTED}):
-        raise ForestError("completion.policy must be hard or finish-started")
-    validate_adaptive(c)
     if adaptive(c) and (not finish_started(c) or not unlimited_tokens(c)):
         raise ForestError("Adaptive completion requires finish-started and budget.tokens=null")
     if completion.get("confirm_final_g") and not finish_started(c):
@@ -162,145 +189,80 @@ def validate(c: dict) -> None:
     post_tokens = completion.get("postprocess_tokens")
     if post_tokens is not None:
         require_integer(post_tokens, "completion.postprocess_tokens", minimum=1)
-        if not unlimited_tokens(c) and post_tokens < (c["budget"]["mission_tokens"] or 0) + NATIVE_TOKEN_CEILING:
-            raise ForestError("Reserve one Mother call and one complete G mission for postprocessing")
-    binary = c.get("binary_tree", {})
-    if not isinstance(binary, dict) or type(binary.get("enabled", False)) is not bool:
-        raise ForestError("binary_tree.enabled must be a boolean")
-    if binary.get("enabled") and c["method"] not in {"H", "H-no-feedback"}:
+        if not unlimited_tokens(c) and post_tokens < (
+            (c["budget"]["mission_tokens"] or 0) + NATIVE_TOKEN_CEILING
+        ):
+            raise ForestError(
+                "Reserve one Mother call and one complete G mission for postprocessing")
+
+
+def _binary_method(c: dict) -> None:
+    if c.get("binary_tree", {}).get("enabled") and c["method"] not in {"H", "H-no-feedback"}:
         raise ForestError("Binary search requires separate H trees, without enumeration")
-    validate_forest(c)
-    from .active_contract import validate_settings as validate_active
 
-    validate_active(c)
+
+def _harness(c: dict) -> None:
     harness = c.get("harness", {})
-    if type(harness.get("enabled", False)) is not bool:
-        raise ForestError("harness.enabled must be a boolean")
-    if harness.get("enabled"):
-        if c["backend"] == "recipe":
-            raise ForestError("The node harness expects a model backend, not the recipe demonstration")
-        if type(harness.get("max_attempts")) is not int or not 1 <= harness["max_attempts"] <= 4:
-            raise ForestError("harness.max_attempts must be an integer in [1,4]")
-        if not unlimited_tokens(c):
-            require_integer(harness.get("call_token_ceiling"), "harness.call_token_ceiling", minimum=1)
-            require_integer(c["budget"]["mission_tokens"], "budget.mission_tokens", minimum=1)
-            if c["budget"]["mission_tokens"] < harness["max_attempts"] * harness["call_token_ceiling"]:
-                raise ForestError("Reserve all possible harness calls inside mission_tokens")
-        research = harness.get("research", {})
-        if type(research.get("enabled", False)) is not bool:
-            raise ForestError("harness.research.enabled must be a boolean")
-        if research.get("enabled"):
-            hosts = research.get("allowed_hosts", [])
-            if (not isinstance(hosts, list) or len(hosts) > 20
-                    or any(not isinstance(h, str) or not re.fullmatch(
-                        r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", h) for h in hosts)):
-                raise ForestError("Research hosts must be explicit lowercase DNS names")
-            corpus = research.get("corpus")
-            if corpus and (not isinstance(corpus, str) or not isinstance(
-                    research.get("corpus_sha256"), str) or not re.fullmatch(
-                    r"[a-f0-9]{64}", research["corpus_sha256"])):
-                raise ForestError("Pin the documentation corpus with a SHA-256")
-            if not corpus and not hosts:
-                raise ForestError("Mixed research needs a pinned corpus or public hosts")
-            if c["backend"] not in {"ollama", "codex"}:
-                raise ForestError("This research contract needs a structured model backend")
-            if c["backend"] == "codex" and c["codex"].get("transport") != "codex-mailbox":
-                raise ForestError("Mixed Codex research requires the structured mailbox transport")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", c["problem"]):
-        raise ForestError("problem must be a short alphanumeric identifier")
-    if c["method"] not in {"H", "U", "H-no-feedback", "H-enumeration"}:
-        raise ForestError("Unknown search method")
-    if c["backend"] not in {"recipe", "codex", "ollama"}:
-        raise ForestError("Unknown generation backend")
-    if c["backend"] == "ollama":
-        from .ollama_backend import local_url
+    # Only enabled=True reaches the recipe rule, which precedes the schema's max_attempts.
+    if isinstance(harness, dict) and harness.get("enabled") is True and c["backend"] == "recipe":
+        raise ForestError("The node harness expects a model backend, not the recipe demonstration")
+    check(c, "harness")
+    if not harness.get("enabled"):
+        return  # Research settings are read only by an enabled harness.
+    if not unlimited_tokens(c):
+        require_integer(harness.get("call_token_ceiling"), "harness.call_token_ceiling", minimum=1)
+        require_integer(c["budget"]["mission_tokens"], "budget.mission_tokens", minimum=1)
+        if c["budget"]["mission_tokens"] < harness["max_attempts"] * harness["call_token_ceiling"]:
+            raise ForestError("Reserve all possible harness calls inside mission_tokens")
+    check(c, "research")
+    _research(c, harness.get("research", {}))
 
-        local_url(c["ollama"]["base_url"])
-        if not isinstance(c["ollama"]["model"], str) or not c["ollama"]["model"]:
-            raise ForestError("An explicit installed local model is required")
-        for key in ["context_tokens", "max_output_tokens", "num_threads"]:
-            if type(c["ollama"][key]) is not int or c["ollama"][key] < 1:
-                raise ForestError(f"ollama.{key} must be a positive integer")
-        if not 0 <= c["ollama"]["temperature"] <= 2:
-            raise ForestError("ollama.temperature must be in [0,2]")
-        penalty = c["ollama"].get("repeat_penalty", 1.0)
-        if type(penalty) not in {float, int} or not math.isfinite(penalty) or not 0 < penalty <= 2:
-            raise ForestError("ollama.repeat_penalty must be finite in (0,2]")
-        recent = c["ollama"].get("repeat_last_n", 64)
-        if type(recent) is not int or not -1 <= recent <= c["ollama"]["context_tokens"]:
-            raise ForestError("ollama.repeat_last_n must be an integer in [-1,context_tokens]")
-    if (
-        not isinstance(c["roles"], list)
-        or not c["roles"]
-        or any(not isinstance(r, str) or r not in {"A", "B", "C", "D", "E"} for r in c["roles"])
-    ):
-        raise ForestError("roles must be a nonempty subset of A..E")
-    if len(set(c["roles"])) != len(c["roles"]):
-        raise ForestError("Duplicate roles")
-    if c["backend"] == "recipe" and any(r not in "ABC" for r in c["roles"]):
-        raise ForestError("Recipe demonstration supports A/B/C only; use Codex for D/E")
-    for name, value in c["budget"].items():
-        if name in {"tokens", "mission_tokens", "search_slots"} and value is None:
-            continue
-        if name == "infrastructure_retries":
-            require_integer(value, name, maximum=3)
-            continue
-        if name == "infrastructure_breaker":
-            require_integer(value, "budget.infrastructure_breaker", minimum=1)
-            continue
-        if name == "max_depth":
-            continue
-        if require_finite_number(value, f"budget.{name}") <= 0:
-            raise ForestError(f"budget.{name} must be positive")
-    require_integer(c["budget"]["max_depth"], "budget.max_depth", minimum=0)
-    for name in [
-        "search_slots",
-        "confirmation_slots",
-        "max_workers",
-    ]:
-        if name == "search_slots" and c["budget"][name] is None:
-            continue
-        require_integer(c["budget"][name], f"budget.{name}", minimum=1)
-    for name in ["tokens", "mission_tokens"]:
-        if c["budget"][name] is not None or not unlimited_tokens(c):
-            require_integer(c["budget"][name], f"budget.{name}", minimum=1)
-    if c["budget"]["max_workers"] > 4:
-        raise ForestError("Initial controller supports at most four generation workers")
+
+def _research(c: dict, research: dict) -> None:
+    if not research.get("enabled"):
+        return
+    corpus, sha = research.get("corpus"), research.get("corpus_sha256")
+    if corpus and not (isinstance(corpus, str) and isinstance(sha, str)
+                       and re.fullmatch(r"[a-f0-9]{64}", sha)):
+        raise ForestError("Pin the documentation corpus with a SHA-256")
+    if not corpus and not research.get("allowed_hosts", []):
+        raise ForestError("Mixed research needs a pinned corpus or public hosts")
+    if c["backend"] not in {"ollama", "codex"}:
+        raise ForestError("This research contract needs a structured model backend")
+    if c["backend"] == "codex" and c["codex"].get("transport") != "codex-mailbox":
+        raise ForestError("Mixed Codex research requires the structured mailbox transport")
+
+
+def _ollama(c: dict) -> None:
+    if c["backend"] != "ollama":
+        return
+    from .ollama_backend import local_url
+
+    local_url(c["ollama"]["base_url"])
+    check(c, "ollama")
+    settings = c["ollama"]
+    try:  # The historical comparison, kept out of the schema; incomparable values fail.
+        in_range = 0 <= settings.get("temperature") <= 2
+    except TypeError:
+        in_range = False
+    if not in_range:
+        raise ForestError("ollama.temperature must be in [0,2]")
+    if type(settings.get("repeat_penalty")) is int:
+        float(settings["repeat_penalty"])  # Keeps the historical OverflowError beyond floats.
+    check(c, "sampling")
+    if settings.get("repeat_last_n", 64) > settings["context_tokens"]:
+        raise ForestError(REPEAT)
+
+
+def _confirmation_window(c: dict) -> None:
     if not adaptive(c) and c["budget"]["confirmation_seconds"] >= c["budget"]["wall_seconds"]:
         raise ForestError("Reserve less confirmation time than the full wall budget")
-    for name in [
-        "timeout_seconds",
-        "build_timeout_seconds",
-    ]:
-        if require_finite_number(c["protocol"][name], f"protocol.{name}") <= 0:
-            raise ForestError(f"protocol.{name} must be positive")
-    for name in ["repetitions", "confirmation_repetitions", "warmups"]:
-        require_integer(c["protocol"][name], f"protocol.{name}", minimum=0 if name == "warmups" else 1)
-    if c["protocol"].get("version", 1) not in SUPPORTED_PROTOCOLS or type(c["protocol"].get("version", 1)) is not int:
-        raise ForestError("protocol.version must be 1 or 2")
-    verify = c["protocol"].get("benchmark_verify")
-    if verify is not None and (not isinstance(verify, list) or not verify
-                               or not all(isinstance(a, str) for a in verify)):
-        raise ForestError("protocol.benchmark_verify must be a nonempty argument array")
-    for name in ["cycles", "trials_per_role_per_cycle", "integrations_per_cycle"]:
-        if name == "cycles" and c["schedule"][name] is None:
-            if c["method"] == "H-enumeration":
-                raise ForestError("Enumeration needs a finite cycle count")
-            continue
-        minimum = 0 if name == "integrations_per_cycle" and persistent_mother(c) else 1
-        require_integer(c["schedule"][name], f"schedule.{name}", minimum=minimum)
-    for name in ["build", "check", "benchmark"]:
-        command = c["protocol"][name]
-        if (
-            not isinstance(command, list)
-            or not command
-            or not all(isinstance(a, str) for a in command)
-        ):
-            raise ForestError(f"protocol.{name} must be a nonempty argument array")
-    if c["budget"]["confirmation_slots"] < 1:
-        raise ForestError("Reserve at least one independent confirmation slot")
-    if not 0 <= require_finite_number(c["minimum_gain"], "minimum_gain") < 1:
-        raise ForestError("minimum_gain must be in [0, 1)")
+
+
+def _integrations(c: dict) -> None:
+    if not persistent_mother(c):
+        require_integer(c["schedule"]["integrations_per_cycle"],
+                        "schedule.integrations_per_cycle", minimum=1)
 
 
 def python_command() -> str:

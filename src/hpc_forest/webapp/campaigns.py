@@ -14,6 +14,7 @@ from pathlib import Path
 from hpc_forest.search.diagnostics import diagnostics
 from hpc_forest.support.spreadsheet import inert_row
 
+from ..active_forest import NAME as ACTIVE_FOREST
 from ..compatibility import historical_advisor
 from .paths import AppError, NotFound, contained, database_uri, relative_name
 from .store import Store
@@ -53,7 +54,7 @@ def _read(root: Path) -> dict:
         metadata = {r["key"]: decoded(r["value"]) for r in connection.execute(
             f"SELECT key,value FROM metadata WHERE key IN ({placeholders})", base)}
         epoch = metadata.get("current_epoch", 1)
-        suffixes = ["forest_plan", "active_forest", "final_g_confirmation", "postprocess",
+        suffixes = ["forest_plan", ACTIVE_FOREST, "final_g_confirmation", "postprocess",
                     "search_closed", "adaptive_budget", "pipeline_finished"]
         keys = [f"{name}:{epoch}" for name in suffixes]
         marks = ",".join("?" for _ in keys)
@@ -153,7 +154,7 @@ class Campaigns:
             ("no_gain" if best.get("is_baseline") or optimized >= reference else "confirmed")
             if best else "unconfirmed")
         trials = [_trial(row) for row in data["trials"]]
-        active = m.get("active_forest") or {}
+        active = m.get(ACTIVE_FOREST) or {}
         plan = m.get("forest_plan") or {}
         children = list(plan.get("children") or [])
         children += [item for item in _values(active.get("children"))

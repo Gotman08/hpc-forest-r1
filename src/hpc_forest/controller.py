@@ -488,8 +488,8 @@ class Controller:
         from .active_contract import enabled as active_enabled
 
         if active_enabled(self.config):
+            from .active_forest import state as active_state
             from .active_state import context as active_context
-            from .active_state import state as active_state
 
             advice = active_context(self.db, mission)
             context["active_advice_as_interpretation"] = advice
@@ -510,10 +510,11 @@ class Controller:
         from .active_contract import enabled as active_enabled
 
         if active_enabled(self.config):
-            from .active_state import state as active_state
+            from .active_forest import closing as active_closing
+            from .active_forest import state as active_state
 
             current = active_state(self.db, epoch["id"])
-            if (current["closed"] or current.get("lifecycle", {}).get("closing")
+            if (current["closed"] or active_closing(current)
                     or role in current["suspended"] or self.db.get(f"active_mother_broken:{epoch['id']}")):
                 raise BudgetExhausted("Active controller closed or suspended new admissions")
             if assignment(self.db, role, epoch["id"]) is None:

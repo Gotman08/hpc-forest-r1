@@ -15,10 +15,18 @@ from .active_contract import enabled, settings
 from .active_snapshot import watermark
 from .active_state import children, state
 from .adaptive_budget import admit, record_timing
-from .backends import Generated
-from .core import BudgetExhausted, ForestError, InfrastructureError, Mission
-from .forest_scheduler import _generate
+from .core import BudgetExhausted, ForestError, InfrastructureError
 from .operator_control import stop_requested
+from .research_nodes import (
+    claim_wave,
+    generate_node,
+    node_entry,
+    prepare_wave,
+    release,
+    setup_failed,
+    wave_due,
+    wave_interrupted,
+)
 
 
 def due(db, epoch, role, cfg):
@@ -83,280 +91,339 @@ def mother_due(db, epoch, cfg):
     return len(fresh) >= batch_size or len(new_trials) >= cfg["analysis_every"]
 
 
-def run_research(controller, epoch, baseline, max_rounds=None):
-    db, epoch_id = controller.db, epoch["id"]
-    cfg = settings(controller.config)
-    initial_children = db.get(f"forest_plan:{epoch_id}")["children"]
-    width = len(initial_children)
-    completed, pending, exhausted = SimpleQueue(), {}, set()
-    pending_key = f"research_pending:{epoch_id}"
-    counts, limits, waiting = {}, {}, controls.recover(controller, epoch_id)
-    fatal = None
-    runtime = {"policy": "active-independent-v1", "mode": cfg["mode"], "research_workers": width,
-               "control_workers": cfg["control_workers"], "parallelism": width + cfg["control_workers"],
-               "one_pending_trial_per_tree": True, "status": "running"}
+def pending_entry(future, item):
+    if item["kind"] == "research":
+        entry = node_entry(future, item["role"], item["mission"].id, item["started"])
+    else:
+        entry = {"role": item["role"], "started_at": item["started"], "phase": "generation",
+                 "job_id": item["job"]["id"]}
+    return {**entry, "kind": item["kind"]}
 
-    def refresh():
-        for index, child in enumerate(children(db, epoch_id)):
-            role = child["role"]
-            if role in counts:
-                continue
-            seed_source = child.get("base_source_id") if child.get("kind") == "refinement" else None
-            controller.search.initialize(epoch_id, role, controller.config["seed"] + epoch_id * 101 + index,
-                                         root_source_id=seed_source)
-            counts[role] = len(watermark(db, epoch_id, role))
-            if child.get("kind") == "intermediate_integration":
-                limits[role] = 1  # One requested combination is one independently evaluated program.
-            elif child.get("kind") == "refinement":
-                limits[role] = child["refinement_trials"]
-            elif max_rounds is not None:
-                limits[role] = counts[role] + max_rounds
 
-    def publish():
-        db.set(f"active_unavailable:{epoch_id}", {role: "exhausted" if role in exhausted else "checkpoint_limit"
-            for role in counts if role in exhausted or role in limits and counts[role] >= limits[role]})
-        entries = []
-        for future, item in pending.items():
-            entry = {"role": item["role"], "started_at": item["started"], "phase": "generation",
-                     "kind": item["kind"]}
-            if item["kind"] == "research":
-                entry["mission_id"] = item["mission"].id
-                if future.done():
-                    entry.update(phase="evaluation", generation_finished_at=future.result()[2])
-            else:
-                entry["job_id"] = item["job"]["id"]
-            entries.append(entry)
-        db.set(pending_key, entries)
+class ActiveRun:
+    """One epoch of independent trees plus analyst/Mother calls; only the main thread touches it."""
 
-    def submit_node(pool, mission, context, slot):
-        future = pool.submit(_generate, controller, mission, context)
-        pending[future] = {"kind": "research", "role": mission.role, "mission": mission,
-                           "slot": slot, "started": time.time()}
-        counts[mission.role] += 1
-        future.add_done_callback(completed.put)
-        db.event("research_node_submitted", {"experiment_id": mission.id, "role": mission.role,
+    def __init__(self, controller, epoch, baseline, max_rounds):
+        self.controller, self.db, self.epoch = controller, controller.db, epoch
+        self.epoch_id, self.baseline, self.max_rounds = epoch["id"], baseline, max_rounds
+        self.cfg = settings(controller.config)
+        self.initial_children = self.db.get(f"forest_plan:{self.epoch_id}")["children"]
+        self.width = len(self.initial_children)
+        self.completed, self.pending, self.exhausted = SimpleQueue(), {}, set()
+        self.counts, self.limits, self.waiting = {}, {}, []
+        self.fatal = None
+        workers = self.cfg["control_workers"]
+        self.runtime = {"policy": "active-independent-v1", "mode": self.cfg["mode"],
+                        "research_workers": self.width, "control_workers": workers,
+                        "parallelism": self.width + workers, "one_pending_trial_per_tree": True,
+                        "status": "running"}
+
+    def capped(self, role):
+        return role in self.limits and self.counts[role] >= self.limits[role]
+
+    def at_checkpoint(self):
+        return self.max_rounds is not None and all(
+            r in self.exhausted or self.capped(r) for r in self.counts if not r.startswith("Gm"))
+
+    def open_roles(self):
+        return [r for r in self.counts if not r.startswith("Gm")
+                and r not in self.exhausted and not self.capped(r)]
+
+    def start(self):
+        self.waiting = controls.recover(self.controller, self.epoch_id)
+        self.refresh()
+        self.publish()
+        self.db.set(f"research_scheduler:{self.epoch_id}", self.runtime)
+        lifecycle.initialize(self.db, self.epoch_id)
+        for identity in watermark(self.db, self.epoch_id):
+            lifecycle.observe(self.db, self.epoch_id, identity)
+
+    def refresh(self):
+        for index, child in enumerate(children(self.db, self.epoch_id)):
+            if child["role"] not in self.counts:
+                self.add_tree(index, child)
+
+    def add_tree(self, index, child):
+        role = child["role"]
+        seed_source = child.get("base_source_id") if child.get("kind") == "refinement" else None
+        self.controller.search.initialize(
+            self.epoch_id, role, self.controller.config["seed"] + self.epoch_id * 101 + index,
+            root_source_id=seed_source)
+        self.counts[role] = len(watermark(self.db, self.epoch_id, role))
+        if child.get("kind") == "intermediate_integration":
+            # One requested combination is one independently evaluated program.
+            self.limits[role] = 1
+        elif child.get("kind") == "refinement":
+            self.limits[role] = child["refinement_trials"]
+        elif self.max_rounds is not None:
+            self.limits[role] = self.counts[role] + self.max_rounds
+
+    def publish(self):
+        self.db.set(f"active_unavailable:{self.epoch_id}", {
+            role: "exhausted" if role in self.exhausted else "checkpoint_limit"
+            for role in self.counts if role in self.exhausted or self.capped(role)})
+        self.db.set(f"research_pending:{self.epoch_id}",
+                    [pending_entry(future, item) for future, item in self.pending.items()])
+
+    def submit(self, pool, mission, context, slot):
+        future = pool.submit(generate_node, self.controller, mission, context)
+        self.pending[future] = {"kind": "research", "role": mission.role, "mission": mission,
+                                "slot": slot, "started": time.time()}
+        self.counts[mission.role] += 1
+        future.add_done_callback(self.completed.put)
+        self.db.event("research_node_submitted", {"experiment_id": mission.id, "role": mission.role,
             "ordinal": mission.ordinal, "control_decision_id": mission.control_decision_id})
-        publish()
+        self.publish()
 
-    def dispatch_controls(pool):
-        nonlocal waiting
-        current = state(db, epoch_id)
-        checkpoint = max_rounds is not None and all(
-            r in exhausted or r in limits and counts[r] >= limits[r]
-            for r in counts if not r.startswith("Gm"))
-        if current["closed"] or db.get(f"active_mother_broken:{epoch_id}") or fatal or checkpoint or stop_requested(controller):
-            for job in waiting:
-                controls.stop_unadmitted(controller, job)
-            waiting = []
+    def start_wave(self, pool):
+        if wave_interrupted(self.db, self.epoch_id):
+            raise InfrastructureError("Interrupted initial wave cannot replay model calls")
+        roles = [c["role"] for c in self.initial_children]
+        batch = prepare_wave(self.controller, self.epoch, roles,
+                             InfrastructureError("Initial tree has no context"))
+        claim_wave(self.db, self.epoch_id, batch)
+        for mission, context, slot in batch:
+            self.submit(pool, mission, context, slot)
+
+    def dispatch_controls(self, pool):
+        current = state(self.db, self.epoch_id)
+        if self.controls_closed(current):
+            for job in self.waiting:
+                controls.stop_unadmitted(self.controller, job)
+            self.waiting = []
             return
-        active = [item["job"] for item in pending.values() if item["kind"] == "control"]
-        capacity = cfg["control_workers"] - len(active)
-        busy = [*active, *waiting]
-        if (enabled(controller.config, "steering") and not any(j["kind"] == "mother" for j in busy)
+        active = [item["job"] for item in self.pending.values() if item["kind"] == "control"]
+        capacity = self.cfg["control_workers"] - len(active)
+        busy = [*active, *self.waiting]  # Taken before Mother is queued.
+        if self.mother_wanted(current, busy):
+            self.queue_mother()
+        self.queue_analysts(busy, capacity)
+        self.start_calls(pool, capacity)
+
+    def controls_closed(self, current):
+        return (current["closed"] or self.db.get(f"active_mother_broken:{self.epoch_id}")
+                or self.fatal or self.at_checkpoint() or stop_requested(self.controller))
+
+    def mother_wanted(self, current, busy):
+        return (enabled(self.controller.config, "steering")
+                and not any(j["kind"] == "mother" for j in busy)
                 and (any(a.get("report_id") for a in current["analysts"].values())
                      or current.get("lifecycle", {}).get("closing"))
-                and lifecycle.ready_for_mother(db, epoch_id)
-                and mother_due(db, epoch_id, cfg)):
-            try:
-                admit(db, ["@mother"])
-                waiting.insert(0, controls.create(controller, epoch_id, "mother"))
-            except BudgetExhausted:
-                pass
-        for child in analyst_order(db, epoch_id):
+                and lifecycle.ready_for_mother(self.db, self.epoch_id)
+                and mother_due(self.db, self.epoch_id, self.cfg))
+
+    def queue_mother(self):
+        try:
+            admit(self.db, ["@mother"])
+            self.waiting.insert(0, controls.create(self.controller, self.epoch_id, "mother"))
+        except BudgetExhausted:
+            pass
+
+    def queue_analysts(self, busy, capacity):
+        for child in analyst_order(self.db, self.epoch_id):
             role = child["role"]
-            if child.get("kind") == "intermediate_integration" or any(j["role"] == role for j in [*busy, *waiting]):
+            if (child.get("kind") == "intermediate_integration"
+                    or any(j["role"] == role for j in [*busy, *self.waiting])):
                 continue
-            reason = due(db, epoch_id, role, cfg)
-            if not reason or len(waiting) >= capacity:
-                continue
-            try:
-                admit(db, ["@analyst:" + role])
-                job = controls.create(controller, epoch_id, "analyst", role)
-                job["trigger"] = reason
-                controls.save(controller, job)
-                waiting.append(job)
-            except BudgetExhausted:
-                continue
-        while waiting and capacity > 0:
-            job = waiting.pop(0)
-            dispatch = controls.admit_call(controller, job)
+            reason = due(self.db, self.epoch_id, role, self.cfg)
+            if reason and len(self.waiting) < capacity:
+                self.queue_analyst(role, reason)
+
+    def queue_analyst(self, role, reason):
+        try:
+            admit(self.db, ["@analyst:" + role])
+            job = controls.create(self.controller, self.epoch_id, "analyst", role)
+            job["trigger"] = reason
+            controls.save(self.controller, job)
+            self.waiting.append(job)
+        except BudgetExhausted:
+            pass
+
+    def start_calls(self, pool, capacity):
+        while self.waiting and capacity > 0:
+            job = self.waiting.pop(0)
+            dispatch = controls.admit_call(self.controller, job)
             if dispatch is None:
                 continue
             request, sha, directory = dispatch
-            future = pool.submit(controls.exchange, Path(controller.config["codex"]["mailbox_dir"]), request, sha, directory)
-            pending[future] = {"kind": "control", "role": job["budget_role"], "job": job,
-                               "started": job["calls"][-1]["started_at"]}
-            future.add_done_callback(completed.put)
+            self.submit_call(pool, job, request, sha, directory)
             capacity -= 1
-            publish()
 
-    def refill(pool):
-        nonlocal fatal
-        refresh()
-        current = state(db, epoch_id)
-        if current["closed"] or fatal or db.get(f"active_mother_broken:{epoch_id}") or stop_requested(controller):
+    def submit_call(self, pool, job, request, sha, directory):
+        channel = Path(self.controller.config["codex"]["mailbox_dir"])
+        future = pool.submit(controls.exchange, channel, request, sha, directory)
+        self.pending[future] = {"kind": "control", "role": job["budget_role"], "job": job,
+                                "started": job["calls"][-1]["started_at"]}
+        future.add_done_callback(self.completed.put)
+        self.publish()
+
+    def refill(self, pool):
+        self.refresh()
+        current = state(self.db, self.epoch_id)
+        if self.admissions_closed(current):
             return
-        if lifecycle.guarded(db) and current.get("lifecycle", {}).get("closing"):
-            return  # Finish admitted work before reviewing closure.
-        running = {item["role"] for item in pending.values() if item["kind"] == "research"}
+        running = {item["role"] for item in self.pending.values() if item["kind"] == "research"}
         # Newly created experiments receive a fair admission; established trees
         # retain independent AB-MCTS state rather than a shared node selector.
-        for role in sorted(counts, key=lambda r: (counts[r], list(counts).index(r))):
-            if len(running) >= width:
+        for role in sorted(self.counts, key=lambda r: (self.counts[r], list(self.counts).index(r))):
+            if len(running) >= self.width:
                 break
-            if (role in running or role in exhausted or role in current["suspended"]
-                    or role in limits and counts[role] >= limits[role]):
-                continue
-            if any(c.get("kind") == "refinement" and c.get("cost_role") == role
-                   and c["role"] not in exhausted and c["role"] not in current["suspended"]
-                   and counts.get(c["role"], 0) < limits.get(c["role"], 0)
-                   for c in children(db, epoch_id)):
-                continue  # Spend this family's follow-up on its explicitly selected lineage.
-            if lifecycle.waiting_for_analysis(db, epoch_id, role):
-                # If no analyst fits, keep the final reserve; idle review records why.
-                continue
-            slot = None
-            try:
-                admit(db, [role])
-                slot = db.reserve("search", "role:" + role)
-                mission, context, slot = controller._new_mission(role, epoch, slot)
-            except SearchExhausted:
-                if slot:
-                    db.settle_tokens(slot, 0)
-                exhausted.add(role)
-                publish()
-                continue
-            except BudgetExhausted:
-                if slot:
-                    db.settle_tokens(slot, 0)
-                continue
-            except (ForestError, OSError, ValueError) as exc:
-                failure = None
-                row = slot and db.one("SELECT mission FROM trials WHERE slot_id=? AND state='pending'", (slot,))
-                if row:
-                    mission = Mission(**json.loads(row["mission"]))
-                    failure = controller._complete_generation(mission, slot, Generated(0,
-                        {"llm_calls": 0, "generation_not_started": "setup_failure"},
-                        error=str(exc), infrastructure_error=True), baseline)
-                else:
-                    if slot:
-                        db.settle_tokens(slot, 0)
-                    failure = controller.infrastructure_failure()
-                # Protocol 2 stops only once its breaker trips; this tree waits for another result.
-                fatal = fatal or failure
-                db.event("research_setup_failed", {"role": role, "reason": str(exc)})
+            if self.admissible(role, running, current) and not self.admit_role(pool, role, running):
                 return
-            if not context:
-                counts[role] += 1
-                exhausted.add(role)
-                continue
-            lifecycle.admitted(db, epoch_id, role, mission.id)
-            submit_node(pool, mission, context, slot)
-            running.add(role)
 
-    refresh()
-    publish()
-    db.set(f"research_scheduler:{epoch_id}", runtime)
-    lifecycle.initialize(db, epoch_id)
-    for identity in watermark(db, epoch_id):
-        lifecycle.observe(db, epoch_id, identity)
-    try:
-        with ThreadPoolExecutor(max_workers=width + cfg["control_workers"], thread_name_prefix="forest-active") as pool:
-            if not any(counts.values()) and (max_rounds is None or max_rounds > 0) and not stop_requested(controller):
-                if db.get(f"forest_wave:{epoch_id}:0") and not db.get(f"research_initial_dispatch:{epoch_id}"):
-                    raise InfrastructureError("Interrupted initial wave cannot replay model calls")
-                roles = [c["role"] for c in initial_children]
-                slots = db.reserve_research_wave(roles, 0)
-                batch = []
-                try:
-                    for role in roles:
-                        mission, context, slot = controller._new_mission(role, epoch, slots[role])
-                        if not context:
-                            raise InfrastructureError("Initial tree has no context")
-                        batch.append((mission, context, slot))
-                except (ForestError, OSError, ValueError):
-                    controller.search.recover_pending()
-                    for slot in slots.values():
-                        db.settle_tokens(slot, 0)
-                    raise
-                db.set(f"research_initial_dispatch:{epoch_id}", {"claimed_at": time.time(),
-                    "mission_ids": [m.id for m, _, _ in batch]})
-                for mission, context, slot in batch:
-                    submit_node(pool, mission, context, slot)
-            else:
-                dispatch_controls(pool)
-                refill(pool)
-            while True:
-                if not pending:
-                    checkpoint = max_rounds is not None and all(
-                        r in exhausted or r in limits and counts[r] >= limits[r]
-                        for r in counts if not r.startswith("Gm"))
-                    if not fatal and not checkpoint and not stop_requested(controller) and lifecycle.idle_review(db, epoch_id):
-                        dispatch_controls(pool)
-                        refill(pool)
-                    if (not pending and not fatal and not checkpoint and not stop_requested(controller)
-                            and lifecycle.resume_after_idle_review(db, epoch_id, [
-                                r for r in counts if not r.startswith("Gm")
-                                and r not in exhausted and not (r in limits and counts[r] >= limits[r])
-                            ])):
-                        refill(pool)
-                    if not pending:
-                        break
-                future = completed.get()
-                item = pending[future]
-                if item["kind"] == "control":
-                    response, finished = future.result()
-                    controls.finish_call(controller, item["job"], response, finished)
-                    if item["job"]["status"] == "ready":
-                        waiting.append(item["job"])
-                else:
-                    generated, started, finished = future.result()
-                    record_timing(db, "generation:" + item["role"], finished - started)
-                    publish()
-                    node_fatal = controller._complete_generation(item["mission"], item["slot"], generated, baseline)
-                    fatal = fatal or node_fatal
-                    db.event("research_node_settled", {"experiment_id": item["mission"].id,
-                        "role": item["role"], "settled_at": time.time()})
-                    lifecycle.observe(db, epoch_id, item["mission"].id)
-                pending.pop(future)
-                publish()
-                controller._notify_progress()
-                dispatch_controls(pool)
-                refill(pool)
-        if db.get(f"active_mother_broken:{epoch_id}"):
-            db.set("status", "infrastructure_error")
-            raise InfrastructureError("Mother steering lost its native receipt; cannot replace or replay her conversation")
-        current = state(db, epoch_id)
-        research = [c["role"] for c in children(db, epoch_id) if c.get("kind") != "intermediate_integration"]
-        if fatal:
-            status = fatal
-        elif stop_requested(controller):
-            status = "search_complete"
-            runtime["stop_reason"] = "operator_stop"
-        elif current["closed"]:
-            status = "search_complete"
-        elif max_rounds is not None and all(counts[r] >= limits[r] or r in exhausted for r in research):
-            status = "checkpointed"
+    def admissions_closed(self, current):
+        if (current["closed"] or self.fatal or self.db.get(f"active_mother_broken:{self.epoch_id}")
+                or stop_requested(self.controller)):
+            return True
+        # Finish admitted work before reviewing closure.
+        return lifecycle.guarded(self.db) and current.get("lifecycle", {}).get("closing")
+
+    def admissible(self, role, running, current):
+        if (role in running or role in self.exhausted or role in current["suspended"]
+                or self.capped(role)):
+            return False
+        if any(c.get("kind") == "refinement" and c.get("cost_role") == role
+               and c["role"] not in self.exhausted and c["role"] not in current["suspended"]
+               and self.counts.get(c["role"], 0) < self.limits.get(c["role"], 0)
+               for c in children(self.db, self.epoch_id)):
+            return False  # Spend this family's follow-up on its explicitly selected lineage.
+        # If no analyst fits, keep the final reserve; idle review records why.
+        return not lifecycle.waiting_for_analysis(self.db, self.epoch_id, role)
+
+    def admit_role(self, pool, role, running):
+        """Admit one node of an idle tree; False when a setup failure ends this refill."""
+        slot = None
+        try:
+            admit(self.db, [role])
+            slot = self.db.reserve("search", "role:" + role)
+            mission, context, slot = self.controller._new_mission(role, self.epoch, slot)
+        except SearchExhausted:
+            release(self.db, slot)
+            self.exhausted.add(role)
+            self.publish()
+            return True
+        except BudgetExhausted:
+            release(self.db, slot)
+            return True
+        except (ForestError, OSError, ValueError) as exc:
+            failure, _ = setup_failed(self.controller, role, slot, exc, self.baseline)
+            # Protocol 2 stops only once its breaker trips; this tree waits for another result.
+            self.fatal = self.fatal or failure
+            return False
+        if not context:
+            self.counts[role] += 1
+            self.exhausted.add(role)
+            return True
+        lifecycle.admitted(self.db, self.epoch_id, role, mission.id)
+        self.submit(pool, mission, context, slot)
+        running.add(role)
+        return True
+
+    def settle(self, pool, future):
+        item = self.pending[future]
+        if item["kind"] == "control":
+            self.settle_call(item, future)
         else:
-            status = "budget_exhausted"
-            if lifecycle.guarded(db):
-                from .independent_budget import forecast_independent
+            self.settle_node(item, future)
+        self.pending.pop(future)
+        self.publish()
+        self.controller._notify_progress()
+        self.dispatch_controls(pool)
+        self.refill(pool)
 
-                if all(r in exhausted for r in research):
-                    status = "search_complete"
-                    runtime["stop_reason"] = "all_trees_exhausted"
-                elif any(forecast_independent(db, [r])["can_admit"] for r in research if r not in exhausted):
-                    runtime.update(status="infrastructure_error", stop_reason="unresolved_control_stall")
-                    db.set(f"research_scheduler:{epoch_id}", runtime)
-                    db.set("status", "infrastructure_error")
-                    raise InfrastructureError("Active control stalled with admissible research; "
-                                              "no reviewed closure may be inferred")
-                else:
-                    runtime["stop_reason"] = "final_reserve_or_deadline"
+    def settle_call(self, item, future):
+        response, finished = future.result()
+        controls.finish_call(self.controller, item["job"], response, finished)
+        if item["job"]["status"] == "ready":
+            self.waiting.append(item["job"])
+
+    def settle_node(self, item, future):
+        generated, started, finished = future.result()
+        record_timing(self.db, "generation:" + item["role"], finished - started)
+        self.publish()
+        node_fatal = self.controller._complete_generation(item["mission"], item["slot"], generated,
+                                                          self.baseline)
+        self.fatal = self.fatal or node_fatal
+        self.db.event("research_node_settled", {"experiment_id": item["mission"].id,
+            "role": item["role"], "settled_at": time.time()})
+        lifecycle.observe(self.db, self.epoch_id, item["mission"].id)
+
+    def revive(self, pool):
+        """With nothing in flight, try one idle review, then one idle recovery."""
+        checkpoint = self.at_checkpoint()
+        if (not self.fatal and not checkpoint and not stop_requested(self.controller)
+                and lifecycle.idle_review(self.db, self.epoch_id)):
+            self.dispatch_controls(pool)
+            self.refill(pool)
+        if (not self.pending and not self.fatal and not checkpoint
+                and not stop_requested(self.controller)
+                and lifecycle.resume_after_idle_review(self.db, self.epoch_id, self.open_roles())):
+            self.refill(pool)
+        return bool(self.pending)
+
+    def final_status(self, current, research):
+        if self.fatal:
+            return self.fatal
+        if stop_requested(self.controller):
+            self.runtime["stop_reason"] = "operator_stop"
+            return "search_complete"
         if current["closed"]:
-            runtime["stop_reason"] = "reviewed_closure" if lifecycle.guarded(db) else "mother_closure"
-        runtime.update(status=status, settled_nodes_by_tree=counts)
-        db.set(f"research_scheduler:{epoch_id}", runtime)
-        db.set("status", status)
+            return "search_complete"
+        if self.max_rounds is not None and all(
+                self.counts[r] >= self.limits[r] or r in self.exhausted for r in research):
+            return "checkpointed"
+        if lifecycle.guarded(self.db):
+            return self.guarded_stop(research)
+        return "budget_exhausted"
+
+    def guarded_stop(self, research):
+        """Without a reviewed closure, stop only once no research tree can be admitted."""
+        from .independent_budget import forecast_independent
+
+        if all(r in self.exhausted for r in research):
+            self.runtime["stop_reason"] = "all_trees_exhausted"
+            return "search_complete"
+        if any(forecast_independent(self.db, [r])["can_admit"]
+               for r in research if r not in self.exhausted):
+            self.runtime.update(status="infrastructure_error",
+                                stop_reason="unresolved_control_stall")
+            self.db.set(f"research_scheduler:{self.epoch_id}", self.runtime)
+            self.db.set("status", "infrastructure_error")
+            raise InfrastructureError("Active control stalled with admissible research; "
+                                      "no reviewed closure may be inferred")
+        self.runtime["stop_reason"] = "final_reserve_or_deadline"
+        return "budget_exhausted"
+
+    def finish(self):
+        if self.db.get(f"active_mother_broken:{self.epoch_id}"):
+            self.db.set("status", "infrastructure_error")
+            raise InfrastructureError("Mother steering lost its native receipt; "
+                                      "cannot replace or replay her conversation")
+        current = state(self.db, self.epoch_id)
+        research = [c["role"] for c in children(self.db, self.epoch_id)
+                    if c.get("kind") != "intermediate_integration"]
+        status = self.final_status(current, research)
+        if current["closed"]:
+            self.runtime["stop_reason"] = ("reviewed_closure" if lifecycle.guarded(self.db)
+                                           else "mother_closure")
+        self.runtime.update(status=status, settled_nodes_by_tree=self.counts)
+        self.db.set(f"research_scheduler:{self.epoch_id}", self.runtime)
+        self.db.set("status", status)
+
+
+def run_research(controller, epoch, baseline, max_rounds=None):
+    run = ActiveRun(controller, epoch, baseline, max_rounds)
+    run.start()
+    try:
+        with ThreadPoolExecutor(max_workers=run.width + run.cfg["control_workers"],
+                                thread_name_prefix="forest-active") as pool:
+            if wave_due(controller, run.counts, max_rounds):
+                run.start_wave(pool)
+            else:
+                run.dispatch_controls(pool)
+                run.refill(pool)
+            while run.pending or run.revive(pool):
+                run.settle(pool, run.completed.get())
+        run.finish()
     finally:
-        db.set(pending_key, [])
+        run.db.set(f"research_pending:{run.epoch_id}", [])

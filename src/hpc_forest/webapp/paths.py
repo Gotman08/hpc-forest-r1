@@ -6,6 +6,8 @@ import re
 import stat
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
+from ..storage.files import extended_path, is_link, plain_text
+
 MAX_FILES = 2000
 MAX_UPLOAD = 64 * 1024 * 1024
 MAX_EXPANDED = 256 * 1024 * 1024
@@ -25,22 +27,14 @@ def filesystem_path(path: Path) -> Path:
     """Keep nested evidence usable beyond Windows' legacy MAX_PATH boundary."""
     if os.name != "nt":
         return path
-    absolute = str(path.absolute())
-    if absolute.startswith("\\\\?\\"):
-        return path
-    if absolute.startswith("\\\\"):
-        return Path("\\\\?\\UNC\\" + absolute[2:])
-    return Path("\\\\?\\" + absolute)
+    absolute = path.absolute()
+    return path if str(absolute).startswith("\\\\?\\") else extended_path(absolute)
 
 
 def database_uri(path: PurePath) -> str:
     """SQLite file URIs use drive/UNC paths, not the Win32 device namespace."""
-    if isinstance(path, PureWindowsPath):
-        value = str(path)
-        if value.startswith("\\\\?\\UNC\\"):
-            path = PureWindowsPath("\\\\" + value[8:])
-        elif value.startswith("\\\\?\\"):
-            path = PureWindowsPath(value[4:])
+    if isinstance(path, PureWindowsPath) and str(path).startswith("\\\\?\\"):
+        path = PureWindowsPath(plain_text(str(path)))
     return path.as_uri()
 
 
@@ -66,7 +60,7 @@ def contained(root: Path, name: str) -> Path:
     current = root
     for part in relative.split("/"):
         current = current / part
-        if current.is_symlink() or (hasattr(current, "is_junction") and current.is_junction()):
+        if is_link(current):
             raise AppError("Les liens symboliques ne sont pas pris en charge.")
     return target
 

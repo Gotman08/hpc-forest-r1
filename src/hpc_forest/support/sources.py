@@ -6,6 +6,7 @@ from pathlib import Path
 
 from ..core import InfrastructureError
 from ..gitops import git
+from ..storage.files import is_link
 from .validation import require_integer
 
 
@@ -35,10 +36,6 @@ def committed_source_snapshot(repo: Path, commit: str) -> dict[str, str]:
     return files
 
 
-def _is_link(path: Path) -> bool:
-    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
-
-
 def source_snapshot(
     worktree: Path,
     *,
@@ -52,14 +49,14 @@ def source_snapshot(
         require_integer(max_characters, "source character limit", minimum=1)
     worktree = Path(worktree)
     source = worktree / "src"
-    if _is_link(source):
+    if is_link(source):
         raise InfrastructureError("Source links are not allowed")
     if not source.is_dir():
         raise InfrastructureError("The source directory does not exist")
     files: dict[str, str] = {}
     byte_count = character_count = 0
     for path in sorted(source.rglob("*")):
-        if _is_link(path):
+        if is_link(path):
             raise InfrastructureError("Source links are not allowed")
         if not path.is_file():
             continue

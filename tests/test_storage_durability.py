@@ -1,5 +1,6 @@
 """Crash boundaries, concurrent writers, backups and safe restoration."""
 import json
+import math
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
@@ -10,7 +11,8 @@ from hpc_forest.maintenance import migrate_config
 from hpc_forest.registry import Registry
 from hpc_forest.storage.backups import backup_application, restore_application, verify_backup
 from hpc_forest.storage.files import atomic_path, extended_path, plain_path
-from hpc_forest.storage.sqlite import backup_database
+from hpc_forest.storage.sqlite import backup_database, transaction
+from hpc_forest.webapp.paths import NotFound
 from hpc_forest.webapp.store import Store
 
 
@@ -46,6 +48,98 @@ def test_concurrent_record_mutations_do_not_lose_fields(tmp_path):
         claims = list(pool.map(lambda _: store.transition(record["id"], "planned",
                                                          {"state": "submitting"}, kind="mission"), range(20)))
     assert claims.count(True) == 1
+
+
+def test_transaction_commits_or_rolls_back_and_always_closes(tmp_path):
+    path = tmp_path / "unit.sqlite3"
+    with transaction(path, timeout=1) as db:
+        db.execute("CREATE TABLE evidence(value)")
+        db.execute("INSERT INTO evidence VALUES(1)")
+        assert db.execute("SELECT value FROM evidence").fetchone() == (1,)
+    with pytest.raises(RuntimeError, match="rolled back"), transaction(path, timeout=1) as db:
+        db.execute("INSERT INTO evidence VALUES(2)")
+        raise RuntimeError("rolled back")
+    with pytest.raises(sqlite3.ProgrammingError):
+        db.execute("SELECT 1")
+    with transaction(path, timeout=1, rows=True) as db:
+        assert [row["value"] for row in db.execute("SELECT value FROM evidence")] == [1]
+
+
+def test_record_claims_refuse_missing_records_without_writing(tmp_path):
+    store = Store(tmp_path)
+    record = store.create("mission", {"state": "planned"})
+    for identifier, kind in (("missing", "mission"), (record["id"], "project")):
+        with pytest.raises(NotFound) as caught:
+            store.mutate(identifier, lambda value: pytest.fail("A missing record has no payload"), kind=kind)
+        assert str(caught.value) == "Projet ou mission introuvable."
+        with pytest.raises(NotFound) as caught:
+            store.transition(identifier, "planned", {"state": "submitting"}, kind=kind)
+        assert str(caught.value) == "Projet ou mission introuvable."
+    assert store.get(record["id"]) == record
+
+
+def test_refused_record_changes_roll_back_and_saved_ones_keep_their_text_form(tmp_path):
+    store = Store(tmp_path)
+    record = store.create("mission", {"state": "planned", "label": "é"})
+    assert store.transition(record["id"], "running", {"state": "failed"}, kind="mission") is False
+    with pytest.raises(ValueError, match="JSON compliant"):
+        store.mutate(record["id"], lambda value: {**value, "speedup": math.nan}, kind="mission")
+
+    def refuse(value):
+        raise RuntimeError("change refused")
+    with pytest.raises(RuntimeError, match="change refused"):
+        store.mutate(record["id"], refuse, kind="mission")
+    assert store.get(record["id"]) == record
+    store.mutate(record["id"], lambda value: {**value, "label": "è"}, kind="mission")
+    assert store.transition(record["id"], "planned", {"state": "submitting"}, kind="mission") is True
+    db = sqlite3.connect(store.database)
+    try:
+        stored = db.execute("SELECT payload FROM records WHERE id=?", (record["id"],)).fetchone()
+    finally:
+        db.close()
+    assert stored == ('{"state": "submitting", "label": "è"}',)
+
+
+def test_transitions_keep_storing_the_non_finite_numbers_that_mutations_refuse(tmp_path):
+    store = Store(tmp_path)
+    record = store.create("mission", {"state": "planned"})
+    changes = {"state": "running", "speedup": math.nan}
+    assert store.transition(record["id"], "planned", changes, kind="mission") is True
+    with store.connect() as db:
+        stored = db.execute("SELECT payload FROM records").fetchone()[0]
+    assert stored == '{"state": "running", "speedup": NaN}'
+    assert math.isnan(store.get(record["id"])["speedup"])
+
+
+def test_records_list_payload_fields_then_their_identity(tmp_path):
+    store = Store(tmp_path)
+    first = store.create("campaign", {"name": "first", "id": "spoofed", "kind": "other"})
+    second = store.create("campaign", {"name": "second"}, identifier="fixed")
+    assert list(first) == list(second) == ["name", "id", "kind", "created", "updated"]
+    assert first["id"] != "spoofed" and first["kind"] == "campaign" and second["id"] == "fixed"
+    with store.connect() as db:  # Newest first, whatever the clock resolution.
+        db.execute("UPDATE records SET updated=? WHERE id=?", (second["updated"] + 1, first["id"]))
+    assert store.list("campaign") == [store.get(first["id"]), second]
+    assert [list(record) for record in store.list("campaign")] == [list(second)] * 2
+    assert store.list("mission") == []
+
+
+def test_record_connections_are_one_unit_of_work_with_named_rows(tmp_path, monkeypatch):
+    calls, connect = [], sqlite3.connect
+
+    def spy(*args, **options):
+        calls.append((args, options))
+        return connect(*args, **options)
+    monkeypatch.setattr(sqlite3, "connect", spy)
+    store = Store(tmp_path)
+    assert calls == [((store.database,), {"timeout": 10})]
+    with pytest.raises(RuntimeError, match="rolled back"), store.connect() as db:
+        db.execute("INSERT INTO records VALUES('x','mission',0,0,'{}')")
+        assert isinstance(db.execute("SELECT id FROM records").fetchone(), sqlite3.Row)
+        raise RuntimeError("rolled back")
+    with pytest.raises(sqlite3.ProgrammingError):
+        db.execute("SELECT 1")
+    assert store.list("mission") == []
 
 
 def test_sqlite_backup_includes_uncheckpointed_wal(tmp_path):

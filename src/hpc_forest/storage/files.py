@@ -21,14 +21,23 @@ def extended_path(path: Path) -> Path:
     return Path("\\\\?\\" + absolute)
 
 
+def plain_text(value: str) -> str:
+    """The drive or UNC form of a path string, without the Win32 extended-length prefix."""
+    if value.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + value[8:]
+    if value.startswith("\\\\?\\"):
+        return value[4:]
+    return value
+
+
 def plain_path(path) -> Path:
     """The drive or UNC form of a path, without the Win32 extended-length prefix."""
-    value = str(path)
-    if value.startswith("\\\\?\\UNC\\"):
-        return Path("\\\\" + value[8:])
-    if value.startswith("\\\\?\\"):
-        return Path(value[4:])
-    return Path(value)
+    return Path(plain_text(str(path)))
+
+
+def is_link(path: Path) -> bool:
+    """A symbolic link or, from Python 3.12, a Windows directory junction."""
+    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
 
 
 def sync_directory(directory: Path) -> None:

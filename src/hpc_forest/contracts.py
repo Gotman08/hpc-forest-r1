@@ -46,6 +46,7 @@ FLAGS = {
 }
 MAX_INPUT = 128 * 1024 * 1024
 MAX_OUTPUT = 32 * 1024 * 1024
+CASE_ENVIRONMENT = {"OMP_NUM_THREADS": "4", "OMP_DYNAMIC": "FALSE", "CUDA_VISIBLE_DEVICES": ""}
 
 
 class ContractError(ValueError):
@@ -378,16 +379,11 @@ def build_source(src, build, contract):
     compiler = shutil.which("g++" if contract["language"] == "c++" else "gcc")
     if not compiler:
         raise RuntimeError("Configured compiler is unavailable")
-    command = [
-        compiler,
-        "-I",
-        str(src),
-        *[str(src / p) for p in contract["source_files"]],
-        *contract["compiler_flags"],
-        "-o",
-        str(executable_path(build)),
-    ]
-    result = subprocess.run(command, capture_output=True, timeout=90)
+    base = [compiler, "-I", str(src), *[str(src / p) for p in contract["source_files"]],
+            *contract["compiler_flags"]]
+    result = subprocess.run(
+        [*base, "-o", str(executable_path(build))], capture_output=True, timeout=90
+    )
     (build / "compiler.stdout").write_bytes(result.stdout)
     (build / "compiler.stderr").write_bytes(result.stderr)
     if result.returncode:
@@ -402,18 +398,8 @@ def build_source(src, build, contract):
     if any(flag.startswith(("-O2", "-O3")) for flag in contract.get("compiler_flags", [])):
         try:
             vec = subprocess.run(
-                [
-                    compiler,
-                    "-I",
-                    str(src),
-                    *[str(src / p) for p in contract["source_files"]],
-                    *contract["compiler_flags"],
-                    "-S",
-                    "-o",
-                    os.devnull,
-                    "-fopt-info-vec-optimized",
-                    "-fopt-info-vec-missed",
-                ],
+                [*base, "-S", "-o", os.devnull,
+                 "-fopt-info-vec-optimized", "-fopt-info-vec-missed"],
                 capture_output=True,
                 timeout=30,
             )
@@ -438,18 +424,7 @@ def build_source(src, build, contract):
     for san_flags in flag_candidates:
         try:
             san = subprocess.run(
-                [
-                    compiler,
-                    "-I",
-                    str(src),
-                    *[str(src / p) for p in contract["source_files"]],
-                    *contract["compiler_flags"],
-                    *san_flags,
-                    "-o",
-                    str(san_binary),
-                ],
-                capture_output=True,
-                timeout=60,
+                [*base, *san_flags, "-o", str(san_binary)], capture_output=True, timeout=60
             )
             if san.returncode == 0 and san_binary.is_file():
                 san_mode = san_flags[1]
@@ -523,14 +498,30 @@ def materialize(case, official, root, resources):
     }
 
 
+def _stage(case, cwd, resources):
+    """Copy the case's frozen data files to their contracted names in the run directory."""
+    for entry in case["files"]:
+        target = cwd / relative(entry["target"])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(resources / entry["source"], target)
+
+
+def _captured(case, name, path):
+    if not path.is_file() or path.stat().st_size > MAX_OUTPUT:
+        raise ContractError(
+            "output_size_or_missing",
+            case["name"],
+            "Missing or oversized contracted output",
+            output=name,
+        )
+    return blob(path.read_bytes())
+
+
 def probe_sanitizer(binary, case, timeout=30, resources=None):
     resources = resources or Path(__file__).parent
     with tempfile.TemporaryDirectory(prefix="forest-san-") as tmp:
         cwd = Path(tmp)
-        for entry in case["files"]:
-            target = cwd / relative(entry["target"])
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(resources / entry["source"], target)
+        _stage(case, cwd, resources)
         with (resources / case["stdin"]).open("rb") as stream:
             try:
                 result = subprocess.run(
@@ -542,9 +533,7 @@ def probe_sanitizer(binary, case, timeout=30, resources=None):
                     timeout=timeout,
                     env={
                         **os.environ,
-                        "OMP_NUM_THREADS": "4",
-                        "OMP_DYNAMIC": "FALSE",
-                        "CUDA_VISIBLE_DEVICES": "",
+                        **CASE_ENVIRONMENT,
                         "ASAN_OPTIONS": "detect_leaks=0:abort_on_error=1:halt_on_error=1",
                         "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1",
                     },
@@ -579,10 +568,7 @@ def execute(binary, case, timeout=60, resources=None):
     started = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="forest-contract-") as tmp:
         cwd = Path(tmp)
-        for entry in case["files"]:
-            target = cwd / relative(entry["target"])
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(resources / entry["source"], target)
+        _stage(case, cwd, resources)
         captured = cwd / ".forest-stdout"
         with (resources / case["stdin"]).open("rb") as stream, captured.open("wb") as output:
             try:
@@ -593,12 +579,7 @@ def execute(binary, case, timeout=60, resources=None):
                     stdout=output,
                     stderr=subprocess.PIPE,
                     timeout=timeout,
-                    env={
-                        **os.environ,
-                        "OMP_NUM_THREADS": "4",
-                        "OMP_DYNAMIC": "FALSE",
-                        "CUDA_VISIBLE_DEVICES": "",
-                    },
+                    env={**os.environ, **CASE_ENVIRONMENT},
                 )
             except subprocess.TimeoutExpired as exc:
                 raise ContractError(
@@ -617,19 +598,8 @@ def execute(binary, case, timeout=60, resources=None):
                 returncode=result.returncode,
                 stderr=result.stderr.decode(errors="replace")[-6000:],
             )
-        outputs = {}
-        for name, path in [
-            ("stdout", captured),
-            *[(n, cwd / relative(n)) for n in case["capture_files"]],
-        ]:
-            if not path.is_file() or path.stat().st_size > MAX_OUTPUT:
-                raise ContractError(
-                    "output_size_or_missing",
-                    case["name"],
-                    "Missing or oversized contracted output",
-                    output=name,
-                )
-            outputs[name] = blob(path.read_bytes())
+        named = [("stdout", captured), *[(n, cwd / relative(n)) for n in case["capture_files"]]]
+        outputs = {name: _captured(case, name, path) for name, path in named}
         return outputs, time.perf_counter() - started
 
 
@@ -848,11 +818,7 @@ def main():
         case, build = contract["benchmark"], Path(sys.argv[3])
         actual = {"stdout": blob(Path(sys.argv[2]).read_bytes())}
         for name in case["capture_files"]:
-            path = build / relative(name)
-            if not path.is_file() or path.stat().st_size > MAX_OUTPUT:
-                raise ContractError("output_size_or_missing", case["name"], "Missing or oversized contracted output",
-                                    output=name)
-            actual[name] = blob(path.read_bytes())
+            actual[name] = _captured(case, name, build / relative(name))
         if not equal_output(case["expected"], actual, contract["comparison"]):
             print(json.dumps({"correct": False, "case": case["name"], "reason": "Timed output mismatch",
                               "mismatch": mismatch_diagnostic(case["expected"], actual, contract["comparison"])}))

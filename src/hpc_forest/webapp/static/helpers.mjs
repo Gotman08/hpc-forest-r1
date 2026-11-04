@@ -1,5 +1,30 @@
 export const escapeHTML = value => String(value ?? "").replace(/[&<>"']/g, c =>
   ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+// Markup is HTML that may be inserted as is. html`` escapes every other value it interpolates,
+// joins arrays and drops null, undefined and false; 0 stays "0".
+export class Markup extends String {}
+export const trusted = value => value instanceof Markup ? value : new Markup(value ?? "");
+const fill = value => value instanceof Markup ? value : Array.isArray(value) ? value.map(fill).join("") :
+  value == null || value === false ? "" : escapeHTML(value);
+export const html = (strings, ...values) =>
+  new Markup(strings.reduce((out, text, i) => out + fill(values[i - 1]) + text));
+// The only HTML sink. A primitive string is text, never markup: views return html``.
+export function render(target, view) { target.innerHTML = String(fill(view)); return target; }
+// Find the focused control again after its markup is replaced: by id, data attribute or field name,
+// with the occurrence index for repeated values (a trial can be both a node and a parent link).
+export function focusKey(scope, el = document.activeElement, cssEscape = CSS.escape) {
+  if (!el || !scope?.contains(el) || el === scope) return null;
+  if (el.id) return {selector:"#" + cssEscape(el.id), index:0};
+  const attribute = ["action", "node", "tab"].find(key => el.dataset?.[key] != null);
+  const selector = attribute ? "[data-" + attribute + '="' + cssEscape(el.dataset[attribute]) + '"]' :
+    el.name ? '[name="' + cssEscape(el.name) + '"]' : el.matches("summary") ? "summary" : null;
+  return selector && {selector, index:[...scope.querySelectorAll(selector)].indexOf(el)};
+}
+export function restoreFocus(key, scope) {
+  const el = key && scope?.querySelectorAll(key.selector)[key.index];
+  el?.focus({preventScroll:true});
+  return !!el;
+}
 export const finite = n => typeof n === "number" && Number.isFinite(n);
 export function seconds(n) {
   if (!finite(n) || n < 0) return "—";
@@ -35,8 +60,7 @@ export const states = {
 };
 export const stateName = state => states[state]?.[0] || String(state || "Non renseigné").replaceAll("_"," ");
 export function badge(state, label) {
-  return '<span class="badge ' + (states[state]?.[1] || "gray") + '"><i></i>' +
-    escapeHTML(label ?? stateName(state)) + '</span>';
+  return html`<span class="badge ${states[state]?.[1] || "gray"}"><i></i>${label ?? stateName(state)}</span>`;
 }
 export const short = value => String(value ?? "").slice(0,10);
 export function routeFor(record) {
@@ -68,4 +92,4 @@ export async function api(path, options = {}) {
   if (!response.ok) throw new Error(errorMessage(payload));
   return payload;
 }
-export function safeJSON(value) { return escapeHTML(JSON.stringify(value, null, 2)); }
+export function safeJSON(value) { return html`${JSON.stringify(value, null, 2)}`; }

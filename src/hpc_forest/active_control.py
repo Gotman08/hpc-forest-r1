@@ -12,8 +12,10 @@ from pathlib import Path
 
 from . import codex_mailbox as mailbox
 from .active_contract import VERSION, rendered, settings, validate_decision
+from .active_forest import save as save_forest
+from .active_forest import state
 from .active_snapshot import freeze, watermark
-from .active_state import apply, key, state
+from .active_state import apply
 from .adaptive_budget import admit, record_timing
 from .codex_conversation import next_turn, verify_receipt
 from .core import BudgetExhausted, InfrastructureError, atomic_json, digest
@@ -71,7 +73,7 @@ def create(controller, epoch, kind, role=None):
             for role, item in current["analysts"].items() if item.get("report_id")}
         current["mother_evidence_ids"] = watermark(controller.db, epoch)
     save(controller, job)
-    controller.db.set(key(epoch), current)
+    save_forest(controller.db, epoch, current)
     return job
 
 
@@ -120,7 +122,7 @@ def refresh_queued(controller, job):
         current["mother_evidence_ids"] = watermark(controller.db, job["epoch"])
         current["mother_watermark"] = report_watermark(current)
         current["mother_reports"] = {r: a.get("report_id") for r, a in current["analysts"].items()}
-    controller.db.set(key(job["epoch"]), current)
+    save_forest(controller.db, job["epoch"], current)
     save(controller, job)
     controller.db.event("active_snapshot_refreshed", {"job_id": job["id"], "previous_snapshot_id": old_id,
         "snapshot_id": job["snapshot_id"], "new_evidence_ids": sorted(actual - known)})
@@ -265,7 +267,7 @@ def finish_call(controller, job, response, finished):
                 previous.update(status="complete", report_id=job["id"], report=data,
                                 reviewed_ids=dossier["trees"][job["role"]]["completed_ids"],
                                 coverage={**job["coverage"], "visible_ids": job["visible_ids"]})
-                db.set(key(epoch), current)
+                save_forest(db, epoch, current)
     except (InfrastructureError, OSError, ValueError, TypeError, KeyError) as exc:
         job.update(status="unavailable", error=str(exc))
         call.update(status="failed", error=str(exc))
@@ -282,7 +284,7 @@ def finish_call(controller, job, response, finished):
         if job["kind"] == "analyst" and job["status"] == "unavailable":
             current = state(db, epoch)
             current["analysts"][job["role"]]["status"] = "unavailable"
-            db.set(key(epoch), current)
+            save_forest(db, epoch, current)
     save(controller, job)
     db.event("active_control_call", {"job_id": job["id"], "role": job["role"], "kind": job["kind"],
         "snapshot_id": job["snapshot_id"], **{k: v for k, v in call.items() if k != "request"}})
@@ -293,7 +295,7 @@ def stop_unadmitted(controller, job):
     if job["kind"] == "analyst":
         current = state(controller.db, job["epoch"])
         current["analysts"][job["role"]]["status"] = "unavailable"
-        controller.db.set(key(job["epoch"]), current)
+        save_forest(controller.db, job["epoch"], current)
     save(controller, job)
 
 

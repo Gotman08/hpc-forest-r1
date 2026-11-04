@@ -4,6 +4,7 @@ from dataclasses import asdict
 
 import pytest
 
+from hpc_forest.active_forest import default, save
 from hpc_forest.config import validate
 from hpc_forest.core import CandidateRejected, ForestError, Mission, Outcome, canonical
 from hpc_forest.integration_policy import limits, validate_decision
@@ -87,6 +88,22 @@ def test_n_tree_catalogue_and_discoveries_are_paged_without_losing_coverage(memo
                 output.update(item["id"] if "id" in item else item["role"] for item in page["items"])
                 offset = page["next_offset"]
         assert len(seen) == len(roles) == width
+
+
+def test_catalogue_lists_plan_then_decided_trees_scoped_to_the_mission(memory_db):
+    db, store, config, root = memory_db
+    plan = [{"role": f"T{i}", "subject": f"Plan {i}", "objective": "Measured plan"} for i in (1, 2)]
+    db.set("forest_plan:1", {"children": plan})
+    with MemoryReader(root, mission("G"), config, "p") as reader:
+        assert [item["role"] for item in reader.catalog()["items"]] == ["T1", "T2"]
+    created = [{"role": "T3", "subject": "Branch", "objective": "Measured branch", "kind": "research"},
+               {"role": "Gm1", "subject": "Merge", "objective": "Measured merge",
+                "kind": "intermediate_integration"}]
+    save(db, 1, {**default(), "children": created})
+    with MemoryReader(root, mission("G"), config, "p") as reader:
+        assert [item["role"] for item in reader.catalog()["items"]] == ["T1", "T2", "T3", "Gm1"]
+    with MemoryReader(root, mission("T3"), config, "p") as reader:
+        assert [item["role"] for item in reader.catalog()["items"]] == ["T3"]
 
 
 def test_source_pages_reconstruct_exact_program_and_large_current_program_is_not_silently_clipped(memory_db):

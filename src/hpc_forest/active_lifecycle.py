@@ -6,8 +6,9 @@ import math
 import time
 from statistics import stdev
 
-from .active_contract import enabled, settings
-from .active_state import children, key, state
+from .active_closure_evidence import validate_review
+from .active_forest import children, lifecycle, save, state
+from .active_settings import enabled, settings
 from .core import InfrastructureError, digest
 from .independent_budget import forecast_independent
 
@@ -15,12 +16,6 @@ from .independent_budget import forecast_independent
 def guarded(db):
     cfg = db.get("config")
     return enabled(cfg, "steering") and settings(cfg)["closure_guards"]
-
-
-def lifecycle(current):
-    return current.setdefault("lifecycle", {"closing": None, "review_revision": 0,
-        "protections": {}, "protected_seconds_reserved": 0.0, "protection_limit_seconds": None,
-        "observed_ids": [], "idle_review_key": None, "closure_history": []})
 
 
 def completed(db, epoch, role=None):
@@ -45,7 +40,7 @@ def initialize(db, epoch):
             available = db.get("config")["budget"].get("wall_seconds", 3600) or 3600
         life["protection_limit_seconds"] = max(0, available - estimate["reserve_seconds"]) * settings(
             db.get("config"))["progress_budget_fraction"]
-        db.set(key(epoch), current)
+        save(db, epoch, current)
 
 
 def observe(db, epoch, identity):
@@ -59,7 +54,7 @@ def observe(db, epoch, identity):
     rows = completed(db, epoch)
     row = next((r for r in rows if r["id"] == identity), None)
     if row is None or json.loads(row["mission"]).get("kind") == "intermediate_integration":
-        db.set(key(epoch), current)
+        save(db, epoch, current)
         return
     result = json.loads(row["result"] or "{}")
     before = [json.loads(r["result"] or "{}") for r in rows[:rows.index(row)] if r["role"] == row["role"]]
@@ -99,7 +94,7 @@ def observe(db, epoch, identity):
             current["suspended"].remove(row["role"])
             db.event("active_late_progress_resumed", {"role": row["role"], "source_id": identity})
         db.event("active_progress_detected", {"role": row["role"], **life["protections"][row["role"]]})
-    db.set(key(epoch), current)
+    save(db, epoch, current)
 
 
 def analysis_current(db, epoch, role, *, attempted=False):
@@ -190,7 +185,7 @@ def admitted(db, epoch, role, identity):
         db.event("active_protected_admission" if protected else "active_unprotected_followup", {
             "role": role, "progress_role": owner, "experiment_id": identity, "protected": protected,
             "source_id": item["source_id"], "estimated_seconds": cost, "remaining_trials": item["remaining"]})
-    db.set(key(epoch), current)
+    save(db, epoch, current)
 
 
 def invalidate(db, epoch, snapshot, action):
@@ -272,8 +267,6 @@ def request_close(db, epoch, current, action, snapshot, decision_id):
     supplied = {(h["report_id"], h["index"]): h for h in reviews}
     if set(supplied) != set(expected) or len(supplied) != len(reviews):
         raise InfrastructureError("Closure must account for every latest analyst hypothesis")
-    from .active_closure_evidence import validate_review
-
     for identity, review in supplied.items():
         validate_review(expected[identity], review, snapshot)
         if review["disposition"] == "budget" and forecast_independent(db, [expected[identity]["tree"]])["can_admit"]:
@@ -299,7 +292,7 @@ def idle_review(db, epoch):
     life["closing"] = life["closing"] or {"id": "idle-" + marker, "requested_at": time.time(),
                                          "evidence_ids": ids(db, epoch), "implicit": True}
     life["review_revision"] += 1
-    db.set(key(epoch), current)
+    save(db, epoch, current)
     db.event("active_idle_review", {"evidence_ids": ids(db, epoch), "suspended": current["suspended"]})
     return True
 
@@ -338,6 +331,6 @@ def resume_after_idle_review(db, epoch, roles):
               "resumed_roles": eligible, "closing_request": request["id"],
               "evidence_ids": ids(db, epoch)}
     life["closure_history"].append(detail)
-    db.set(key(epoch), current)
+    save(db, epoch, current)
     db.event("active_idle_recovery", detail)
     return True

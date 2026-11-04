@@ -54,6 +54,12 @@ def dsh_connection(settings: dict, contract: dict) -> dict:
     return {"dsh_romeo": value}
 
 
+def _current_profile(profile: dict) -> None:
+    if "advisor_runtime" in profile:
+        raise AppError("Le profil ROMEO contient advisor_runtime, retiré avec TabPFN. "
+                       "Sauvegardez romeo.json puis retirez ce réglage pour les nouvelles missions.")
+
+
 def connection(path: Path) -> dict | None:
     if not path.is_file():
         return None
@@ -87,9 +93,7 @@ def freeze_bundle(store: Store, mission: dict, settings: dict) -> tuple[Path, di
     if profile is None:
         raise AppError("Le profil " + prepared["target"] + " n'est pas encore installé sur ROMEO.")
     search = search_settings(selected["contract"])
-    if "advisor_runtime" in profile:
-        raise AppError("Le profil ROMEO contient advisor_runtime, retiré avec TabPFN. "
-                       "Sauvegardez romeo.json puis retirez ce réglage pour les nouvelles missions.")
+    _current_profile(profile)
     pool = generator_pool(selected["contract"]) if selected["contract"].get("generator_pool") else []
     if search["algorithm"] == "ab-mcts-m" and "ab-mcts-m" not in profile.get("search_algorithms", []):
         raise AppError("AB-MCTS-M exige le profil optionnel sakana-m installé et déclaré sur ROMEO.")
@@ -292,9 +296,7 @@ class Missions:
         validate_contract(prepared["contract"]["contract"])
         if prepared["target"] not in settings["profiles"]:
             raise AppError("L'environnement pour cette cible n'est pas configuré.")
-        if "advisor_runtime" in settings["profiles"][prepared["target"]]:
-            raise AppError("Le profil ROMEO contient advisor_runtime, retiré avec TabPFN. "
-                           "Sauvegardez romeo.json puis retirez ce réglage pour les nouvelles missions.")
+        _current_profile(settings["profiles"][prepared["target"]])
         require_identity(prepared["contract"])
         dsh_connection(settings, prepared["contract"]["contract"])
         editable_files(prepared["contract"])

@@ -6,36 +6,17 @@ import json
 import math
 import time
 
-from .active_contract import VERSION, enabled
-from .core import InfrastructureError, canonical
-
-
-def key(epoch):
-    return f"active_forest:{epoch}"
-
-
-def state(db, epoch):
-    return db.get(key(epoch), {"version": VERSION, "revision": 0, "children": [],
-        "suspended": [], "imports": {}, "advice": {}, "analysts": {}, "jobs": [],
-        "decisions": {}, "mother_watermark": None, "closed": False})
-
-
-def children(db, epoch):
-    initial = db.get(f"forest_plan:{epoch}", {}).get("children", [])
-    return [*initial, *state(db, epoch)["children"]]
-
-
-def imports(db, epoch, role):
-    return state(db, epoch)["imports"].get(role, [])
-
-
-def _planned(db, epoch, current):
-    """Trees of the decision being applied, including those created by its earlier actions."""
-    return [*db.get(f"forest_plan:{epoch}", {}).get("children", []), *current["children"]]
+from .active_forest import children, event, lifecycle, protections, save, state
+from .active_forest import imports as imports  # Re-exported: tests import it from here.
+from .active_forest import key as key  # Re-exported: tests import it from here.
+from .active_lifecycle import ancestors, guarded, invalidate, request_close
+from .active_settings import enabled, settings
+from .core import InfrastructureError
+from .independent_budget import forecast_independent
 
 
 def _new_role(db, epoch, current, prefix):
-    roles = [c["role"] for c in _planned(db, epoch, current)]
+    roles = [c["role"] for c in children(db, epoch, current)]
     return prefix + str(max([int(r[len(prefix):]) for r in roles if r.startswith(prefix)
                              and r[len(prefix):].isdigit()] or [0]) + 1)
 
@@ -60,9 +41,6 @@ def measured_source(db, epoch, identity):
 
 
 def _action(db, epoch, current, action, decision_id, snapshot):
-    from .active_lifecycle import guarded, lifecycle, request_close
-    from .independent_budget import forecast_independent
-
     kind, role = action["kind"], action["tree"]
     config = db.get("config")
     if kind == "share" and not enabled(config, "sharing"):
@@ -136,15 +114,12 @@ def _action(db, epoch, current, action, decision_id, snapshot):
 
 
 def _refinement(db, epoch, current, action, decision_id):
-    from .active_contract import settings
-    from .independent_budget import forecast_independent
-
     if db.get("config").get("binary_tree", {}).get("enabled"):
         raise InfrastructureError("Seeded refinements require a TreeQuest policy")
     source = measured_source(db, epoch, action["source_ids"][0])
     if source["role"] != action["tree"]:
         raise InfrastructureError("A refinement source must belong to its target tree")
-    parent = next(c for c in _planned(db, epoch, current) if c["role"] == action["tree"])
+    parent = next(c for c in children(db, epoch, current) if c["role"] == action["tree"])
     for child in current["children"]:
         if child.get("kind") == "refinement" and child.get("base_source_id") == source["id"]:
             return {"existing_tree": child["role"], "base_source_id": source["id"]}
@@ -173,8 +148,6 @@ def apply(db, epoch, job_id, snapshot, decision):
     No TreeQuest, evaluator, file or model side effect takes place here. Tree
     initialization and admissions consume this durable desired state afterwards.
     """
-    from .active_lifecycle import guarded, invalidate, lifecycle
-
     current = state(db, epoch)
     if job_id in current["decisions"]:
         return current["decisions"][job_id]
@@ -211,22 +184,16 @@ def apply(db, epoch, job_id, snapshot, decision):
     receipt["newer_evidence_ids"] = [r["id"] for r in db.rows(
         "SELECT id FROM trials WHERE epoch=? AND state<>'pending' ORDER BY created,id", (epoch,)) if r["id"] not in known]
     current["decisions"][job_id] = receipt
-    # Use SQL directly: nested Registry.set/event calls would commit too early.
-    with db.connection:
-        db.connection.execute("INSERT OR REPLACE INTO metadata(key,value) VALUES(?,?)", (key(epoch), canonical(current)))
-        db.connection.execute("INSERT INTO events(kind,payload,created) VALUES(?,?,?)",
-                              ("active_decision", canonical(receipt), receipt["applied_at"]))
+    save(db, epoch, current, event("active_decision", receipt, receipt["applied_at"]))
     return receipt
 
 
 def context(db, mission):
-    from .active_lifecycle import ancestors
-
     current = state(db, mission.epoch)
     analyst = current["analysts"].get(mission.role, {})
-    protections = current.get("lifecycle", {}).get("protections", {})
+    table = protections(current)
     parents = ancestors(db, mission.epoch, mission.id)
-    protected = next((p for p in protections.values() if p["source_id"] in parents and p["remaining"]), None)
+    protected = next((p for p in table.values() if p["source_id"] in parents and p["remaining"]), None)
     return {"plan_revision": current["revision"], "analyst_report_id": analyst.get("report_id"),
             "analyst_interpretation": analyst.get("report"),
             "mother_interpretation": current["advice"].get(mission.role),

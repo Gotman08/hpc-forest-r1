@@ -1,10 +1,24 @@
-"""Verified online SQLite snapshots, including committed WAL transactions."""
+"""SQLite units of work and verified online snapshots, including committed WAL transactions."""
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 from .files import atomic_path
+
+
+@contextmanager
+def transaction(path: Path, *, timeout: float, rows: bool = False):
+    """Commit the body's statements together or roll them back; always close the connection."""
+    db = sqlite3.connect(path, timeout=timeout)
+    if rows:
+        db.row_factory = sqlite3.Row
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
 
 
 def backup_database(source: Path, destination: Path) -> None:

@@ -270,6 +270,37 @@ def test_unfinished_analyst_calls_are_not_counted_as_reports(tmp_path, campaign)
     assert value["analyses"][0]["report_id"] == "proof-1"
 
 
+def test_engine_record_with_receipts_reports_and_closure_is_displayed(tmp_path, campaign):
+    closing = {"id": "active-mother-1:0", "requested_at": 2.0, "evidence_ids": ["a"]}
+    history = [{"decision_id": "active-mother-0:0", "closure_deferred": "protected_experiments",
+                "resumed_roles": ["T1"]}]
+    receipt = {"snapshot_id": "s", "plan_revision": 0, "resulting_revision": 1, "applied_at": 2.0,
+               "newer_evidence_ids": [], "actions": [{
+                   "id": "active-mother-1:0", "status": "applied", "closure_pending": True,
+                   "reason": "drain_and_review", "action": {"kind": "close", "rationale": "Revue"}}]}
+    record = {"version": "hpc-forest-active-v5-batched-exploration", "revision": 1,
+              "children": [{"role": "T2", "subject": "Nouvelle piste", "objective": "Mesurer",
+                            "kind": "research"}],
+              "suspended": [], "imports": {}, "advice": {}, "jobs": ["active-analyst-1"],
+              "analysts": {"T1": {"status": "complete", "report_id": "active-analyst-1",
+                                  "report": {"action": "report"}, "reviewed_ids": ["a"]}},
+              "decisions": {"active-mother-1": receipt}, "mother_watermark": None, "closed": False,
+              "lifecycle": {"closing": closing, "review_revision": 2, "observed_ids": ["a"],
+                            "protections": {"T1": {"source_id": "a", "remaining": 1,
+                                                   "reason": "first_correct", "admissions": []}},
+                            "protected_seconds_reserved": 0.0, "protection_limit_seconds": 60,
+                            "idle_review_key": None, "closure_history": history}}
+    with sqlite3.connect(campaign / "registry.sqlite3") as db:
+        db.execute("UPDATE metadata SET value=? WHERE key='active_forest:1'", (json.dumps(record),))
+    service = Campaigns(Store(tmp_path / "store"))
+    value = service.snapshot(service.register(campaign)["id"])
+    assert [(tree["id"], tree["subject"]) for tree in value["trees"]] == [
+        ("T1", "Vectoriser"), ("T2", "Nouvelle piste")]
+    assert [(a["role"], a["report_id"]) for a in value["analyses"]] == [("T1", "active-analyst-1")]
+    assert value["decisions"] == [receipt]
+    assert value["closure"] == closing and value["closure_history"] == history
+
+
 def test_incomplete_pipeline_does_not_expose_stale_archive(tmp_path, campaign):
     with sqlite3.connect(campaign / "registry.sqlite3") as db:
         db.execute("DELETE FROM metadata WHERE key='postprocess:1'")

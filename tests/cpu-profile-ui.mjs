@@ -6,8 +6,8 @@ import {preparedView} from "../src/hpc_forest/webapp/static/views.mjs";
 test("prepared target description is reviewable and escaped",()=>{
   const contract={model:"dsh-deepseek-v4.1-flash-1017-1m",reasoning_effort:"max",
     target_description:"EPYC 7713 <target>, 256 threads; measurements on EPYC 9654"};
-  const html=preparedView({id:"one",name:"Fixture",project_id:"project",target:"cpu",
-    contract:{...contract,contract}});
+  const html=String(preparedView({id:"one",name:"Fixture",project_id:"project",target:"cpu",
+    contract:{...contract,contract}}));
   assert.match(html,/Matériel cible transmis aux agents/);
   assert.match(html,/EPYC 7713 &lt;target&gt;, 256 threads/);
   assert(!html.includes("<target>"));

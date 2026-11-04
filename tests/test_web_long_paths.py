@@ -8,6 +8,7 @@ import pytest
 
 from hpc_forest.config import load_config
 from hpc_forest.registry import Registry
+from hpc_forest.storage.files import plain_path, plain_text
 from hpc_forest.webapp.campaigns import Campaigns
 from hpc_forest.webapp.execution import Missions
 from hpc_forest.webapp.paths import AppError, contained, database_uri, filesystem_path
@@ -22,6 +23,48 @@ from hpc_forest.webapp.store import Store
 ])
 def test_database_uri_preserves_location_without_a_device_authority(path, expected):
     assert database_uri(path) == expected
+
+
+@pytest.mark.parametrize("value,expected", [
+    (r"C:\evidence\registry.sqlite3", r"C:\evidence\registry.sqlite3"),
+    (r"\\?\C:\evidence\registry.sqlite3", r"C:\evidence\registry.sqlite3"),
+    (r"\\?\UNC\host\share\registry.sqlite3", r"\\host\share\registry.sqlite3"),
+    ("/tmp/evidence/registry.sqlite3", "/tmp/evidence/registry.sqlite3"),
+    ("evidence/registry.sqlite3", "evidence/registry.sqlite3"),
+])
+def test_plain_path_strips_only_the_extended_length_prefix(value, expected):
+    assert plain_text(value) == expected
+    assert plain_path(value) == Path(expected)
+
+
+def test_filesystem_path_prefixes_once_and_keeps_the_callers_object(tmp_path):
+    relative = Path("relative")
+    if os.name != "nt":
+        assert filesystem_path(relative) is relative and filesystem_path(tmp_path) is tmp_path
+        return
+    prefixed = Path("\\\\?\\" + str(tmp_path))
+    assert filesystem_path(prefixed) is prefixed
+    assert filesystem_path(tmp_path) == prefixed
+    assert filesystem_path(Path(r"\\host\share\view")) == Path(r"\\?\UNC\host\share\view")
+    assert filesystem_path(relative) == Path("\\\\?\\" + str(relative.absolute()))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Only Windows paths gain the extended-length prefix")
+def test_filesystem_path_resolves_a_relative_path_against_one_working_directory(monkeypatch):
+    reads = []
+
+    def getcwd():
+        reads.append(f"C:\\cwd{len(reads)}")
+        return reads[-1]
+    monkeypatch.setattr(os, "getcwd", getcwd)
+    view = filesystem_path(Path("view"))
+    monkeypatch.undo()
+    assert view == Path(r"\\?\C:\cwd0\view")
+
+
+def test_database_uri_of_an_extended_view_names_its_drive_path(tmp_path):
+    database = tmp_path / "registry.sqlite3"
+    assert database_uri(filesystem_path(database)) == database.as_uri()
 
 
 def test_snapshot_install_preserves_long_evidence_and_read_only_registry(tmp_path):

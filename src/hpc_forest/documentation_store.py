@@ -5,11 +5,9 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import tempfile
 import time
 import uuid
-from contextlib import contextmanager
 from pathlib import Path
 
 from .core import FileLock, InfrastructureError
@@ -21,6 +19,7 @@ from .documentation_fetch import (
     official_url,
     source_version,
 )
+from .storage.sqlite import transaction
 
 
 class DocumentationStore:
@@ -42,14 +41,8 @@ class DocumentationStore:
                 if db.execute("SELECT value FROM binding WHERE key=?", (key,)).fetchone()[0] != value:
                     raise ValueError("The documentation campaign or official catalogue changed")
 
-    @contextmanager
     def connection(self):
-        db = sqlite3.connect(self.root / "index.sqlite3", timeout=30)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+        return transaction(self.root / "index.sqlite3", timeout=30)
 
     def audit(self, request_id: str, action: str, payload: dict):
         with self.connection() as db:
@@ -74,15 +67,17 @@ class DocumentationStore:
                 "formats": ["HTML", "PDF", "XML", "plain text"], "read_only": True,
                 "queries_leave_client": False}
 
-    def _cached(self, url: str) -> dict | None:
-        with self.connection() as db:
-            row = db.execute("SELECT payload FROM documents WHERE url=?", (url,)).fetchone()
-        if row is None:
-            return None
-        document = json.loads(row[0])
+    @staticmethod
+    def _verified(payload: str) -> dict:
+        document = json.loads(payload)
         if hashlib.sha256(document["text"].encode()).hexdigest() != document["text_sha256"]:
             raise ValueError("Cached documentation text changed")
         return document
+
+    def _cached(self, url: str) -> dict | None:
+        with self.connection() as db:
+            row = db.execute("SELECT payload FROM documents WHERE url=?", (url,)).fetchone()
+        return None if row is None else self._verified(row[0])
 
     def document(self, url: str) -> dict:
         url, source_id = official_url(url)
@@ -185,9 +180,7 @@ class DocumentationStore:
             rows = db.execute("SELECT payload FROM documents WHERE source_id=? ORDER BY url", (source_id,)).fetchall()
         hits = []
         for row in rows:
-            document = json.loads(row[0])
-            if hashlib.sha256(document["text"].encode()).hexdigest() != document["text_sha256"]:
-                raise ValueError("Cached documentation text changed")
+            document = self._verified(row[0])
             lines = document["text"].splitlines()
             positions = []
             for number, line in enumerate(lines):

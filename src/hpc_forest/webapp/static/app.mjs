@@ -1,4 +1,4 @@
-import {api, escapeHTML as e} from "./helpers.mjs";
+import {api, html, render, trusted, short, focusKey, restoreFocus} from "./helpers.mjs";
 import {validationFormValues, syncValidationControls} from "./validation.mjs";
 import {icon} from "./icons.mjs";
 import {searchFormValues, syncGeneratorControls} from "./search.mjs";
@@ -8,12 +8,14 @@ import {shell, empty, projectView, prepareView, preparedView, missionView, trial
   resultsView, historyView, settingsView, eventsView, remoteMissionView} from "./views.mjs";
 
 function syncFormControls(form) { syncGeneratorControls(form); syncValidationControls(form); }
+// remoteMissionView returns a primitive string built with html`` (see views.mjs).
+const remoteView = (mission,campaign) => trusted(remoteMissionView(mission,campaign));
 
 const app = document.querySelector("#app");
 const state = {info:null, projects:[], campaigns:[], project:null, campaign:null, prepared:null,
   uploads:[], uploadName:"", trial:null, source:null, tab:"tests", zoom:1, history:[], historyPage:1, historyPageSize:10,
   filter:"", query:"", attachmentRole:"statement", busy:false, dirty:false, drafts:new Map(),context:null, mission:null};
-let navigation = 0, selection = 0, notificationTimer;
+let navigation = 0, selection = 0, notificationTimer, focusMain = false, eventsOpener = "show-events";
 const remembered = key => { try { return localStorage.getItem(key); } catch { return null; } };
 const remember = (key,value) => { try { localStorage.setItem(key,value); } catch { /* Optional. */ } };
 function syncTheme() {
@@ -21,10 +23,12 @@ function syncTheme() {
   document.querySelector('meta[name="theme-color"]').content=getComputedStyle(document.documentElement).getPropertyValue("--page").trim();
   const toggle=document.querySelector('[data-action="toggle-theme"]');
   if(!toggle) return;
-  const label=dark?"Passer au thème clair":"Passer au thème sombre";
-  toggle.setAttribute("aria-label",label); toggle.title=label;
-  toggle.innerHTML=icon(dark?"sun":"moon")+'<span>'+(dark?"Mode clair":"Mode sombre")+'</span>';
+  // The name is the visible label (also when narrow layouts hide it); the title describes the action.
+  const label=dark?"Mode clair":"Mode sombre";
+  toggle.setAttribute("aria-label",label); toggle.title=dark?"Passer au thème clair":"Passer au thème sombre";
+  render(toggle,html`${icon(dark?"sun":"moon")}<span>${label}</span>`);
 }
+const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 try {
   const saved=JSON.parse(remembered("forest.context"));
   if(saved&&["new","project","prepared","campaign","mission"].includes(saved.kind)&&typeof saved.id==="string") state.context=saved;
@@ -35,7 +39,7 @@ const notify = (message,error=false) => {
   el.textContent=message; el.className="notice visible"+(error?" error":"");
   clearTimeout(notificationTimer); notificationTimer=setTimeout(()=>el.classList.remove("visible"),6500);
 };
-const go = hash => { if(location.hash===hash) render(); else location.hash=hash; };
+const go = hash => { if(location.hash===hash) showRoute(); else location.hash=hash; };
 const main = () => document.querySelector("#main");
 const historyMarkup = () => historyView(state.history,state.filter,state.query,state.historyPage,state.historyPageSize);
 const projectId = () => state.project?.id || remembered("forest.project");
@@ -45,7 +49,7 @@ const selectProject = value => { state.project=value; remember("forest.project",
 function effortOptions(model, wanted) {
   const field=document.querySelector("#effort-choice");
   const {values,value}=effortSelection(model,wanted,state.info.models);
-  field.innerHTML=values.map(v=>'<option value="'+e(v)+'">'+e(v)+'</option>').join("");
+  render(field,html`${values.map(v=>html`<option value="${v}">${v}</option>`)}`);
   field.value=value;
   document.querySelector("#model-help").textContent=modelHelp(model,state.info);
 }
@@ -56,17 +60,24 @@ async function catalog() {
   setModelCatalog(state.info.models);
 }
 
-async function render() {
+// Replacing the shell drops the focus: when it was in the app, the new page gets it, without a focus
+// ring since main is not a control (the skip link still shows one, as before).
+function landFocus() {
+  if(focusMain&&!app.contains(document.activeElement)) main()?.focus({preventScroll:true,focusVisible:false});
+  focusMain=false;
+}
+async function showRoute() {
   const token=++navigation; ++selection; state.dirty=false;
+  focusMain||=app.contains(document.activeElement);
   let [,page="project",kind,id]=(location.hash||"#/project").split("/");
   if(!["project","prepare","mission","results","history","settings"].includes(page)) page="project";
-  app.innerHTML=shell(page);
+  render(app,shell(page));
   syncTheme();
-  main().innerHTML='<div class="loading-state"><span class="spinner"></span>Chargement de votre espace…</div>';
+  render(main(),html`<div class="loading-state"><span class="spinner"></span>Chargement de votre espace…</div>`);
   try {
     await catalog();
     if(token!==navigation) return;
-    let html,name="";
+    let view,name="";
     if(page==="project") {
       if(kind==="new") { state.project=null; context("new",""); }
       else {
@@ -77,15 +88,15 @@ async function render() {
         else state.project=null;
       }
       name=state.project?.name||"";
-      html=projectView(state.project,state.uploads,state.projects);
+      view=projectView(state.project,state.uploads,state.projects);
     } else if(page==="prepare") {
       const chosen=kind||projectId();
       if(chosen) {
         const record=await api("/projects/"+chosen); if(token!==navigation) return;
         selectProject(record); name=state.project.name;
-        html=prepareView(state.project,state.info);
-      } else html=empty("Commencez par votre projet","Déposez le code avant de préparer sa vérification.",
-        '<a class="button primary" href="#/project/new">Déposer un projet</a>');
+        view=prepareView(state.project,state.info);
+      } else view=empty("Commencez par votre projet","Déposez le code avant de préparer sa vérification.",
+        html`<a class="button primary" href="#/project/new">Déposer un projet</a>`);
     } else if(page==="mission") {
       if(!kind&&state.context?.kind==="prepared") { kind="prepared"; id=state.context.id; }
       if(!kind&&state.context?.kind==="mission") { kind="run"; id=state.context.id; }
@@ -93,20 +104,20 @@ async function render() {
         const mission=await api("/missions/"+id); if(token!==navigation) return;
         state.mission=mission; context("mission",id); name=mission.name; state.trial=null; state.zoom=1;
         state.campaign=mission.campaign_id?await api("/campaigns/"+mission.campaign_id):null;
-        html=remoteMissionView(mission,state.campaign);
+        view=remoteView(mission,state.campaign);
       } else if(kind==="prepared"&&id) {
         const record=await api("/prepared/"+id); if(token!==navigation) return;
         state.prepared=record; name=state.prepared.name; context("prepared",id);
-        html=preparedView(state.prepared,state.info);
+        view=preparedView(state.prepared,state.info);
       } else {
         const chosen=kind==="campaign"?id:campaignId();
         if(chosen) {
           const record=await api("/campaigns/"+chosen); if(token!==navigation) return;
           state.campaign=record;
           remember("forest.campaign",chosen); context("campaign",chosen); state.trial=null; state.source=null; state.zoom=1;
-          name=state.campaign.name; html=missionView(state.campaign);
-        } else html=empty("Aucune campagne lancée pour ce projet","Préparez son dossier, ou consultez une autre campagne dans l’historique.",
-          '<a class="button primary" href="#/prepare">Préparer le projet</a>');
+          name=state.campaign.name; view=missionView(state.campaign);
+        } else view=empty("Aucune campagne lancée pour ce projet","Préparez son dossier, ou consultez une autre campagne dans l’historique.",
+          html`<a class="button primary" href="#/prepare">Préparer le projet</a>`);
       }
     } else if(page==="results") {
       let chosen=kind||campaignId();
@@ -119,14 +130,14 @@ async function render() {
         if(record.mission_id) {
           state.mission=await api("/missions/"+record.mission_id); context("mission",record.mission_id);
         } else context("campaign",chosen);
-        name=state.campaign.name; html=resultsView(state.campaign);
-      } else html=empty("Aucun résultat pour ce projet","Aucune campagne n’a été confirmée pour le projet sélectionné. Les campagnes existantes restent dans l’historique.",
-        '<a class="button secondary" href="#/history">Voir l’historique</a>');
+        name=state.campaign.name; view=resultsView(state.campaign);
+      } else view=empty("Aucun résultat pour ce projet","Aucune campagne n’a été confirmée pour le projet sélectionné. Les campagnes existantes restent dans l’historique.",
+        html`<a class="button secondary" href="#/history">Voir l’historique</a>`);
     } else if(page==="history") {
-      state.history=await api("/history"); html=historyMarkup();
-    } else html=settingsView(state.info,state.campaigns.length);
+      state.history=await api("/history"); view=historyMarkup();
+    } else view=settingsView(state.info,state.campaigns.length);
     if(token!==navigation) return;
-    app.innerHTML=shell(page,name); main().innerHTML=html;
+    render(app,shell(page,name)); render(main(),view);
     syncTheme();
     const draft=page==="prepare"&&state.drafts.get(state.project?.id);
     if(draft) {
@@ -146,25 +157,24 @@ async function render() {
     syncFormControls(document.querySelector("#contract-form"));
     if(page==="project"&&!state.project) document.querySelector("#project-name").value=state.uploadName;
     document.title=(name?name+" · ":"")+"Forest — Espace de travail";
+    landFocus();
   } catch(error) {
     if(token!==navigation) return;
-    main().innerHTML=empty("Cet écran n’est pas disponible",e(error.message),
-      '<button class="button primary" data-action="retry">Réessayer</button>');
+    render(main(),empty("Cet écran n’est pas disponible",error.message,
+      html`<button class="button primary" data-action="retry">Réessayer</button>`));
+    landFocus();
   }
 }
 
 function displayLiveMission(mission,campaign) {
   const target=main(), board=target.querySelector(".forest-scroll");
   const pagePosition=[window.scrollX,window.scrollY], boardPosition=[board?.scrollLeft||0,board?.scrollTop||0];
-  const focus=document.activeElement;
-  const focusSelector=focus?.id?"#"+CSS.escape(focus.id):
-    ["action","node"].filter(key=>focus?.dataset?.[key]).map(key=>
-      '[data-'+key+'="'+CSS.escape(focus.dataset[key])+'"]')[0];
+  const focus=focusKey(target);
   const opened=[...target.querySelectorAll("details[open]")].map(el=>el.querySelector("summary")?.textContent);
-  const html=remoteMissionView(mission,campaign);
+  const view=remoteView(mission,campaign);
   state.mission=mission; state.campaign=campaign;
   // Keep the shell in place: no loading screen or scroll reset between observations.
-  target.innerHTML=html;
+  render(target,view);
   const canvas=target.querySelector(".forest-canvas"), zoom=target.querySelector("#zoom-value");
   if(canvas) canvas.style.zoom=state.zoom;
   if(zoom) zoom.textContent=Math.round(state.zoom*100)+" %";
@@ -173,7 +183,7 @@ function displayLiveMission(mission,campaign) {
   target.querySelectorAll("details").forEach(el=>{
     if(opened.includes(el.querySelector("summary")?.textContent)) el.open=true;
   });
-  if(focusSelector) document.querySelector(focusSelector)?.focus({preventScroll:true});
+  restoreFocus(focus,target);
   window.scrollTo(...pagePosition);
 }
 
@@ -210,7 +220,8 @@ function acceptFiles(files) {
   if(chosen.reduce((n,f)=>n+f.size,0)>state.info.limits.upload_bytes) throw new Error("Le dépôt dépasse 64 Mio.");
   state.uploadName=document.querySelector("#project-name")?.value||state.uploadName;
   state.uploads=chosen;
-  main().innerHTML=projectView(null,chosen,state.projects);
+  const focus=focusKey(main());
+  restoreFocus(focus,render(main(),projectView(null,chosen,state.projects)));
   document.querySelector("#project-name").value=state.uploadName;
 }
 
@@ -257,7 +268,13 @@ async function selectTrial(id) {
   const trial=await api("/campaigns/"+state.campaign.id+"/trials/"+encodeURIComponent(id));
   if(token!==selection||route!==navigation) return;
   state.trial=trial;
-  document.querySelectorAll(".node").forEach(n=>n.classList.toggle("selected",n.dataset.node===id));
+  document.querySelectorAll(".node").forEach(n=>{
+    const selected=n.dataset.node===id;
+    n.classList.toggle("selected",selected);
+    if(selected) n.setAttribute("aria-current","true"); else n.removeAttribute("aria-current");
+  });
+  const status=document.querySelector("#trial-status");
+  if(status) status.textContent="Variante "+short(trial.id)+" affichée.";
   await showTrialTab(state.tab);
 }
 async function showTrialTab(tab,path) {
@@ -265,12 +282,14 @@ async function showTrialTab(tab,path) {
   const token=++selection, route=navigation, trial=state.trial;
   state.tab=tab;
   const panel=document.querySelector("#trial-panel"); if(!panel) return;
-  panel.innerHTML=trialPane(trial,state.source,tab);
+  // A tab or the file picker keeps the focus across the re-render.
+  restoreFocus(focusKey(panel),render(panel,trialPane(trial,state.source,tab)));
   if(["code","diff"].includes(tab)&&trial.files.length) {
     const name=path||state.source?.path||trial.files[0];
     const result=await api("/campaigns/"+state.campaign.id+"/trials/"+trial.id+"/source?path="+encodeURIComponent(name));
     if(token!==selection||route!==navigation) return;
-    state.source=result; panel.innerHTML=trialPane(trial,result,tab);
+    state.source=result;
+    restoreFocus(focusKey(panel),render(panel,trialPane(trial,result,tab)));
   }
 }
 
@@ -289,7 +308,7 @@ app.addEventListener("click",event=>{
   }
   if(name==="history-page") {
     state.historyPage=Number(action.dataset.page);
-    main().innerHTML=historyMarkup();
+    render(main(),historyMarkup());
     document.querySelector('.history-pagination [aria-current="page"]')?.focus({preventScroll:true});
     return;
   }
@@ -304,12 +323,17 @@ app.addEventListener("click",event=>{
     document.querySelector("#zoom-value").textContent=Math.round(state.zoom*100)+" %"; return;
   }
   if(name==="show-events"||name==="show-analyses") {
-    const panel=document.querySelector("#events-panel"); panel.hidden=false;
-    panel.innerHTML=eventsView(state.campaign,name==="show-analyses"); panel.scrollIntoView({behavior:"smooth",block:"start"}); return;
+    const panel=document.querySelector("#events-panel"); panel.hidden=false; eventsOpener=name;
+    render(panel,eventsView(state.campaign,name==="show-analyses"));
+    panel.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"start"});
+    panel.querySelector('[data-action="hide-events"]').focus({preventScroll:true}); return;
   }
-  if(name==="hide-events") { document.querySelector("#events-panel").hidden=true; return; }
+  if(name==="hide-events") {
+    document.querySelector("#events-panel").hidden=true;
+    document.querySelector('[data-action="'+eventsOpener+'"]')?.focus(); return;
+  }
   operation(async()=>{
-    if(name==="retry") await render();
+    if(name==="retry") await showRoute();
     else if(name==="import") {
       const form=new FormData();
       for(const file of state.uploads) form.append("files",file,file.name);
@@ -322,10 +346,10 @@ app.addEventListener("click",event=>{
       notify("Nouvelle copie créée ; l’original est conservé."); go("#/prepare/"+state.project.id);
     } else if(name==="resume-tracking") {
       state.mission=await api("/missions/"+state.mission.id+"/resume-tracking",{method:"POST"});
-      notify("Réconciliation du job existant demandée."); await render();
+      notify("Réconciliation du job existant demandée."); await showRoute();
     } else if(name==="stop") {
       state.mission=await api("/missions/"+state.mission.id+"/stop",{method:"POST"});
-      notify("Demande d’arrêt sauvegardée."); await render();
+      notify("Demande d’arrêt sauvegardée."); await showRoute();
     } else if(name==="launch") {
       const mission=await api("/prepared/"+state.prepared.id+"/launch",{method:"POST"});
       state.mission=mission; context("mission",mission.id);
@@ -341,7 +365,12 @@ app.addEventListener("click",event=>{
 app.addEventListener("submit",event=>{
   if(event.target.id!=="contract-form") return;
   event.preventDefault(); operation(async()=>{
-    if(await saveContract()) { main().innerHTML=prepareView(state.project,state.info); syncFormControls(document.querySelector("#contract-form")); notify("Contrat sauvegardé."); }
+    if(await saveContract()) {
+      const scope=main(), focus=focusKey(scope), lost=document.activeElement!==scope&&scope.contains(document.activeElement);
+      render(scope,prepareView(state.project,state.info)); syncFormControls(document.querySelector("#contract-form"));
+      if(!restoreFocus(focus,scope)&&lost) scope.querySelector('#contract-form [type="submit"]')?.focus({preventScroll:true});
+      notify("Contrat sauvegardé.");
+    }
   });
 });
 app.addEventListener("input",event=>{
@@ -362,7 +391,7 @@ app.addEventListener("input",event=>{
   if(event.target.id==="history-search") {
     state.query=event.target.value; state.historyPage=1;
     const start=event.target.selectionStart;
-    main().innerHTML=historyMarkup();
+    render(main(),historyMarkup());
     const search=document.querySelector("#history-search"); search.focus(); search.setSelectionRange(start,start);
   }
 });
@@ -375,19 +404,19 @@ app.addEventListener("change",event=>operation(async()=>{
   else if(el.id==="history-filter"||el.id==="history-page-size") {
     if(el.id==="history-filter") state.filter=el.value;
     else state.historyPageSize=Number(el.value);
-    state.historyPage=1; main().innerHTML=historyMarkup();
+    state.historyPage=1; render(main(),historyMarkup());
     document.getElementById(el.id)?.focus({preventScroll:true});
   }
   else if(el.id==="attachment-input"&&el.files.length) {
     const form=new FormData(); form.append("file",el.files[0]); form.append("role",state.attachmentRole);
     selectProject(await api("/projects/"+state.project.id+"/attachments",{method:"POST",body:form}));
-    main().innerHTML=projectView(state.project,[],state.projects); notify("Document ajouté au projet.");
+    const focus=focusKey(main());
+    restoreFocus(focus,render(main(),projectView(state.project,[],state.projects))); notify("Document ajouté au projet.");
   }
 }));
 app.addEventListener("keydown",event=>{
   if(!["Enter"," "].includes(event.key)) return;
   if(event.target.matches("[data-node]")) { event.preventDefault(); operation(()=>selectTrial(event.target.dataset.node)); }
-  else if(event.target.id==="dropzone") { event.preventDefault(); document.querySelector("#files-input").click(); }
 });
 app.addEventListener("dragover",event=>{
   const zone=event.target.closest("#dropzone");
@@ -401,7 +430,7 @@ app.addEventListener("drop",event=>{
   const files=droppedFiles(event.dataTransfer);
   operation(async()=>acceptFiles(await files));
 });
-window.addEventListener("hashchange",render);
+window.addEventListener("hashchange",showRoute);
 window.addEventListener("storage",event=>{
   if(event.key!==null&&event.key!=="forest.theme") return;
   document.documentElement.dataset.theme=event.newValue==="light"?"light":"dark";
@@ -409,7 +438,7 @@ window.addEventListener("storage",event=>{
 });
 document.querySelector(".skip-link").addEventListener("click",event=>{ event.preventDefault(); main()?.focus(); });
 window.addEventListener("beforeunload",event=>{ if(state.drafts.size) { event.preventDefault(); event.returnValue=""; } });
-render();
+showRoute();
 document.addEventListener("visibilitychange",()=>{
   document.documentElement.classList.toggle("page-hidden",document.hidden);
   if(!document.hidden) pollMission();

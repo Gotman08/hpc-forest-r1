@@ -7,6 +7,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+from hpc_forest import active_forest
+from hpc_forest.active_settings import enabled as active_enabled
 from hpc_forest.core import CandidateRejected, InfrastructureError, canonical, digest
 from hpc_forest.memory.contract import VERSION, settings, validate_read
 from hpc_forest.memory.overview import tree_overview
@@ -77,8 +79,6 @@ class MemoryReader:
         self.scope = "epoch=? AND protocol_id=?"
         self.args = [mission.epoch, protocol_id]
         if mission.role != "G":
-            from hpc_forest.active_contract import enabled as active_enabled
-
             imported = mission.import_ids if active_enabled(config) else []
             self.scope += " AND (tree_id=? OR tree_id='baseline'"
             self.args.append(mission.tree_id)
@@ -121,10 +121,8 @@ class MemoryReader:
         row = self.connection.execute("SELECT value FROM metadata WHERE key=?",
                                       (f"forest_plan:{self.mission.epoch}",)).fetchone()
         children = json.loads(row["value"])["children"] if row else []
-        active = self.connection.execute("SELECT value FROM metadata WHERE key=?",
-                                         (f"active_forest:{self.mission.epoch}",)).fetchone()
-        if active:
-            children.extend(json.loads(active["value"])["children"])
+        active = active_forest.read(self.connection, self.mission.epoch, {"children": []})
+        children.extend(active["children"])
         if self.mission.role != "G":
             children = [item for item in children if item["role"] == self.mission.role]
         items = [{"role": child["role"], "subject": child["subject"][:600],

@@ -153,163 +153,233 @@ def parser():
     return p
 
 
+def _doctor(args) -> int:
+    info = {
+        "python": sys.version,
+        "platform": platform.platform(),
+        "git": shutil.which("git"),
+        "codex": shutil.which("codex"),
+        "treequest": importlib.metadata.version("treequest"),
+    }
+    try:
+        info["compiler"] = compiler_identity()
+    except ForestError as exc:
+        info["compiler_error"] = str(exc)
+    emit(info)
+    return 0 if info.get("git") and info.get("compiler") else 1
+
+
+def _duration(config: dict, seconds: float) -> None:
+    config["budget"].update(wall_seconds=seconds, tokens=None,
+                            mission_tokens=None, search_slots=None, max_depth=0)
+    config["schedule"]["cycles"] = None
+    config["completion"].update(policy="finish-started", reserve_policy="adaptive",
+                                 confirm_final_g=True, postprocess_tokens=None)
+    config["harness"]["call_token_ceiling"] = None
+
+
+def _mother_trees(config: dict) -> None:
+    from .model_skills import policy as skills_policy
+
+    config["forest"] = {"policy": "mother", "conversation": "persistent", "integration": "pairwise",
+                        "plan_review_calls": 2}
+    config["skills"] = skills_policy()
+    config["schedule"].update(trials_per_role_per_cycle=1, integrations_per_cycle=0)
+
+
+def _active_mode(config: dict, mode: str) -> None:
+    config.setdefault("forest", {})["active"] = {"mode": mode}
+    if mode != "off":
+        config.setdefault("memory", {})["mode"] = "active"
+        config["harness"]["enabled"] = True
+        config["forest"]["integration"] = "memory-guided-v1"
+
+
+def _init_config(args) -> dict:
+    """Apply init options in order: --mother-trees replaces forest before later forest options."""
+    config = load_config(args.config)
+    if args.binary_tree is not None:
+        config["binary_tree"] = {"enabled": args.binary_tree}
+    if args.method:
+        config["method"] = args.method
+    if args.backend:
+        config["backend"] = args.backend
+    if args.duration is not None:
+        _duration(config, args.duration)
+    if args.mother_trees:
+        _mother_trees(config)
+    if args.plan_review_calls is not None:
+        config["forest"]["plan_review_calls"] = args.plan_review_calls
+    if args.active_mode is not None:
+        _active_mode(config, args.active_mode)
+    if args.statement:
+        config.setdefault("forest", {})["statement"] = args.statement.read_text(encoding="utf-8")
+    return config
+
+
+def _init(args) -> int:
+    config = _init_config(args)
+    workspace = create_workspace(args.workspace, config, args.source, args.validation)
+    emit({"workspace": str(workspace)})
+    return 0
+
+
+def _run(args) -> int:
+    with Controller(args.workspace) as controller:
+        if args.max_batches is not None and args.max_batches < 1:
+            raise ForestError("--max-batches must be positive")
+        state = controller.run(args.max_batches)
+        emit(state)
+        if args.confirm or (adaptive(controller.config) and state["status"] != "checkpointed"):
+            if adaptive(controller.config):
+                done = complete_local(controller, args.workspace)
+                emit(done)
+                return 0 if done["pipeline_complete"] else 1
+            emit(controller.confirm())
+    return 0
+
+
+def _campaign(method: str):
+    """status, confirm and new-epoch; the method is looked up by name on the opened campaign."""
+
+    def handler(args) -> int:
+        with Controller(args.workspace) as controller:
+            emit(getattr(controller, method)())
+        return 0
+
+    return handler
+
+
+def _report(args) -> int:
+    emit({"report": str(report(args.workspace, args.output))})
+    return 0
+
+
+def _observe(args) -> int:
+    """observe and observe-run. Both stages load before any work, never at CLI startup."""
+    from .observer_snapshot import prepare as prepare_observers
+    from .tree_observer import run as run_observers
+
+    if args.command == "observe":
+        emit({"manifest": str(prepare_observers(args.workspace, args.destination, max_calls=args.max_calls))})
+    if args.command == "observe-run" or args.run:
+        result = run_observers(args.destination)
+        emit({"complete": result["complete"], "usage": result["usage"],
+              "report": str(args.destination.resolve() / "REPORT.md")})
+        return 0 if result["complete"] else 1
+    return 0
+
+
+def _reliability(args) -> int:
+    from .reliability import compare
+
+    value = compare(args.workspaces)
+    if args.output:
+        output = args.output.resolve()
+        roots = [path.resolve() if path.is_dir() else path.resolve().parent for path in args.workspaces]
+        if any(output.is_relative_to(root) for root in roots):
+            raise ForestError("Write the comparison outside the preserved input campaigns")
+        atomic_json(output, value)
+    emit(value)
+    return 0
+
+
+def _reliability_plan(args) -> int:
+    from .pilot import prepare_suite
+
+    emit({"plan": str(prepare_suite(args.specification, args.destination))})
+    return 0
+
+
+def _package(args) -> int:
+    emit({"package": str(package(args.workspace, args.output))})
+    return 0
+
+
+def _registry_path(workspace: Path) -> Path:
+    path = workspace / "registry.sqlite3"
+    if not path.is_file():
+        raise ForestError("Initialize the campaign first")
+    return path
+
+
+def _docs(args) -> int:
+    db = Registry(_registry_path(args.workspace))
+    try:
+        knowledge = Knowledge(db)
+        if args.docs_command == "query":
+            emit(knowledge.query(args.query, args.max_chars))
+        else:
+            emit(
+                {
+                    "document_id": knowledge.add(
+                        args.title,
+                        args.url,
+                        args.version,
+                        args.file.read_text(encoding="utf-8"),
+                        args.preconditions,
+                    )
+                }
+            )
+    finally:
+        db.close()
+    return 0
+
+
+def _mcp(args) -> int:
+    _registry_path(args.workspace)
+    serve_mcp(args.workspace.resolve())
+    return 0
+
+
+def _demo(args) -> int:
+    config = load_config(args.config)
+    config["backend"] = "recipe"
+    create_workspace(args.workspace, config)
+    with Controller(args.workspace) as controller:
+        controller.run()
+        emit(controller.confirm())
+    emit(
+        {
+            "report": str(report(args.workspace)),
+            "package": str(package(args.workspace, args.workspace / "submission.zip")),
+        }
+    )
+    return 0
+
+
+def _pilot(args) -> int:
+    plan = prepare(
+        args.destination.resolve(), load_config(args.config), args.seeds, args.methods
+    )
+    emit({"plan": str(plan)})
+    if args.run:
+        emit({"results": str(execute(plan))})
+    return 0
+
+
+def _pilot_run(args) -> int:
+    emit({"results": str(execute(args.plan.resolve()))})
+    return 0
+
+
+# Parser order. Handlers resolve Controller, create_workspace and the other collaborators
+# as module globals when they run, so replacing them on this module reaches every command.
+COMMANDS = {"doctor": _doctor, "init": _init, "run": _run, "status": _campaign("status"),
+            "confirm": _campaign("confirm"), "new-epoch": _campaign("new_epoch"),
+            "report": _report, "observe": _observe, "observe-run": _observe,
+            "reliability": _reliability, "reliability-plan": _reliability_plan,
+            "package": _package, "docs": _docs, "mcp": _mcp, "demo": _demo,
+            "pilot": _pilot, "pilot-run": _pilot_run}
+
+
 def main(argv=None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
     args = parser().parse_args(argv)
     try:
-        if args.command == "doctor":
-            info = {
-                "python": sys.version,
-                "platform": platform.platform(),
-                "git": shutil.which("git"),
-                "codex": shutil.which("codex"),
-                "treequest": importlib.metadata.version("treequest"),
-            }
-            try:
-                info["compiler"] = compiler_identity()
-            except ForestError as exc:
-                info["compiler_error"] = str(exc)
-            emit(info)
-            return 0 if info.get("git") and info.get("compiler") else 1
-        if args.command == "init":
-            config = load_config(args.config)
-            if args.binary_tree is not None:
-                config["binary_tree"] = {"enabled": args.binary_tree}
-            if args.method:
-                config["method"] = args.method
-            if args.backend:
-                config["backend"] = args.backend
-            if args.duration is not None:
-                config["budget"].update(wall_seconds=args.duration, tokens=None,
-                                        mission_tokens=None, search_slots=None, max_depth=0)
-                config["schedule"]["cycles"] = None
-                config["completion"].update(policy="finish-started", reserve_policy="adaptive",
-                                             confirm_final_g=True, postprocess_tokens=None)
-                config["harness"]["call_token_ceiling"] = None
-            if args.mother_trees:
-                from .model_skills import policy as skills_policy
-
-                config["forest"] = {"policy": "mother", "conversation": "persistent", "integration": "pairwise",
-                                    "plan_review_calls": 2}
-                config["skills"] = skills_policy()
-                config["schedule"].update(trials_per_role_per_cycle=1, integrations_per_cycle=0)
-            if args.plan_review_calls is not None:
-                config["forest"]["plan_review_calls"] = args.plan_review_calls
-            if args.active_mode is not None:
-                config.setdefault("forest", {})["active"] = {"mode": args.active_mode}
-                if args.active_mode != "off":
-                    config.setdefault("memory", {})["mode"] = "active"
-                    config["harness"]["enabled"] = True
-                    config["forest"]["integration"] = "memory-guided-v1"
-            if args.statement:
-                config.setdefault("forest", {})["statement"] = args.statement.read_text(encoding="utf-8")
-            emit(
-                {
-                    "workspace": str(
-                        create_workspace(args.workspace, config, args.source, args.validation)
-                    )
-                }
-            )
-        elif args.command in {"run", "status", "confirm", "new-epoch"}:
-            with Controller(args.workspace) as controller:
-                if args.command == "run":
-                    if args.max_batches is not None and args.max_batches < 1:
-                        raise ForestError("--max-batches must be positive")
-                    state = controller.run(args.max_batches)
-                    emit(state)
-                    if args.confirm or (adaptive(controller.config) and state["status"] != "checkpointed"):
-                        if adaptive(controller.config):
-                            done = complete_local(controller, args.workspace)
-                            emit(done)
-                            return 0 if done["pipeline_complete"] else 1
-                        emit(controller.confirm())
-                elif args.command == "status":
-                    emit(controller.status())
-                elif args.command == "confirm":
-                    emit(controller.confirm())
-                else:
-                    emit(controller.new_epoch())
-        elif args.command == "report":
-            emit({"report": str(report(args.workspace, args.output))})
-        elif args.command in {"observe", "observe-run"}:
-            from .observer_snapshot import prepare as prepare_observers
-            from .tree_observer import run as run_observers
-
-            if args.command == "observe":
-                emit({"manifest": str(prepare_observers(args.workspace, args.destination, max_calls=args.max_calls))})
-            if args.command == "observe-run" or args.run:
-                result = run_observers(args.destination)
-                emit({"complete": result["complete"], "usage": result["usage"],
-                      "report": str(args.destination.resolve() / "REPORT.md")})
-                return 0 if result["complete"] else 1
-        elif args.command == "reliability":
-            from .reliability import compare
-
-            value = compare(args.workspaces)
-            if args.output:
-                output = args.output.resolve()
-                roots = [path.resolve() if path.is_dir() else path.resolve().parent for path in args.workspaces]
-                if any(output.is_relative_to(root) for root in roots):
-                    raise ForestError("Write the comparison outside the preserved input campaigns")
-                atomic_json(output, value)
-            emit(value)
-        elif args.command == "reliability-plan":
-            from .pilot import prepare_suite
-
-            emit({"plan": str(prepare_suite(args.specification, args.destination))})
-        elif args.command == "package":
-            emit({"package": str(package(args.workspace, args.output))})
-        elif args.command == "docs":
-            if not (args.workspace / "registry.sqlite3").is_file():
-                raise ForestError("Initialize the campaign first")
-            db = Registry(args.workspace / "registry.sqlite3")
-            try:
-                knowledge = Knowledge(db)
-                if args.docs_command == "query":
-                    emit(knowledge.query(args.query, args.max_chars))
-                else:
-                    emit(
-                        {
-                            "document_id": knowledge.add(
-                                args.title,
-                                args.url,
-                                args.version,
-                                args.file.read_text(encoding="utf-8"),
-                                args.preconditions,
-                            )
-                        }
-                    )
-            finally:
-                db.close()
-        elif args.command == "mcp":
-            if not (args.workspace / "registry.sqlite3").is_file():
-                raise ForestError("Initialize the campaign first")
-            serve_mcp(args.workspace.resolve())
-        elif args.command == "demo":
-            config = load_config(args.config)
-            config["backend"] = "recipe"
-            create_workspace(args.workspace, config)
-            with Controller(args.workspace) as controller:
-                controller.run()
-                emit(controller.confirm())
-            emit(
-                {
-                    "report": str(report(args.workspace)),
-                    "package": str(package(args.workspace, args.workspace / "submission.zip")),
-                }
-            )
-        elif args.command == "pilot":
-            plan = prepare(
-                args.destination.resolve(), load_config(args.config), args.seeds, args.methods
-            )
-            emit({"plan": str(plan)})
-            if args.run:
-                emit({"results": str(execute(plan))})
-        elif args.command == "pilot-run":
-            emit({"results": str(execute(args.plan.resolve()))})
-        return 0
+        return COMMANDS[args.command](args)
     except (ForestError, OSError, ValueError) as exc:
         print(f"hpc-forest: {exc}", file=sys.stderr)
         return 2

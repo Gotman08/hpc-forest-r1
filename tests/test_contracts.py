@@ -1,6 +1,8 @@
 """Regression checks for generic I/O plumbing; no contest problem solutions."""
 
+import ast
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -337,4 +339,111 @@ def test_sanitizer_probe_rejects_undefined_behavior_on_smallest_search_case(tmp_
     assert json.loads(check_res.stderr)["diagnostic"]["code"] == "sanitizer_failed"
 
 
+def python_case(resources, script, capture_files=(), files=()):
+    """A Python program stands in for a compiled candidate, so no compiler is needed."""
+    (resources / "stdin.data").write_bytes(b"input\n")
+    return {"name": "python case", "argv": ["-c", script], "stdin": "stdin.data", "stdin_bytes": 6,
+            "input_fingerprint": "0" * 64, "files": list(files), "capture_files": list(capture_files)}
 
+
+def staged_asset(resources):
+    (resources / "assets").mkdir()
+    (resources / "assets/table.bin").write_bytes(b"\x00\x01")
+    return [{"source": "assets/table.bin", "target": "data/table.bin"}]
+
+
+def test_execute_stages_assets_pins_threads_and_captures_outputs_in_order(tmp_path, monkeypatch):
+    monkeypatch.setenv("OMP_NUM_THREADS", "64")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.delenv("ASAN_OPTIONS", raising=False)
+    monkeypatch.setenv("FOREST_LATE", "seen")  # Set after import: the environment is read per call.
+    script = ("import os, sys; open('result.bin', 'wb').write(open('data/table.bin', 'rb').read()); "
+              "sys.stdout.buffer.write(sys.stdin.buffer.read() + repr([os.environ.get(k) for k in "
+              "('OMP_NUM_THREADS', 'OMP_DYNAMIC', 'CUDA_VISIBLE_DEVICES', 'ASAN_OPTIONS', "
+              "'FOREST_LATE')]).encode())")
+    case = python_case(tmp_path, script, ["result.bin"], staged_asset(tmp_path))
+    outputs, seconds = c.execute(sys.executable, case, 30, tmp_path)
+    assert list(outputs) == ["stdout", "result.bin"] and seconds > 0
+    assert outputs["stdout"] == c.blob(b"input\n['4', 'FALSE', '', None, 'seen']")
+    assert outputs["result.bin"] == c.blob(b"\x00\x01")
+
+
+@pytest.mark.parametrize("script,output", [
+    ("pass", "result.bin"),
+    ("import sys; sys.stdout.buffer.write(b'four')", "stdout"),
+    ("open('result.bin', 'wb').write(b'four')", "result.bin"),
+])
+def test_execute_rejects_a_missing_or_oversized_contracted_output(tmp_path, monkeypatch, script, output):
+    monkeypatch.setattr(c, "MAX_OUTPUT", 3)
+    with pytest.raises(c.ContractError) as caught:
+        c.execute(sys.executable, python_case(tmp_path, script, ["result.bin"]), 30, tmp_path)
+    assert caught.value.diagnostic == {"code": "output_size_or_missing", "field": "python case",
+                                       "message": "Missing or oversized contracted output", "output": output}
+
+
+def test_sanitizer_probe_stages_assets_and_adds_sanitizer_options(tmp_path, monkeypatch):
+    monkeypatch.setenv("OMP_NUM_THREADS", "64")
+    monkeypatch.setenv("FOREST_LATE", "seen")
+    script = ("import os, sys; sys.stderr.write(repr([open('data/table.bin', 'rb').read(), "
+              "*[os.environ.get(k) for k in ('OMP_NUM_THREADS', 'OMP_DYNAMIC', 'CUDA_VISIBLE_DEVICES', "
+              "'ASAN_OPTIONS', 'UBSAN_OPTIONS', 'FOREST_LATE')]])); sys.exit(1)")
+    case = python_case(tmp_path, script, files=staged_asset(tmp_path))
+    with pytest.raises(c.ContractError) as caught:
+        c.probe_sanitizer(sys.executable, case, timeout=30, resources=tmp_path)
+    assert caught.value.diagnostic["code"] == "sanitizer_failed"
+    assert ast.literal_eval(caught.value.diagnostic["stderr"]) == [
+        b"\x00\x01", "4", "FALSE", "", "detect_leaks=0:abort_on_error=1:halt_on_error=1",
+        "print_stacktrace=1:halt_on_error=1", "seen"]
+
+
+def test_build_source_derives_its_three_compilations_from_one_argv(tmp_path, monkeypatch):
+    calls = []
+
+    def run(command, **options):
+        calls.append((command, options))
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+    monkeypatch.setattr(c.shutil, "which", lambda name: "/toolchain/" + name)
+    monkeypatch.setattr(c.subprocess, "run", run)
+    src, build = tmp_path / "src", tmp_path / "build"
+    config = {**contract(), "source_files": ["echo.c", "lib/util.c"], "compiler_flags": ["-O2", "-lm"]}
+    report = c.build_source(src, build, config)
+    base = ["/toolchain/gcc", "-I", str(src), str(src / "echo.c"), str(src / "lib/util.c"), "-O2", "-lm"]
+    probes = [] if os.name == "nt" else [["-g1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]]
+    probes.append(["-g1", "-fsanitize=undefined", "-fsanitize=bounds", "-fsanitize-undefined-trap-on-error"])
+    assert calls == [
+        ([*base, "-o", str(c.executable_path(build))], {"capture_output": True, "timeout": 90}),
+        ([*base, "-S", "-o", os.devnull, "-fopt-info-vec-optimized", "-fopt-info-vec-missed"],
+         {"capture_output": True, "timeout": 30}),
+        *[([*base, *flags, "-o", str(c.sanitizer_executable_path(build))],
+           {"capture_output": True, "timeout": 60}) for flags in probes],
+    ]
+    assert report == {"built": True, "compiler_stderr": "", "vectorization": [], "sanitizer_probe": None}
+
+
+def test_verify_rejects_a_missing_or_oversized_capture_file(tmp_path):
+    if not shutil.which("gcc"):
+        pytest.skip("gcc is unavailable")
+    root = official(tmp_path)
+    (root / "echo.c").write_text(
+        '#include <stdio.h>\nint main(void){FILE *f = fopen("result.bin", "wb"); int c;\n'
+        "while ((c = getchar()) != EOF) { putchar(c); fputc(c, f); }\nreturn fclose(f);}\n"
+    )
+    sample = {**case(), "capture_files": ["result.bin"]}
+    config = {**contract(), "search_cases": [sample], "confirmation_cases": [sample], "benchmark_case": sample}
+    trusted = Path(c.prepare(config, root, tmp_path / "prepared", probe_timeout=5)["validation"])
+    tool = [sys.executable, str(trusted / "contract_tool.py"), "verify"]
+    output, build = tmp_path / "timed.out", tmp_path / "build"
+    output.write_bytes(b"abc\n")
+    build.mkdir()
+    (build / "result.bin").write_bytes(b"abc\n")
+    assert subprocess.run([*tool, str(output), str(build)], capture_output=True).returncode == 0
+    for size in (None, c.MAX_OUTPUT + 1):
+        (build / "result.bin").unlink(missing_ok=True)
+        if size:
+            with (build / "result.bin").open("wb") as stream:
+                stream.truncate(size)
+        result = subprocess.run([*tool, str(output), str(build)], capture_output=True, text=True)
+        assert result.returncode == 1
+        assert json.loads(result.stderr)["diagnostic"] == {
+            "code": "output_size_or_missing", "field": "sample",
+            "message": "Missing or oversized contracted output", "output": "result.bin"}

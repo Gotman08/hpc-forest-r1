@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 
 from .active_contract import VERSION, settings
-from .active_state import children, imports, state
+from .active_forest import children, imports, lifecycle, state
 from .core import digest
 from .independent_budget import forecast_independent
 from .observer_snapshot import _development, _record
@@ -86,7 +86,7 @@ def freeze(controller, epoch, role=None):
         from .active_analysis import packet
 
         dossier["code_packet"] = packet(dossier)
-    from .active_lifecycle import guarded, hypotheses, lifecycle
+    from .active_lifecycle import guarded, hypotheses
 
     if guarded(db):
         dossier.update(closure_guard=True, lifecycle=lifecycle(current),

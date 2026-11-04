@@ -18,7 +18,7 @@ from hpc_forest.codex_mailbox import (
 )
 from hpc_forest.codex_process import command_for
 from hpc_forest.codex_worker import validate_request
-from hpc_forest.core import InfrastructureError, Mission, atomic_json, file_digest
+from hpc_forest.core import ForestError, InfrastructureError, Mission, atomic_json, file_digest
 from hpc_forest.evaluator import create_evaluator
 from hpc_forest.model_policy import catalog
 from hpc_forest.webapp.campaigns import Campaigns
@@ -150,6 +150,36 @@ def test_one_forest_keeps_luna_and_rejects_retired_advisor(application, tmp_path
     from hpc_forest.core import ForestError
     with pytest.raises(ForestError, match="TabPFN"):
         prepare_project(other, {**launch, "advisor": {"enabled": False}})
+
+
+RETIRED_RUNTIME = ("Le profil ROMEO contient advisor_runtime, retiré avec TabPFN. "
+                   "Sauvegardez romeo.json puis retirez ce réglage pour les nouvelles missions.")
+
+
+def test_retired_runtime_profile_is_refused_at_launch_and_bundle_checkpoints(application, monkeypatch):
+    store, settings, projects, prepared, missions = application
+    retired = {**settings, "profiles": {"cpu": {**settings["profiles"]["cpu"], "advisor_runtime": {}}}}
+    atomic_json(store.root / "romeo.json", retired)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("hpc_forest.webapp.execution.require_identity",
+                      lambda value: pytest.fail("The profile is refused before the model identity"))
+        with pytest.raises(AppError) as caught:
+            missions.launch(prepared["id"])
+    assert str(caught.value) == RETIRED_RUNTIME and store.list("mission") == []
+    atomic_json(store.root / "romeo.json", settings)
+    mission = missions.launch(prepared["id"])
+    # The bundle checks the profile after the search settings, before the AB-MCTS-M requirement.
+    monkeypatch.setattr("hpc_forest.webapp.execution.search_settings",
+                        lambda contract: {"algorithm": "ab-mcts-m", "reward_prior": None})
+    with pytest.raises(AppError) as caught:
+        freeze_bundle(store, mission, retired)
+    assert str(caught.value) == RETIRED_RUNTIME
+
+    def invalid(contract):
+        raise ForestError("Invalid search fixture")
+    monkeypatch.setattr("hpc_forest.webapp.execution.search_settings", invalid)
+    with pytest.raises(ForestError, match="^Invalid search fixture$"):
+        freeze_bundle(store, mission, retired)
 
 
 @pytest.mark.parametrize("entry", catalog(), ids=lambda m: m["id"])

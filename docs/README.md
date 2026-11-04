@@ -9,6 +9,7 @@ rapports de calcul personnels sont conservés séparément du dépôt publié.
 | Guide | Contenu |
 |---|---|
 | [Application](APPLICATION.md) | Import, contrat, lancement explicite ROMEO, suivi, résultats et limites |
+| [Profils CPU](CPU_PROFILES.md) | Approcher une cible CPU externe sur ROMEO : contraintes vérifiées, cible déclarée et compilation |
 | [Démarrage propre](CLEAN-INSTALL.md) | Premier lancement vide, stockage personnel et séparation des archives |
 | [Distribution](DISTRIBUTION.md) | Environnements figés, installation d’une wheel, fabrication et reçus |
 | [Migration et maintenance](MIGRATION-0.2.md) | Arrêt, sauvegarde, restauration, réconciliation et anciens contrats |

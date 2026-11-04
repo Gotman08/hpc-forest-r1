@@ -26,6 +26,23 @@
   remesure entrelacée, compilations dans le calme, binaire compilé depuis le
   commit et confirmation sans réponses stockées. Les campagnes existantes
   gardent le protocole 1. Voir [l'architecture](docs/ARCHITECTURE.md).
+- Profils CPU : `execution_validation` accepte quatre contraintes facultatives,
+  `mem_gb` (mémoire par nœud), `cpu_vendor`, `cpu_architecture` et
+  `gcc_version` (version commune de `gcc` et `g++`). La preuve d'allocation
+  enregistre le modèle réel du processeur. Un fabricant, une architecture, une
+  mémoire demandée à SLURM ou une version de GCC différents du contrat sont un
+  échec d'infrastructure sans score, avant toute mesure. Les contrats sans ces
+  champs gardent leur forme normalisée. Une mission de l'application qui a un
+  contrat de validation est lancée par `srun` comme un seul programme OpenMP lié
+  aux cœurs, avec la mémoire demandée (8 Gio par défaut). Le champ
+  `target_description` du contrat, ou `forest.target_description` dans une
+  configuration CLI, décrit en 6 000 caractères au plus le matériel visé par
+  l'optimisation, distinct du matériel de mesure ; il est figé à la préparation
+  et transmis à Mother, aux chercheurs, aux intégrations et aux analystes. Les
+  textes de plan, d'enquête et de revue de Mother partagent une limite de
+  20 000 caractères (16 000 auparavant), annoncée dans son prompt et appliquée
+  par ses schémas et ses validateurs. Voir
+  [les profils CPU](docs/CPU_PROFILES.md).
 - Checkout public limité au produit, à ses exemples et à sa documentation ;
   campagnes, résultats et journaux conservés localement et ignorés par Git.
 - Licence MIT pour le code propre de Forest (fichier `LICENSE` et métadonnées

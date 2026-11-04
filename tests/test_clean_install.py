@@ -42,3 +42,18 @@ def test_current_git_checkout_ships_no_computation_history():
     forbidden = [name for name in tracked if name and (
         name.split("/")[0] in private_roots or Path(name).suffix in {".sqlite3", ".db"})]
     assert forbidden == [], f"Computation history must stay local: {forbidden[:10]}"
+
+
+def test_every_public_guide_ships_in_the_source_distribution_and_the_index():
+    # docs/ is ignored except the guides published by .gitignore; a guide missing from
+    # MANIFEST.in leaves dead links in the source distribution.
+    root = Path(__file__).resolve().parents[1]
+    guides = {line[1:] for line in (root / ".gitignore").read_text(encoding="utf8").splitlines()
+              if line.startswith("!docs/") and line.endswith(".md")}
+    packaged = {name for line in (root / "MANIFEST.in").read_text(encoding="utf8").splitlines()
+                if line.startswith("include ") for name in line.split()[1:]}
+    index = (root / "docs/README.md").read_text(encoding="utf8")
+    assert "docs/CPU_PROFILES.md" in guides
+    assert sorted(guides - packaged) == []
+    assert sorted(name for name in guides - {"docs/README.md"}
+                  if "](" + name.removeprefix("docs/") + ")" not in index) == []

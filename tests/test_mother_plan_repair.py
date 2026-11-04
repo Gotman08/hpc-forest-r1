@@ -12,7 +12,7 @@ from test_mother_conversation import (
     receipt_for,
     request_for,
 )
-from test_mother_forest import decomposition
+from test_mother_forest import AMPLE_SECONDS, decomposition
 
 from hpc_forest import codex_mailbox as mailbox
 from hpc_forest import codex_process, mother
@@ -57,7 +57,9 @@ def test_rejected_planning_receipt_requires_safe_completed_turn(tmp_path, fault)
 def test_initial_plan_correction_precedes_dispatch_and_preserves_native_chain(
     tmp_path, monkeypatch, need_compiler, failed_repair,
 ):
-    root, controller, fixture = native_campaign(tmp_path, monkeypatch, 1, skills=True)
+    # The correction is admitted against the measured forecast, however slow the baseline was.
+    root, controller, fixture = native_campaign(tmp_path, monkeypatch, 1, skills=True,
+                                                target_id=str(tmp_path), wall_seconds=AMPLE_SECONDS)
     fixture.expire_in_planning = False
 
     def process(argv, output, log, timeout, **kwargs):

@@ -19,6 +19,16 @@ from hpc_forest.mother import render_plan, validated_plan
 from hpc_forest.reporting import package, report
 from hpc_forest.source_request import proposal_messages
 
+# Bounds a deadlock in the code under test, never the speed of this host: a correct
+# controller reaches every rendezvous long before, however loaded the machine is.
+DEADLOCK_SECONDS = 600
+# A wall budget that no build or benchmark speed exhausts while a test runs. Admission
+# forecasts compare the time left with measured durations, so a test that needs admission to
+# stay open uses it; a test that needs the search to end moves the deadline itself. Such a
+# test also gives its campaign its own target (target_id): the host's default target lock
+# queues the builds and benchmarks of every test process on the machine.
+AMPLE_SECONDS = 86400
+
 
 def decomposition(count):
     return {"analysis": "Independent subjects selected from this offline fixture.",
@@ -39,7 +49,7 @@ def settings(tmp_path):
 
 class ConcurrentModel:
     def __init__(self, count):
-        self.barrier = threading.Barrier(count, timeout=10)
+        self.barrier = threading.Barrier(count, timeout=DEADLOCK_SECONDS)
         self.lock = threading.Lock()
         self.active, self.peak, self.calls = 0, 0, []
 
@@ -70,6 +80,9 @@ class ConcurrentModel:
 
 def campaign(tmp_path, monkeypatch, count, *, expire_in_mother=False, invalid=False):
     config, calls, holder = settings(tmp_path), [], {}
+    # Its own target lock, and admission that stays open however slowly this host evaluates.
+    config["target_id"] = str(tmp_path)
+    config["budget"]["wall_seconds"] = AMPLE_SECONDS
     def publish(channel, request):
         calls.append(copy.deepcopy(request))
         return digest(request)

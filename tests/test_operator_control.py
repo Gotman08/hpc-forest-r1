@@ -117,10 +117,13 @@ def test_controller_stop_is_bound_and_recorded_once(tmp_path, db, config):
 @pytest.mark.parametrize("active", [False, True])
 def test_stop_drains_admitted_trees_then_really_confirms(tmp_path, monkeypatch, need_compiler, active):
     from test_mother_conversation import native_campaign
+    from test_mother_forest import AMPLE_SECONDS
 
     from hpc_forest.control_versions import contracts
 
-    _, controller, native = native_campaign(tmp_path, monkeypatch, 2)
+    # Admission stays open until the operator stop however slowly this host evaluates.
+    _, controller, native = native_campaign(tmp_path, monkeypatch, 2, target_id=str(tmp_path),
+                                            wall_seconds=AMPLE_SECONDS)
     native.expire_in_planning = False
     if active:
         controller.config["forest"]["active"] = {"mode": "full", "closure_guards": False,

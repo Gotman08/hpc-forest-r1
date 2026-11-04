@@ -29,6 +29,18 @@ python -m ruff check src tests tools
 node --test "tests/*.mjs"
 ```
 
+Plusieurs suites peuvent tourner en même temps sur une machine chargée. Un test
+ne dépend pas de la vitesse de la machine : un rendez-vous entre fils attend au
+plus `DEADLOCK_SECONDS`, qui borne un interblocage et non une durée de calcul ;
+un budget qui doit rester ouvert vaut `AMPLE_SECONDS`
+(`tests/test_mother_forest.py`) ; un test qui doit clore la recherche avance
+lui-même l’échéance ; une échéance qui doit couper une étape précise est posée
+au début de cette étape. Un test dont un budget ou une attente couvre de vraies
+évaluations donne aussi à sa campagne sa propre cible
+(`config["target_id"] = str(tmp_path)`) : le verrou de la cible par défaut de
+l’hôte fait attendre les compilations et les mesures de tous les processus de
+test de la machine.
+
 Après un changement voulu des ordonnanceurs, régénérer la trace de référence
 avec `python tests/test_scheduler_trace.py --write` et relire le diff de
 `tests/fixtures/scheduler_traces.json`. Le test n’enregistre que les appels de

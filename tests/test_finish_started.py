@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from test_mother_forest import AMPLE_SECONDS
 
 from hpc_forest import codex_mailbox as mailbox
 from hpc_forest import codex_process
@@ -254,7 +255,9 @@ class OfflineModel:
 
 
 def mother_controller(tmp_path, config, monkeypatch, *, repair=False, invalid_final=False, tokens=7):
-    config.update(backend="codex")
+    # Its own target lock: its real builds and confirmations never queue behind other test
+    # processes, whose waits a confirmation window would otherwise have to absorb.
+    config.update(backend="codex", target_id=str(tmp_path))
     config["budget"].update(tokens=None, mission_tokens=None, max_workers=1)
     config["codex"] = {"model": mailbox.MODEL, "reasoning_effort": mailbox.EFFORT,
                        "session_id": "a" * 32, "mailbox_dir": str(tmp_path / "mailbox")}
@@ -284,6 +287,9 @@ def mother_controller(tmp_path, config, monkeypatch, *, repair=False, invalid_fi
 def test_started_child_and_repairs_finish_then_fresh_mother_g_and_confirmation(
     tmp_path, finish_started_config, monkeypatch, need_compiler, repair,
 ):
+    # The confirmation window outlasts the confirmation however slowly this host builds.
+    finish_started_config["budget"].update(wall_seconds=2 * AMPLE_SECONDS,
+                                           confirmation_seconds=AMPLE_SECONDS)
     root, controller_type, model, mothers = mother_controller(
         tmp_path, finish_started_config, monkeypatch, repair=repair)
     with controller_type(root) as controller:
@@ -348,6 +354,9 @@ def test_final_mother_and_g_still_run_when_no_search_child_can_be_admitted(
 def test_unknown_usage_does_not_interrupt_repair_or_final_integration(
     tmp_path, finish_started_config, monkeypatch, need_compiler,
 ):
+    # The confirmation window outlasts the confirmation however slowly this host builds.
+    finish_started_config["budget"].update(wall_seconds=2 * AMPLE_SECONDS,
+                                           confirmation_seconds=AMPLE_SECONDS)
     root, controller_type, model, mothers = mother_controller(
         tmp_path, finish_started_config, monkeypatch, repair=True, tokens=None)
     with controller_type(root) as controller:

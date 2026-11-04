@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+from test_mother_forest import AMPLE_SECONDS
+
 from hpc_forest.backends import Generated
 from hpc_forest.controller import Controller, create_workspace
 from hpc_forest.core import ProcessResult
@@ -22,8 +24,10 @@ def test_transient_infrastructure_retry_preserves_both_logs_and_one_observation(
         return real(self, name, variables, log, build, **kwargs)
 
     monkeypatch.setattr(Evaluator, "_run", transient)
+    # Its own target lock, and a search window that no build speed of this host closes.
+    config["target_id"] = str(tmp_path)
     config["roles"] = ["A"]
-    config["budget"].update(search_slots=2, infrastructure_retries=1)
+    config["budget"].update(search_slots=2, infrastructure_retries=1, wall_seconds=AMPLE_SECONDS)
     root = create_workspace(tmp_path / "retry", config)
     with Controller(root) as controller:
         controller.run()
@@ -40,9 +44,11 @@ def test_transient_infrastructure_retry_preserves_both_logs_and_one_observation(
 
 
 def test_bounded_generation_abort_preserves_no_reward_and_allows_later_mission(tmp_path,config,need_compiler):
+    # Its own target lock, and a search window that no build speed of this host closes.
+    config["target_id"]=str(tmp_path)
     config["roles"]=["A"]
     config["schedule"].update(trials_per_role_per_cycle=2,integrations_per_cycle=1)
-    config["budget"].update(search_slots=4,tokens=100)
+    config["budget"].update(search_slots=4,tokens=100,wall_seconds=AMPLE_SECONDS)
     root=create_workspace(tmp_path/"bounded-abort",config)
     calls=[]
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from test_mother_forest import AMPLE_SECONDS
 
 from hpc_forest.config import load_config
 from hpc_forest.controller import Controller, create_workspace
@@ -151,6 +152,10 @@ def test_breaker_trips_only_after_consecutive_infrastructure_failures(tmp_path):
 @pytest.mark.parametrize("version,stops", [(1, True), (2, False)])
 def test_one_infrastructure_failure_stops_only_a_protocol_1_search(tmp_path, config, need_compiler,
                                                                      monkeypatch, version, stops):
+    # Its own target lock, and a search window that no build speed of this host closes: only
+    # the breaker may stop the search.
+    config["target_id"] = str(tmp_path)
+    config["budget"]["wall_seconds"] = AMPLE_SECONDS
     config["protocol"]["version"] = version
     root = create_workspace(tmp_path / "campaign", config)
     evaluate, calls = Controller._evaluate_mission, []

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from test_mother_conversation import NativeFixture, persistent_settings
-from test_mother_forest import decomposition
+from test_mother_forest import DEADLOCK_SECONDS, decomposition
 
 from hpc_forest import codex_mailbox as mailbox
 from hpc_forest import codex_process
@@ -26,7 +26,7 @@ from hpc_forest.reporting import report
 class MemoryNativeFixture:
     def __init__(self, count=2):
         self.calls, self.controller = [], None
-        self.barrier = threading.Barrier(count, timeout=15)
+        self.barrier = threading.Barrier(count, timeout=DEADLOCK_SECONDS)
         self.count = count
 
     def process(self, argv, output, log, timeout, **kwargs):

@@ -1,5 +1,7 @@
 import time
 
+from test_mother_forest import AMPLE_SECONDS
+
 from hpc_forest.codex_mailbox import (
     EFFORT,
     MODEL,
@@ -33,12 +35,15 @@ def test_queued_native_generation_cannot_use_confirmation_time(tmp_path, config)
 
 
 def test_search_stops_in_reserved_window_and_confirmation_still_runs(tmp_path, config, need_compiler):
-    config["budget"]["confirmation_seconds"] = 60
+    # Its own target lock, and a confirmation reserve that the confirmation fits in however
+    # slowly this host builds; the search window closes because the deadline falls inside it.
+    config["target_id"] = str(tmp_path)
+    config["budget"].update(wall_seconds=2 * AMPLE_SECONDS, confirmation_seconds=AMPLE_SECONDS)
     root = create_workspace(tmp_path / "campaign", config)
     with Controller(root) as controller:
         controller.run(max_batches=0)
-        assert controller.evaluator.deadline == controller.db.get("deadline") - 60
-        controller.db.set("deadline", time.time() + 55)
+        assert controller.evaluator.deadline == controller.db.get("deadline") - AMPLE_SECONDS
+        controller.db.set("deadline", time.time() + AMPLE_SECONDS - 5)
         result = controller.run()
         assert result["status"] == "budget_exhausted"
         assert not controller.db.rows("SELECT id FROM trials")

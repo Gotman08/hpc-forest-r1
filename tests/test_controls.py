@@ -220,7 +220,17 @@ def test_campaign_shortened_build_timeout_keeps_absent_score(tmp_path, config):
     config["protocol"]["build"] = [sys.executable, "-c", "import time; time.sleep(2.0)"]
     config["protocol"]["build_timeout_seconds"] = 10
     manifest = protected_manifest(campaign / "trusted")
-    evaluator = Evaluator(campaign, config, manifest, "p", time.time() + 0.6)
+    evaluator = Evaluator(campaign, config, manifest, "p", None)
+    run = evaluator._run
+
+    def build_at_deadline(name, *args, **kwargs):
+        # The campaign deadline falls 0.6 s into the 2 s build, however long the checks before
+        # the build take on a loaded host.
+        if kwargs.get("build"):
+            evaluator.deadline = time.time() + 0.6
+        return run(name, *args, **kwargs)
+
+    evaluator._run = build_at_deadline
     outcome = evaluator.evaluate("fixture", 1, worktree, commit, 1.0)
     assert outcome.status == "cancelled_budget"
     assert outcome.correct is None

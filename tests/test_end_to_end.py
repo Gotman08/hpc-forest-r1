@@ -2,6 +2,7 @@ import json
 import zipfile
 
 import pytest
+from test_mother_forest import AMPLE_SECONDS
 
 from hpc_forest.controller import Controller, create_workspace
 from hpc_forest.core import ForestError, InfrastructureError
@@ -19,6 +20,10 @@ def need_compiler():
 
 
 def test_real_build_search_resume_integration_confirmation_and_archive(tmp_path, config):
+    # Its own target lock, and a hard search deadline that cancels no build however slowly
+    # this host compiles.
+    config["target_id"] = str(tmp_path)
+    config["budget"]["wall_seconds"] = AMPLE_SECONDS
     root = create_workspace(tmp_path / "campaign", config)
     with Controller(root) as controller:
         with pytest.raises(ForestError, match="confirmed"):
@@ -64,6 +69,9 @@ def test_real_build_search_resume_integration_confirmation_and_archive(tmp_path,
 
 
 def test_u_uses_one_real_tree_with_all_specialists(tmp_path, config):
+    # Its own target lock, and a search window that no build speed of this host closes.
+    config["target_id"] = str(tmp_path)
+    config["budget"]["wall_seconds"] = AMPLE_SECONDS
     config["method"] = "U"
     config["budget"]["search_slots"] = 4
     root = create_workspace(tmp_path / "single-tree", config)

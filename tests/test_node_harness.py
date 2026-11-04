@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from test_mother_forest import AMPLE_SECONDS, DEADLOCK_SECONDS
 
 from hpc_forest.backends import Generated
 from hpc_forest.config import validate
@@ -137,13 +138,15 @@ def test_integration_without_sources_never_calls_a_model_or_invents_calls(episod
 
 def test_development_checks_wait_for_the_shared_target_lock(episode):
     mission, _, config, root = episode
-    evaluator = Evaluator(root, config, protected_manifest(root / "trusted"), "fixture", time.time() + 10)
+    # Both bounds end a check that never gets the released lock, not a slow build.
+    evaluator = Evaluator(root, config, protected_manifest(root / "trusted"), "fixture",
+                          time.time() + DEADLOCK_SECONDS)
     with ThreadPoolExecutor(max_workers=1) as pool:
         with FileLock(evaluator.lock_path):
             future = pool.submit(evaluator.precheck, "waiting", 1, Path(mission.worktree), mission.base_commit)
             time.sleep(0.1)
             assert not future.done()
-        assert future.result(timeout=5).status == "development_valid"
+        assert future.result(timeout=DEADLOCK_SECONDS).status == "development_valid"
 
 
 def test_development_target_wait_honors_the_deadline(episode):
@@ -311,7 +314,10 @@ def test_controller_creates_one_tree_node_and_settles_all_inner_calls(tmp_path, 
     config["backend"] = "codex"
     config["roles"] = ["A"]
     config["harness"].update(enabled=True, max_attempts=2, call_token_ceiling=1000)
-    config["budget"].update(mission_tokens=2000, generation_seconds=30, max_workers=1)
+    # Its own target lock, and a repair reached however slowly this host runs the first check.
+    config["target_id"] = str(tmp_path)
+    config["budget"].update(mission_tokens=2000, generation_seconds=AMPLE_SECONDS, max_workers=1,
+                            wall_seconds=AMPLE_SECONDS)
     config["protocol"]["benchmark"] = ["{python}", "-c", "import time; time.sleep(.005)"]
     monkeypatch.setattr("hpc_forest.controller.compiler_identity", lambda: {"fixture": "python-compiler"})
     create_workspace(root, config, source, trusted)
@@ -355,7 +361,10 @@ def test_early_deduplication_in_harness_allows_repair_instead_of_dying_as_duplic
     config["backend"] = "codex"
     config["roles"] = ["A"]
     config["harness"].update(enabled=True, max_attempts=2, call_token_ceiling=1000)
-    config["budget"].update(mission_tokens=2000, generation_seconds=30, max_workers=1)
+    # Its own target lock, and a repair reached however slowly this host runs the first check.
+    config["target_id"] = str(tmp_path)
+    config["budget"].update(mission_tokens=2000, generation_seconds=AMPLE_SECONDS, max_workers=1,
+                            wall_seconds=AMPLE_SECONDS)
     config["protocol"]["benchmark"] = ["{python}", "-c", "import time; time.sleep(.005)"]
     monkeypatch.setattr(
         "hpc_forest.controller.compiler_identity", lambda: {"fixture": "python-compiler"}

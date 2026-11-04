@@ -2,6 +2,7 @@
 import json
 
 import pytest
+from test_mother_forest import AMPLE_SECONDS
 
 from hpc_forest.controller import Controller, create_workspace
 from hpc_forest.reporting import package, report
@@ -14,6 +15,9 @@ from hpc_forest.reporting import package, report
     {"algorithm": "sequential-refinement"},
 ])
 def test_policy_to_confirmed_delivery(config, tmp_path, need_compiler, policy):
+    # Its own target lock, and a search and confirmation that fit however slowly this host builds.
+    config["target_id"] = str(tmp_path)
+    config["budget"]["wall_seconds"] = AMPLE_SECONDS
     config["search"] = policy
     config["evolution"] = {"enabled": True}
     root = create_workspace(tmp_path / "campaign", config)

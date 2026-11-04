@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_mother_forest import decomposition, settings
+from test_mother_forest import AMPLE_SECONDS, DEADLOCK_SECONDS, decomposition, settings
 
 from hpc_forest import codex_mailbox as mailbox
 from hpc_forest import codex_process
@@ -101,7 +101,7 @@ def test_interrupted_turn_is_not_replayed_and_wrong_native_thread_is_rejected(tm
 class NativeFixture:
     def __init__(self, count):
         self.count, self.calls = count, []
-        self.barrier = threading.Barrier(count, timeout=10)
+        self.barrier = threading.Barrier(count, timeout=DEADLOCK_SECONDS)
         self.controller = None
         self.expire_in_planning = True
         self.invalid_assembly, self.repair_assembly = False, False
@@ -190,8 +190,13 @@ class NativeFixture:
         return SimpleNamespace(returncode=0, timed_out=False, log=str(log))
 
 
-def native_campaign(tmp_path, monkeypatch, count, *, harness=False, skills=False, pairwise=False):
+def native_campaign(tmp_path, monkeypatch, count, *, harness=False, skills=False, pairwise=False,
+                    target_id=None, wall_seconds=None):
     config = persistent_settings(tmp_path)
+    if target_id is not None:
+        config["target_id"] = target_id
+    if wall_seconds is not None:
+        config["budget"]["wall_seconds"] = wall_seconds
     if pairwise:
         config["forest"]["integration"] = "pairwise"
     if skills:
@@ -276,7 +281,10 @@ def test_same_mother_assembles_g_after_timer_without_dispatch_then_confirmed(
 
 
 def test_checkpoint_keeps_original_conversation_until_assembly_and_no_g_research(tmp_path, monkeypatch, need_compiler):
-    root, controller, fixture = native_campaign(tmp_path, monkeypatch, 2)
+    # Admission stays open across both checkpoints however slowly this host evaluates;
+    # the test closes the search itself.
+    root, controller, fixture = native_campaign(tmp_path, monkeypatch, 2, target_id=str(tmp_path),
+                                                wall_seconds=AMPLE_SECONDS)
     fixture.expire_in_planning = False
     with controller:
         state = controller.run(max_batches=1)
@@ -297,7 +305,9 @@ def test_checkpoint_keeps_original_conversation_until_assembly_and_no_g_research
 
 
 def test_deleted_native_history_fails_without_launching_any_replacement(tmp_path, monkeypatch, need_compiler):
-    _, controller, fixture = native_campaign(tmp_path, monkeypatch, 1)
+    # The first batch is admitted however slowly this host evaluates; the test closes the search.
+    _, controller, fixture = native_campaign(tmp_path, monkeypatch, 1, target_id=str(tmp_path),
+                                             wall_seconds=AMPLE_SECONDS)
     fixture.expire_in_planning = False
     with controller:
         controller.run(max_batches=1)

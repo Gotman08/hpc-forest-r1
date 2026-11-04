@@ -4,6 +4,7 @@ import threading
 
 import pytest
 import test_codex_worker_retry as local_transport
+from test_mother_forest import DEADLOCK_SECONDS
 
 from hpc_forest import codex_worker
 from hpc_forest.codex_mailbox import publish_request, response_envelope, wait_response
@@ -15,7 +16,7 @@ relay_fixture = local_transport.fixture
 @pytest.mark.parametrize("count", [8, 40])
 def test_native_relay_starts_all_n_calls_together_and_delivers_once(relay_fixture, monkeypatch, count):
     channel, original, _, _, output = relay_fixture
-    barrier = threading.Barrier(count, timeout=10)
+    barrier = threading.Barrier(count, timeout=DEADLOCK_SECONDS)
     calls, requests = [], []
     for index in range(count):
         request = copy.deepcopy(original)

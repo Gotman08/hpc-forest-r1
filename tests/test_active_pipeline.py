@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from test_active_architecture import action, decision, report_data
 from test_mother_conversation import native_campaign, persistent_settings
-from test_mother_forest import decomposition
+from test_mother_forest import DEADLOCK_SECONDS, decomposition
 
 from hpc_forest import codex_process
 from hpc_forest.active_state import state
@@ -37,7 +37,7 @@ def test_live_loop_branches_integrates_closes_and_confirms(tmp_path, monkeypatch
     cfg["harness"].update(enabled=True, max_attempts=1)
     monkeypatch.setattr("test_mother_conversation.persistent_settings", lambda _: copy.deepcopy(cfg))
     root, controller, fixture = native_campaign(tmp_path, monkeypatch, 2)
-    initial = threading.Barrier(2, timeout=20)
+    initial = threading.Barrier(2, timeout=DEADLOCK_SECONDS)
     calls, steering = [], []
     injected = []
 

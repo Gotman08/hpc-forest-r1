@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
+from test_mother_forest import DEADLOCK_SECONDS
 
 from hpc_forest import codex_process, documentation_fetch, documentation_store
 from hpc_forest.documentation_fetch import (
@@ -156,7 +157,7 @@ def test_concurrent_initial_fetches_share_the_first_committed_snapshot(tmp_path,
     import time
 
     store = DocumentationStore(tmp_path / "docs", "campaign")
-    barrier = threading.Barrier(2, timeout=5)
+    barrier = threading.Barrier(2, timeout=DEADLOCK_SECONDS)
     fetches = []
     def fetch(url):
         fetches.append(url)

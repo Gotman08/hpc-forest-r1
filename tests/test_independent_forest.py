@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from test_mother_conversation import native_campaign
+from test_mother_forest import AMPLE_SECONDS, DEADLOCK_SECONDS
 
 from hpc_forest.backends import Generated
 from hpc_forest.core import BudgetExhausted, ForestError, InfrastructureError
@@ -14,7 +15,7 @@ from hpc_forest.core import BudgetExhausted, ForestError, InfrastructureError
 
 class UnevenModels:
     def __init__(self, *, fail_fast=False):
-        self.initial = threading.Barrier(2, timeout=10)
+        self.initial = threading.Barrier(2, timeout=DEADLOCK_SECONDS)
         self.fast_settled = threading.Event()
         self.slow_finished = threading.Event()
         self.calls = []
@@ -27,7 +28,8 @@ class UnevenModels:
         if mission.role == "T2":
             # This bounds a deadlock, not compilation speed: T1 builds and
             # checks two real programs before release, including on Windows.
-            assert self.fast_settled.wait(60), "Slow tree was awaited before the fast tree could advance"
+            assert self.fast_settled.wait(DEADLOCK_SECONDS), (
+                "Slow tree was awaited before the fast tree could advance")
             self.slow_finished.set()
         elif self.fail_fast:
             raise InfrastructureError("Offline generation failure")
@@ -45,7 +47,11 @@ class UnevenModels:
 def test_fast_tree_continues_after_its_score_and_all_admitted_work_drains(
     tmp_path, monkeypatch, need_compiler, failure,
 ):
-    _, controller, native = native_campaign(tmp_path, monkeypatch, 2)
+    # The slow tree waits for two real evaluations of the fast one, which never queue behind
+    # other test processes, and the fast tree's second node is admitted however slowly its
+    # first one was measured.
+    _, controller, native = native_campaign(tmp_path, monkeypatch, 2, target_id=str(tmp_path),
+                                            wall_seconds=AMPLE_SECONDS)
     native.expire_in_planning = False
     models = UnevenModels(fail_fast=failure == "generation")
     controller.backend = models
@@ -134,7 +140,7 @@ def test_evaluation_queues_for_busy_target_without_infrastructure_failure(tmp_pa
         with FileLock(evaluator.lock_path):
             future = pool.submit(use_target)
             assert not entered.wait(0.1)
-        future.result(timeout=2)
+        future.result(timeout=DEADLOCK_SECONDS)
     assert entered.is_set() and evaluator.last_wall_times["lock_wait_seconds"] >= 0
     assert evaluator.last_wall_times["work_seconds"] >= 0
     with FileLock(evaluator.lock_path):

@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from test_mother_forest import AMPLE_SECONDS
 
 import hpc_forest.backends as backends
 from hpc_forest.core import Mission, ProcessResult
@@ -96,6 +97,9 @@ def test_c_compile_failure_gets_zero_reward_and_no_fake_timing(
         return result
 
     monkeypatch.setattr(backends.RecipeBackend, "generate", wrong_code)
+    # Its own target lock, and a search window that no build speed of this host closes.
+    config["target_id"] = str(tmp_path)
+    config["budget"]["wall_seconds"] = AMPLE_SECONDS
     config["roles"] = ["A"]
     config["budget"]["search_slots"] = 2
     root = create_workspace(tmp_path / "build-failure", config)
@@ -127,6 +131,9 @@ def test_missing_infrastructure_does_not_become_an_incorrect_solution(
         raise InfrastructureError("simulated unavailable measurement target")
 
     monkeypatch.setattr(Evaluator, "evaluate", unavailable)
+    # Its own target lock, and a search window that no build speed of this host closes.
+    config["target_id"] = str(tmp_path)
+    config["budget"]["wall_seconds"] = AMPLE_SECONDS
     config["roles"] = ["A"]
     config["budget"]["infrastructure_breaker"] = 1  # Protocol 2 stops at its breaker: here the first failure.
     root = create_workspace(tmp_path / "infrastructure", config)

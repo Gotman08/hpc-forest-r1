@@ -169,8 +169,9 @@ mesures utilisent un cœur et une thread OpenMP/BLAS. Les attentes du modèle
 expliquent une faible utilisation CPU de l'allocation.
 
 Les fichiers temporaires du job (`TMPDIR`) vivent dans `/dev/shm/forest-<job>`.
-Sur les nœuds de ROMEO, `/tmp` partage un disque système de 5 Go avec le spool de
-Slurm, et le remplir retire le nœud du service pour tout le monde. Ces fichiers
+Sur les nœuds de ROMEO, `/tmp` partage un disque système avec le spool de Slurm
+(5 Go relevés sur un nœud CPU, 16 Go sur un nœud GPU), et le remplir retire le
+nœud du service pour tout le monde. Ces fichiers
 comptent dans la mémoire du job : un projet qui en écrit beaucoup doit demander
 plus de mémoire avec `mem_gb`. Le job les supprime en sortant, même annulé. Un
 arrêt par SIGKILL les laisse sur le nœud jusqu'à son redémarrage. Le verrou de

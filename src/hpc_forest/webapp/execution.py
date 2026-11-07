@@ -32,6 +32,14 @@ LOGGER = logging.getLogger(__name__)
 TERMINAL = {"completed", "failed", "cancelled", "recovery_required"}
 # read_remote_file returns at most `limit` lines and `max_chars` characters per call.
 REMOTE_PAGE_LINES, REMOTE_PAGE_CHARS, REMOTE_PAGES = 1000, 40000, 256
+# A ROMEO node's /tmp shares a small system disk with Slurm's spool: filling it drains the
+# node for everyone. A job's temporary files stay in memory, inside its own allocation, and
+# leave with it. Only a SIGKILL skips the trap; they then remain until the node restarts.
+JOB_TEMPORARY_FILES = (
+    'export TMPDIR="/dev/shm/forest-$SLURM_JOB_ID"',
+    'mkdir -m 700 "$TMPDIR"',
+    "trap 'rm -rf -- \"$TMPDIR\"' EXIT",
+)
 
 
 async def read_remote_text(client, path: str) -> str:
@@ -167,7 +175,7 @@ def job_arguments(mission: dict, settings: dict, launch: dict, bundle_sha: str) 
     python = quote(profile["python"])
     extract = "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])"
     command = "\n".join([
-        "set -eu", "umask 077",
+        "set -eu", "umask 077", *JOB_TEMPORARY_FILES,
         f"test ! -e {quote(root)}",
         f"printf '%s\\n' {quote(bundle_sha + '  ' + bundle)} | sha256sum -c -",
         f"mkdir -m 700 {quote(root)}",

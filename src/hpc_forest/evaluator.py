@@ -12,7 +12,6 @@ import socket
 import statistics
 import sys
 import tarfile
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -30,6 +29,7 @@ from .core import (
     expand_command,
     file_digest,
     run_process,
+    target_lock_path,
     verify_protected,
 )
 from .execution_validation import (
@@ -149,11 +149,7 @@ class Evaluator:
         # Protocol 2: confirmation seeds drawn per confirmation, unknown beforehand.
         self.confirmation_environment = None
         # Same target string across campaigns -> same exclusive OS lock.
-        self.lock_path = (
-            Path(tempfile.gettempdir())
-            / "hpc-forest-locks"
-            / (digest(config["target_id"]) + ".lock")
-        )
+        self.lock_path = target_lock_path(config["target_id"])
 
     def _timeout(self, build=False) -> float:
         limit = self.protocol["build_timeout_seconds" if build else "timeout_seconds"]

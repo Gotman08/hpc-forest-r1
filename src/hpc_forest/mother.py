@@ -19,7 +19,14 @@ from .core import (
     digest,
 )
 from .diagnostics import Diagnostics
-from .forest import assignment, forest_plan, model_selected, persistent_mother, research_roles
+from .forest import (
+    assignment,
+    forest_plan,
+    model_selected,
+    mother_budget,
+    persistent_mother,
+    research_roles,
+)
 from .model_policy import generator_pool
 from .mother_contract import DECOMPOSITION_SCHEMA as DECOMPOSITION_SCHEMA
 from .mother_contract import (
@@ -196,7 +203,8 @@ def plan_for(controller, mission, context: dict, phase: str) -> dict:
     if adaptive(controller.config):
         request["archive_request_after_response"] = True
     grant = diagnostics_contract.authorize(controller.root, request, config=controller.config)
-    if phase == "investigation" and grant:
+    # Bounded planning has no investigation turn: the plan itself receives the preflight.
+    if grant and (phase == "investigation" or phase == "preparation" and context.get("diagnostic_preflight")):
         service = Diagnostics(controller.root, request["diagnostics"], request)
         discovery = service.audit("capabilities", {"probe": True}, lambda: service.capabilities(probe=True))
         baseline_id = baseline_experiment(mission.epoch)
@@ -214,6 +222,15 @@ def plan_for(controller, mission, context: dict, phase: str) -> dict:
             "seconds": max(0, round(request["expires_at"] - time.time())),
             "policy": "The controller stops this investigation at this limit. "
                       "Mother then chooses the research trees without this report."}
+        request["messages"][1]["content"] = json.dumps(payload, ensure_ascii=False)
+    if phase == "preparation" and context.get("mother_budget"):
+        # Advice, not a timer: a started plan always finishes, or no tree could start.
+        payload = json.loads(request["messages"][1]["content"])
+        payload["planning_time_limit_as_data"] = {
+            "seconds": max(0, round(context["mother_budget"]["expires_at"] - time.time())),
+            "policy": "Research trees start only after this plan. Every minute spent here is taken "
+                      "from measured trials. Deepen diagnostics only when a measurement can change N "
+                      "or an objective; later steering can still add or redirect research."}
         request["messages"][1]["content"] = json.dumps(payload, ensure_ascii=False)
     journal = controller.root / "logs" / request["mission_id"]
     atomic_json(journal / "request.json", request)
@@ -296,12 +313,19 @@ def prepare_forest(controller, epoch: dict, baseline: dict) -> dict:
     # Scheduling belongs to the controller. N depends on the problem, not T.
     context = {"budget_phase": "search", "deadline_policy": FINISH_STARTED,
                "automatic_observations": {"baseline": baseline}}
+    budget = mother_budget(controller.db, controller.config)
+    if budget is not None:
+        context["mother_budget"] = budget
+        controller.db.event("mother_budget", budget)
     if diagnostics_contract.settings(controller.config)["enabled"]:
         if baseline.get("correct") is not True:
             raise InfrastructureError("Investigation requires a controller-verified reference")
         # The investigation informs the plan; it must not consume the search itself.
-        limit = investigation_limit(controller, epoch["id"])
-        if limit["skipped"]:
+        limit = None if budget is not None else investigation_limit(controller, epoch["id"])
+        if limit is None:
+            controller.db.event("mother_investigation_skipped", {"reason": "bounded_planning"})
+            context["diagnostic_preflight"] = True
+        elif limit["skipped"]:
             controller.db.event("mother_investigation_skipped", limit)
         else:
             investigation = plan_for(controller, mission,

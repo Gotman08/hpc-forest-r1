@@ -20,7 +20,7 @@ from ..config import MAX_SEED
 from ..core import ForestError, InfrastructureError
 from ..evolution_archive import settings as evolution_settings
 from ..execution_validation import requirements
-from ..forest import BEST_GRAFT
+from ..forest import BEST_GRAFT, MOTHER_PLANNINGS
 from ..memory.contract import POLICY as MEMORY_GUIDED
 from ..model_policy import EFFORT, MODEL, generator_pool, require_identity
 from ..remeasure import MAX_SEARCH_REMEASURE
@@ -51,8 +51,9 @@ CONTRACT_FIELDS = {
 # A contract without a seed keeps the historical campaign seed.
 DEFAULT_SEED = CONFIG_DEFAULT["seed"]
 # Present only for a non-default final integration: the default contract stays unchanged.
-OPTIONAL_CONTRACT_FIELDS = {"forest_integration"}
+OPTIONAL_CONTRACT_FIELDS = {"forest_integration", "mother_planning"}
 FOREST_INTEGRATIONS = (MEMORY_GUIDED, BEST_GRAFT)  # The first is the application default.
+# Mother's preparation before research; the first is the application default (forest.py).
 # Fresh pairs for a search candidate that claims the minimum gain; 0 turns the remeasure off.
 DEFAULT_SEARCH_REMEASURE = CONFIG_DEFAULT["protocol"]["search_remeasure"]
 
@@ -173,6 +174,11 @@ def validate_contract(value: dict) -> dict:
             raise AppError("Politique d'intégration finale inconnue.")
         if value["forest_integration"] == FOREST_INTEGRATIONS[0]:
             value = {key: val for key, val in value.items() if key != "forest_integration"}
+    if "mother_planning" in value:
+        if not isinstance(value["mother_planning"], str) or value["mother_planning"] not in MOTHER_PLANNINGS:
+            raise AppError("Préparation de Mother inconnue.")
+        if value["mother_planning"] == MOTHER_PLANNINGS[0]:
+            value = {key: val for key, val in value.items() if key != "mother_planning"}
     try:
         value["execution_validation"] = requirements(value["execution_validation"])
         require_identity(value)
@@ -301,13 +307,14 @@ class Projects:
         return project_view(record)
 
     def update(self, identifier: str, contract: dict) -> dict:
-        # A body without forest_integration keeps the chosen policy; the default value removes it.
-        keeps_integration = isinstance(contract, dict) and "forest_integration" not in contract
+        # A body without an optional field keeps the chosen value; the default value removes it.
+        kept_fields = [key for key in sorted(OPTIONAL_CONTRACT_FIELDS)
+                       if isinstance(contract, dict) and key not in contract]
         contract = validate_contract(contract)
 
         def save(payload):
-            kept = payload["contract"].get("forest_integration") if keeps_integration else None
-            return {**payload, "contract": {**contract, "forest_integration": kept} if kept else contract}
+            kept = {key: payload["contract"][key] for key in kept_fields if payload["contract"].get(key)}
+            return {**payload, "contract": {**contract, **kept}}
 
         return project_view(self.store.mutate(identifier, save, kind="project"))
 

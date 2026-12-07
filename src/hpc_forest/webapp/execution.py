@@ -192,6 +192,8 @@ def freeze_bundle(store: Store, mission: dict, settings: dict) -> tuple[Path, di
         manifest["execution_validation"] = selected["contract"]["execution_validation"]
     if "forest_integration" in selected["contract"]:
         manifest["forest_integration"] = selected["contract"]["forest_integration"]
+    if "mother_planning" in selected["contract"]:
+        manifest["mother_planning"] = selected["contract"]["mother_planning"]
     folder = contained(store.root, "missions/" + mission["id"])
     folder.mkdir(parents=True, exist_ok=True)
     atomic_json(folder / "launch.json", manifest)

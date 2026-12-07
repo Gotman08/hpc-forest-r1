@@ -53,7 +53,7 @@ protection de reprise : un appel réclamé n'est jamais rejoué.
 
    La consigne lui demande une modification ciblée de la base qui intègre ce seul
    candidat. Sans aucun candidat, la première étape fait une amélioration ciblée de la base
-   elle-même, pour qu'un G final existe toujours.
+   elle-même : l'assemblage tente toujours au moins un programme.
 4. **Nouvel essai.** Le résultat est un nouveau programme. Il est compilé, vérifié et
    mesuré dans son propre arbre `e{n}:G-graft-{k}`. Ses liens restent distincts :
    - `parent_id` est nul (racine de son arbre TreeQuest) ;
@@ -118,11 +118,17 @@ protection de reprise : un appel réclamé n'est jamais rejoué.
      1,25. La variante n'a pourtant aucun tour de sélection. Ainsi, les deux bras d'une paire
      gardent la même fenêtre de recherche, et leur gain final reste comparable. Ces secondes
      ne deviennent jamais un appel : elles restent du temps d'assemblage.
-7. **Fin.** Le dernier programme produit est le G final (`postprocess.mission_id`). Il
-   reçoit la confirmation indépendante obligatoire. Le programme retenu reste le meilleur
-   programme confirmé : le contrat de fin de recherche ne change pas. La meilleure greffe
-   gardée entre en général dans le plan de confirmation, puisque c'est le programme mesuré
-   le plus rapide.
+7. **Fin.** Le G final (`postprocess.mission_id`) est la base finale, c'est-à-dire le
+   programme que l'assemblage livre : la dernière greffe gardée, sinon la base initiale.
+   Il reçoit la confirmation indépendante obligatoire. Une tentative rejetée, en échec ou
+   interrompue ne le remplace jamais. Sans greffe gardée, la base initiale figure déjà en
+   général dans le plan de confirmation : aucun créneau supplémentaire n'est pris. Avant
+   cette règle, la confirmation obligatoire partait sur la dernière tentative, même
+   rejetée (job ROMEO 852125 : trois greffes pas plus rapides, la troisième confirmée puis
+   « non retenue »). Seul cas restant : sans aucun programme de recherche valide, la base
+   est la référence, et la dernière tentative reste le G final, comme pour
+   `memory-guided-v1`. Le programme retenu reste le meilleur programme confirmé : le
+   contrat de fin de recherche ne change pas.
 
 ## Activation
 
@@ -206,10 +212,10 @@ côtés. Ce rejeu valide la mesure, pas la variante.
   neuf, et aucune politique n'est remplacée.
 - Un échec d'infrastructure laisse le score absent : pas de `tell`, retour au checkpoint.
   L'étape est marquée `failed` et la finalisation s'arrête, comme pour les autres
-  politiques. La base reste la dernière greffe gardée. Avant la dernière étape autorisée, le
-  G final reste la dernière greffe terminée. À la dernière étape autorisée, la tentative
-  reste le G final, comme pour `memory-guided-v1` : c'est elle qui passe en confirmation, ou
-  la confirmation obligatoire est marquée `unavailable` si elle n'a produit aucun commit.
+  politiques. La base reste la dernière greffe gardée, ou la base initiale, et elle reste le
+  G final. Une étape n'est notée `final` que si la base est la référence : la tentative est
+  alors le G final, comme pour `memory-guided-v1`. Elle passe en confirmation, ou la
+  confirmation obligatoire est marquée `unavailable` si elle n'a produit aucun commit.
 - Une greffe incorrecte reçoit le score 0 et ne remplace pas la base.
 - Les liens restent distincts : `delegation_parent`, `parent_id` (nul), `base_source_id`,
   `sources` et `source_commits`.
@@ -236,6 +242,8 @@ côtés. Ce rejeu valide la mesure, pas la variante.
   - les arbres sources intacts ;
   - la même conversation Mother ;
   - la confirmation du G final et la reprise sans rappel ;
+  - sans greffe gardée, la base initiale confirmée comme G final, sans créneau en plus ;
+  - l'interruption à la dernière étape, qui laisse la greffe gardée comme G final ;
   - l'arrêt par admission et la file épuisée ;
   - l'échec d'infrastructure sans score, avant et à la dernière étape autorisée ;
   - l'interruption jamais rejouée.

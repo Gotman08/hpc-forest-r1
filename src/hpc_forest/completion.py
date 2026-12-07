@@ -394,6 +394,12 @@ def _graft_context(merge: dict) -> dict:
             "context_compaction": "codex-cli-automatic"}
 
 
+def _final_base(db, program: dict) -> dict:
+    """A measured program as the final G: the exact outcome recorded for it, no Mother turn."""
+    row = db.one("SELECT result FROM trials WHERE id=?", (program["id"],))
+    return {"mission_id": program["id"], "outcome": json.loads(row["result"])}
+
+
 def _best_graft(controller, epoch, baseline, state):
     """Greedy targeted grafts on the fastest correct measured program, one candidate per step."""
     db, minimum_gain = controller.db, controller.config["minimum_gain"]
@@ -411,6 +417,12 @@ def _best_graft(controller, epoch, baseline, state):
                  base_id=current["id"], steps=[], candidate_queue=[
                      {**{field: item[field] for field in ("id", "category", "role", "tree_id", "seconds")},
                       "effect_on_own_base": item["effect_on_own_base"].get("effect")} for item in queue])
+    # The final G is the final base: the last kept graft, else the initial measured base. A
+    # rejected, failed or interrupted attempt never replaces it, so the mandatory confirmation
+    # never goes to a discarded program. Only without any valid research program does the last
+    # attempt stay the final G, as for memory-guided-v1.
+    final = None if current.get("baseline") else _final_base(db, current)
+    state.update(final or {})
     db.set(key, state)
     cursor = 0
     for number in range(1, steps["limit"] + 1):
@@ -437,14 +449,18 @@ def _best_graft(controller, epoch, baseline, state):
             break
         # Without any candidate, the first step still makes one targeted change of the base.
         sources = [current, *([records[candidate["id"]]] if candidate else [])]
-        merge = {"round": number, "pair": 1, "step": number, "final": number == steps["limit"],
-                 "graft": True, "max_steps": steps["limit"], "base_id": current["id"],
+        # An attempt is recorded as the final G only while no final base exists.
+        merge = {"round": number, "pair": 1, "step": number,
+                 "final": number == steps["limit"] and final is None, "graft": True,
+                 "max_steps": steps["limit"], "base_id": current["id"],
                  "candidate_id": candidate["id"] if candidate else None, "base": _program(current),
                  "candidate": candidate, "skipped_ids": skipped, "acceptance": acceptance}
         mission, outcome, mother = _integrate(controller, epoch, baseline, state, sources=sources, merge=merge)
-        # The last program produced is the final G, even if its fresh measurement then fails.
-        state.update(mission_id=mission.id, outcome=outcome, mother=mother)
-        db.set(key, state)
+        if final is None:
+            # Without a final base, the last program produced is the final G, even if its fresh
+            # measurement then fails.
+            state.update(mission_id=mission.id, outcome=outcome, mother=mother)
+            db.set(key, state)
         records.update(_trial_records(db, epoch["id"], mission.id))
         screen = graft_verdict(current, outcome, minimum_gain)
         remeasured = (None if screen["reason"] in _NOT_REMEASURED else
@@ -452,9 +468,10 @@ def _best_graft(controller, epoch, baseline, state):
         verdict = graft_decision(screen, remeasured, minimum_gain)
         if verdict["decision"] == "kept":
             current = records[mission.id]
+            final = {"mission_id": mission.id, "outcome": outcome, "mother": mother}
         state["steps"][-1].update(verdict=verdict, base_after_id=current["id"])
         # The base only moves on a gain bounded by the fresh paired series.
-        state.update(base_id=current["id"])
+        state.update(base_id=current["id"], **(final or {}))
         db.set(key, state)
         db.event("mother_graft_integration", state["steps"][-1])
 

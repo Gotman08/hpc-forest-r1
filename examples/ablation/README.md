@@ -46,11 +46,11 @@ depuis la racine. Sous la charge de 12 missions, la Mère a pris de 677 à 1 208
 premier essai d'arbre (médiane 993 s, pour 1 200 s de budget). Son enquête a consommé de 0,29
 à 6,1 M de tokens (médiane 1,5 M). Un premier essai durait 322 s en médiane. Un deuxième essai
 n'est admis que si le temps restant couvre la réserve d'assemblage et de confirmation (438 à
-482 s) plus l'essai estimé (150 à 930 s). Il aurait fallu un budget d'environ 24 min pour la
-mission la plus rapide, 35 min en médiane. Or le premier pas des trois politiques est le même :
-générer un enfant de la racine. Elles ne diffèrent qu'à partir du deuxième essai d'un arbre.
-À 60 min, il reste environ 40 min de recherche, soit plusieurs essais par arbre avec 3 essais
-simultanés par mission. Le rapport mesure, mission par mission, le temps de la Mère et le
+482 s) plus l'essai estimé (150 à 930 s). Lu dans le premier refus de chaque mission, le budget
+d'un deuxième essai allait de 24,2 à 39,1 min (médiane 33 min, 15 missions). Or le premier pas
+des trois politiques est le même : générer un enfant de la racine. Elles ne diffèrent qu'à
+partir du deuxième essai d'un arbre. À 60 min, il reste environ 40 min de recherche, soit
+plusieurs essais par arbre avec 3 essais simultanés par mission. Le rapport mesure, mission par mission, le temps de la Mère et le
 budget minimal d'un deuxième essai. L'étude Luna à 30 min peut tomber dans le même cas : lire
 le tableau « Les politiques ont-elles agi ? » avant le verdict.
 

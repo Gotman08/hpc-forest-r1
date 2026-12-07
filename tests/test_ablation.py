@@ -2,6 +2,8 @@
 import copy
 import json
 import math
+import os
+import subprocess
 from collections import defaultdict
 from pathlib import Path
 
@@ -95,21 +97,19 @@ def test_freeze_differs_only_by_policy_and_seed_and_submits_nothing(tmp_path):
                                               "sequential-refinement": "sequential-refinement"}[run["arm"]]
         assert run["arguments"]["time_limit"] == "01:00:00" and run["allocation_seconds"] == 3600
     pipeline = json.loads((work / "pipeline.json").read_text(encoding="utf8"))
-    stages = {stage["name"]: stage for stage in pipeline["stages"]}
-    wave0 = [r["stage"] for r in runs if r["wave"] == 0]
+    missions, analyse = pipeline["stages"]
+    # One array task per run, in design order; the analysis waits for every task.
+    assert missions["name"] == "missions" and missions["array"] == f"0-{len(runs) - 1}%{len(runs)}"
+    assert "depends_on" not in missions and missions["time_limit"] == "01:00:00"
     for run in runs:
-        stage = stages[run["stage"]]
-        if run["wave"] == 0:
-            assert "depends_on" not in stage
-        else:
-            assert stage["depends_on"] == [r["stage"] for r in runs if r["wave"] == run["wave"] - 1]
-            assert stage["condition"] == "afterany"
-    assert stages["analyse"]["depends_on"] == [r["stage"] for r in runs]
-    assert "hpc_forest.webapp.ablation collect plan.json" in stages["analyse"]["command"]
-    assert wave0 and pipeline["spack_packages"] == ["/gcc-hash"]
+        assert (work / "upload" / "runs" / (run["stage"] + ".sh")).read_text(
+            encoding="utf8") == run["arguments"]["command"] + "\n"
+    assert (analyse["depends_on"], analyse["condition"]) == (["missions"], "afterany")
+    assert "hpc_forest.webapp.ablation collect plan.json" in analyse["command"]
+    assert pipeline["spack_packages"] == ["/gcc-hash"]
     transfers = json.loads((work / "transfers.json").read_text(encoding="utf8"))
     assert {t["remote_path"] for t in transfers} == {r["remote_bundle"] for r in runs} | {
-        plan["remote_dir"] + "/plan.json"}
+        plan["remote_dir"] + "/runs/" + r["stage"] + ".sh" for r in runs} | {plan["remote_dir"] + "/plan.json"}
 
 
 def run_doc(values, spec=None):
@@ -212,7 +212,7 @@ def test_collect_reads_a_confirmed_campaign_and_checks_its_identity(config, tmp_
         "measured": 1, "protocol_mismatch": 1, "missing": 1}
 
 
-def test_remote_pipeline_freezes_a_pinned_commit_before_wave_zero():
+def test_remote_pipeline_freezes_a_pinned_commit_before_the_missions():
     connection = {**copy.deepcopy(CONNECTION),
                   "dsh_romeo": {"base_url": "http://gateway.example:11317/v1",
                                 "api_key_file": "/home/test/.config/forest/romeo-llm.key"}}
@@ -221,31 +221,23 @@ def test_remote_pipeline_freezes_a_pinned_commit_before_wave_zero():
     pipeline = ablation.remote_pipeline(deepseek, connection, commit)
     spec = ablation.load_spec(deepseek)
     runs = ablation.design(spec)
-    stages = pipeline["stages"]
-    expected = ["freeze"]
-    for wave in range(4):
-        expected += ([f"wave-{wave}"] if wave else []) + [r["stage"] for r in runs if r["wave"] == wave]
-    assert [s["name"] for s in stages] == [*expected, "analyse"]
-    freeze = stages[0]["command"]
-    assert "codeload.github.com/" in freeze and commit in freeze
-    assert "--in-place --engine-commit " + commit in freeze
-    assert "examples/ablation/spec-deepseek.json" in freeze
-    assert '"base_url": "http://gateway.example:11317/v1"' in freeze  # The connection travels inline.
-    by_name = {s["name"]: s for s in stages}
-    for run in runs:
-        stage = by_name[run["stage"]]
-        assert stage["time_limit"] == "00:50:00" and stage["cpus_per_task"] == 2
-        assert stage["command"] == f"bash /scratch/test/{spec['name']}/runs/{run['stage']}.sh"
-        assert stage["condition"] == "afterok"
-        if run["wave"] == 0:
-            assert stage["depends_on"] == ["freeze"]
-        else:
-            gate = by_name[stage["depends_on"][0]]
-            assert stage["depends_on"] == [f"wave-{run['wave']}"] and gate["command"] == "true"
-            assert gate["depends_on"] == [r["stage"] for r in runs if r["wave"] == run["wave"] - 1]
-            assert gate["condition"] == "afterany"
-    assert by_name["analyse"]["depends_on"] == [r["stage"] for r in runs if r["wave"] == 3]
-    assert by_name["analyse"]["condition"] == "afterany"
+    freeze, missions, analyse = pipeline["stages"]
+    assert [freeze["name"], missions["name"], analyse["name"]] == ["freeze", "missions", "analyse"]
+    assert "codeload.github.com/" in freeze["command"] and commit in freeze["command"]
+    assert "--in-place --engine-commit " + commit in freeze["command"]
+    assert "examples/ablation/spec-deepseek.json" in freeze["command"]
+    assert '"base_url": "http://gateway.example:11317/v1"' in freeze["command"]  # Inline connection.
+    # One array task per run, in design order, 4 blocks of 3 arms at once.
+    assert missions["array"] == "0-44%12"
+    assert (missions["depends_on"], missions["condition"]) == (["freeze"], "afterok")
+    assert missions["time_limit"] == "00:50:00" and missions["cpus_per_task"] == 2
+    assert (analyse["depends_on"], analyse["condition"]) == (["missions"], "afterany")
+    for run in (runs[0], runs[17], runs[-1]):
+        selected = subprocess.run(
+            ["bash", "-c", missions["command"].replace("bash /scratch", "echo /scratch")],
+            env={"SLURM_ARRAY_TASK_ID": str(run["index"]), "PATH": os.environ["PATH"]},
+            capture_output=True, text=True, check=True).stdout.strip()
+        assert selected == f"/scratch/test/{spec['name']}/runs/{run['stage']}.sh"
     with pytest.raises(ForestError, match="full commit"):
         ablation.remote_pipeline(deepseek, connection, "main")
 

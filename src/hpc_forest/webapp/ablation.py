@@ -106,10 +106,11 @@ def load_spec(path: Path) -> dict:
 
 
 def design(spec: dict) -> list[dict]:
-    """Blocks (case, replicate) holding every arm; waves of blocks run together.
+    """Blocks (case, replicate) holding every arm, in launch order.
 
     The case order rotates with the replicate, so no case always runs first, and the arm
-    order rotates with the block. All arms of a block share its seed and its wave.
+    order rotates with the block. All arms of a block share its seed and follow each other
+    in the launch order. wave groups blocks_per_wave blocks: the missions that may run at once.
     """
     cases = [case["name"] for case in spec["cases"]]
     arms = [arm["name"] for arm in spec["arms"]]
@@ -161,25 +162,36 @@ def _analysis_command(plan: dict, python: str) -> str:
     ])
 
 
+def _missions(runs: list[dict], study: str, concurrency: int, resources: dict) -> dict:
+    """One SLURM array over the design order: task i runs runs/<stage of run i>.sh.
+
+    At most concurrency missions run at once. The arms of a block are consecutive tasks,
+    so they start together and share the gateway load of their moment.
+    """
+    quote = shlex.quote
+    names = " ".join(quote(run["stage"]) for run in runs)
+    command = "\n".join([
+        "set -eu", f"stages=({names})", 'stage="${stages[$SLURM_ARRAY_TASK_ID]}"',
+        f'bash {quote(study + "/runs")}/"$stage".sh',
+    ])
+    return {"name": "missions", "command": command,
+            "array": f"0-{len(runs) - 1}%{min(concurrency, len(runs))}", **resources}
+
+
+def _concurrency(spec: dict) -> int:
+    return spec["blocks_per_wave"] * len(spec["arms"])
+
+
 def pipeline(plan: dict, connection: dict) -> dict:
-    """Waves run in order; a wave starts when the previous one ended, whatever its outcome."""
+    """Every mission in one array, then the analysis once every task has ended."""
     profile = connection["profiles"]["cpu"]
-    stages, previous = [], []
-    for wave in range(max(run["wave"] for run in plan["runs"]) + 1):
-        names = []
-        for run in (r for r in plan["runs"] if r["wave"] == wave):
-            arguments = run["arguments"]
-            stage = {"name": run["stage"], "command": arguments["command"],
-                     "cpus_per_task": arguments["cpus_per_task"], "mem_gb": arguments["mem_gb"],
-                     "time_limit": arguments["time_limit"]}
-            if previous:
-                stage.update(depends_on=previous, condition="afterany")
-            stages.append(stage)
-            names.append(run["stage"])
-        previous = names
-    stages.append({"name": "analyse", "command": _analysis_command(plan, shlex.quote(profile["python"])),
-                   "cpus_per_task": 1, "mem_gb": 4, "time_limit": "00:20:00",
-                   "depends_on": [run["stage"] for run in plan["runs"]], "condition": "afterany"})
+    resources = {key: plan["runs"][0]["arguments"][key] for key in ("cpus_per_task", "mem_gb", "time_limit")}
+    _require(all({key: run["arguments"][key] for key in resources} == resources for run in plan["runs"]),
+             "Every mission of one array needs the same resources")
+    stages = [_missions(plan["runs"], plan["remote_dir"], _concurrency(plan["spec"]), resources),
+              {"name": "analyse", "command": _analysis_command(plan, shlex.quote(profile["python"])),
+               "cpus_per_task": 1, "mem_gb": 4, "time_limit": "00:20:00",
+               "depends_on": ["missions"], "condition": "afterany"}]
     return {"name": plan["spec"]["name"], "arch": "x64cpu",
             "spack_packages": profile.get("spack_packages", []), "stages": stages}
 
@@ -246,9 +258,8 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
         local = upload / ("forest-app-" + mission["id"] + ".zip")
         shutil.copyfile(bundle, local)
         arguments = job_arguments(mission, settings, launch, sha)
-        if in_place:
-            (upload / "runs").mkdir(exist_ok=True)
-            (upload / "runs" / (run["stage"] + ".sh")).write_text(arguments["command"] + "\n", encoding="utf8")
+        (upload / "runs").mkdir(exist_ok=True)
+        (upload / "runs" / (run["stage"] + ".sh")).write_text(arguments["command"] + "\n", encoding="utf8")
         runs.append({**run, "mission_id": mission["id"], "session_id": mission["session_id"],
                      "root": remote_dir + "/forest-app-" + mission["id"],
                      "bundle": local.relative_to(work).as_posix(), "bundle_sha256": sha,
@@ -274,9 +285,12 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
     atomic_json(work / "pipeline.json", pipeline(plan, connection))
     atomic_json(work / "transfers.json", [
         {"local_path": run["bundle"], "remote_path": run["remote_bundle"], "sha256": run["bundle_sha256"]}
-        for run in plan["runs"]] + [{"local_path": "upload/plan.json",
-                                     "remote_path": remote_dir + "/plan.json",
-                                     "sha256": file_digest(upload / "plan.json")}])
+        for run in plan["runs"]] + [
+        {"local_path": "upload/runs/" + run["stage"] + ".sh",
+         "remote_path": remote_dir + "/runs/" + run["stage"] + ".sh",
+         "sha256": file_digest(upload / "runs" / (run["stage"] + ".sh"))} for run in plan["runs"]] + [
+        {"local_path": "upload/plan.json", "remote_path": remote_dir + "/plan.json",
+         "sha256": file_digest(upload / "plan.json")}])
     return upload / "plan.json"
 
 
@@ -299,11 +313,11 @@ print("fetched", commit, len(data), "bytes")"""
 
 def remote_pipeline(spec_path: Path, connection: dict, commit: str, *,
                     repository: str = REPOSITORY, spec_in_source: str | None = None) -> dict:
-    """The whole study as one pipeline: download and freeze on ROMEO, waves, analysis.
+    """The whole study as three stages: download and freeze on ROMEO, missions, analysis.
 
     The first stage fetches the pinned commit from GitHub, then freezes every mission in
-    place. Wave 0 runs only if that freeze succeeded; each later wave waits, through a gate,
-    for the previous one, whatever its outcome. Names and resources come from the design.
+    place. The missions run as one array, only if that freeze succeeded; the analysis runs
+    once every task has ended, whatever its outcome.
     """
     _require(bool(re.fullmatch(r"[0-9a-f]{40}", commit)), "Pin the engine with a full commit SHA")
     spec_path = Path(spec_path).resolve(strict=True)
@@ -325,36 +339,21 @@ def remote_pipeline(spec_path: Path, connection: dict, commit: str, *,
         f"{python} -u -m hpc_forest.webapp.ablation freeze {quote(relative)} --work {quote(study)} "
         f"--connection {quote(connection_file)} --in-place --engine-commit {quote(commit)}",
     ])
-    stages = [{"name": "freeze", "command": freeze_command, "cpus_per_task": 1, "mem_gb": 4,
-               "time_limit": "00:20:00"}]
-    runs = design(spec)
     seconds = spec["duration_minutes"] * 60 + 1800  # As freeze_bundle's allocation_seconds.
-    previous = []
-    for wave in range(max(run["wave"] for run in runs) + 1):
-        # A one-line gate waits for the whole previous wave, whatever its outcome; the runs
-        # of a wave then wait for their gate only.
-        gate = "freeze"
-        if wave:
-            gate = f"wave-{wave}"
-            stages.append({"name": gate, "command": "true", "cpus_per_task": 1, "mem_gb": 1,
-                           "time_limit": "00:05:00", "depends_on": previous, "condition": "afterany"})
-        names = []
-        for run in (r for r in runs if r["wave"] == wave):
-            stages.append({"name": run["stage"],
-                           "command": "bash " + quote(study + "/runs/" + run["stage"] + ".sh"),
-                           "cpus_per_task": 2, "mem_gb": 8, "time_limit": _time_limit(seconds),
-                           "depends_on": [gate], "condition": "afterok"})
-            names.append(run["stage"])
-        previous = names
+    missions = _missions(design(spec), study, _concurrency(spec),
+                         {"cpus_per_task": 2, "mem_gb": 8, "time_limit": _time_limit(seconds)})
     analysis = "\n".join([
         "set -eu", "umask 077", f"cd {quote(study)}",
         f"export PYTHONPATH={quote(source + '/src')} PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1",
         f"{python} -u -m hpc_forest.webapp.ablation collect plan.json --output results",
         f"{python} -u -m hpc_forest.webapp.ablation report results/runs.json --output results",
     ])
-    # Waves run one after another: the last wave ending means every run has ended.
-    stages.append({"name": "analyse", "command": analysis, "cpus_per_task": 1, "mem_gb": 4,
-                   "time_limit": "00:20:00", "depends_on": previous, "condition": "afterany"})
+    # The missions start only if the freeze succeeded; the analysis waits for every task.
+    stages = [{"name": "freeze", "command": freeze_command, "cpus_per_task": 1, "mem_gb": 4,
+               "time_limit": "00:20:00"},
+              {**missions, "depends_on": ["freeze"], "condition": "afterok"},
+              {"name": "analyse", "command": analysis, "cpus_per_task": 1, "mem_gb": 4,
+               "time_limit": "00:20:00", "depends_on": ["missions"], "condition": "afterany"}]
     return {"name": spec["name"], "arch": "x64cpu",
             "spack_packages": profile.get("spack_packages", []), "stages": stages}
 
@@ -364,7 +363,7 @@ PREREGISTRATION = {
     "outcome": "confirmed speedup = reference mean seconds / selected mean seconds, from the "
                "verified confirmation receipt (reliability.read_campaign)",
     "primary_contrast": "reference arm against each other arm: ratio of geometric means of the "
-                        "confirmed speedups over paired blocks (same case, same seed, same wave)",
+                        "confirmed speedups over paired blocks (same case, same seed, launched together)",
     "pooling": "mean over cases of the per-case mean log ratio; every case weighs the same",
     "interval": "percentile bootstrap, pairs resampled within each case",
     "test": "two-sided paired sign-flip test on log ratios, exact up to 20 pairs",

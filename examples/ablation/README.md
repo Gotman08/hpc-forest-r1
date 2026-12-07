@@ -14,9 +14,11 @@ ne les avait comparés à AB-MCTS-A.
 - Tâches : `byte_distance` et `graph_distances` (programmes de blind-generalization-20261028,
   tests publics seulement) et `matmul` (produit de matrices naïf, un cœur, n = 768).
 - Répétitions : 5 graines TreeQuest, 23, 1009, 2027, 3061 et 4093. Un bloc réunit les trois
-  bras d'une tâche avec la même graine et la même vague de lancement.
-- Vagues : les blocs d'une vague tournent ensemble. Une vague démarre quand la précédente a
-  fini, quel que soit son résultat. L'ordre des tâches tourne d'une répétition à l'autre.
+  bras d'une tâche avec la même graine.
+- Lancement : un tableau SLURM, une tâche par mission dans l'ordre du plan. Au plus
+  `blocks_per_wave` × 3 missions tournent en même temps. Les trois bras d'un bloc se suivent
+  dans le tableau, donc ils démarrent ensemble et partagent la même charge de la gateway.
+  L'ordre des tâches tourne d'une répétition à l'autre, l'ordre des bras d'un bloc à l'autre.
 - Mesure : accélération confirmée = temps de la référence / temps du programme retenu, lue
   dans le reçu de confirmation vérifié du registre (`reliability.read_campaign`).
 - Analyse préenregistrée (`PREREGISTRATION` dans `src/hpc_forest/webapp/ablation.py`) :
@@ -27,10 +29,10 @@ ne les avait comparés à AB-MCTS-A.
 
 ## Deux études
 
-| Fichier | Modèle | Durée de recherche | Blocs par vague | Vagues |
-|---|---|---:|---:|---:|
-| `spec.json` | GPT-6 Luna, effort max | 30 min | 2 | 8 |
-| `spec-deepseek.json` | DeepSeek V4.1 Flash via dsh-romeo, effort max | 20 min | 3 | 5 |
+| Fichier | Modèle | Durée de recherche | Missions simultanées |
+|---|---|---:|---:|
+| `spec.json` | GPT-6 Luna, effort max | 30 min | 6 |
+| `spec-deepseek.json` | DeepSeek V4.1 Flash via dsh-romeo, effort max | 20 min | 12 |
 
 Le 7 décembre 2026, la connexion ChatGPT de Codex sur ROMEO avait expiré. L'étude DeepSeek
 tourne sur une gateway RomeoLLM déjà allouée et mesure la même question avec un autre modèle.
@@ -48,9 +50,10 @@ python -m hpc_forest.webapp.ablation freeze examples/ablation/spec.json \
 `profiles.cpu` (`python`, `codex`, `architecture`, `spack_packages`) et, pour DeepSeek,
 `dsh_romeo` (`base_url`, `api_key_file`). Le gel écrit :
 
-- `upload/` : un paquet `forest-app-<mission>.zip` par mission et `plan.json` ;
-- `transfers.json` : chaque paquet et son empreinte, vers `<base_dir>/<nom de l'étude>/` ;
-- `pipeline.json` : les étapes SLURM par vagues, puis l'étape `analyse`.
+- `upload/` : un paquet `forest-app-<mission>.zip` par mission, `runs/<mission>.sh` (la
+  commande exacte que l'application soumettrait) et `plan.json` ;
+- `transfers.json` : chaque fichier et son empreinte, vers `<base_dir>/<nom de l'étude>/` ;
+- `pipeline.json` : l'étape `missions` (tableau SLURM), puis l'étape `analyse`.
 
 Ensuite, envoyer `upload/` vers `<base_dir>/<nom de l'étude>/`, puis préparer et soumettre
 `pipeline.json` avec `job_pipeline_prepare` et `job_pipeline_submit` du connecteur ROMEO.
@@ -62,9 +65,10 @@ python -m hpc_forest.webapp.ablation remote-pipeline examples/ablation/spec-deep
     --connection romeo-public.json --commit <SHA complet> --output pipeline.json
 ```
 
-Sa première étape télécharge le commit épinglé depuis GitHub, gèle les missions sur place
-(`freeze --in-place`) et écrit `runs/<étape>.sh`, la commande exacte que l'application
-soumettrait. La vague 0 démarre seulement si ce gel réussit.
+Il a trois étapes. `freeze` télécharge le commit épinglé depuis GitHub, gèle les missions
+sur place (`freeze --in-place`) et écrit `runs/<mission>.sh`. `missions` démarre seulement si
+ce gel réussit. `analyse` attend la fin de toutes les tâches, quel que soit leur résultat.
+L'outil ROMEO refuse un pipeline de plus de 32 étapes : le tableau tient en une seule.
 L'étape `analyse` écrit `results/runs.json`, `results/analysis.json` et `results/RESULTATS.md`
 dans le dossier de l'étude. Sur une copie locale des dossiers `forest-app-*` :
 

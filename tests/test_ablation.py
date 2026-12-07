@@ -1,0 +1,337 @@
+"""Policy ablation: balanced design, frozen missions, registry reading and paired statistics."""
+import copy
+import json
+import math
+import os
+import sqlite3
+import subprocess
+from collections import defaultdict
+from pathlib import Path
+
+import pytest
+from test_mother_forest import AMPLE_SECONDS
+
+from hpc_forest.controller import Controller, create_workspace
+from hpc_forest.core import ForestError
+from hpc_forest.webapp import ablation
+from hpc_forest.webapp.store import Store
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "ablation" / "spec.json"
+CONNECTION = {"base_dir": "/scratch/test", "codex_home": "/home/test/.codex",
+              "profiles": {"cpu": {"python": "/runtime/python", "codex": "/runtime/codex",
+                                   "architecture": "x86_64", "spack_packages": ["/gcc-hash"]}}}
+
+
+def small_spec(tmp_path, seeds=(23, 1009), cases=("matmul",)):
+    """The shipped study, reduced to fit a unit test; its case folders stay the shipped ones."""
+    spec = json.loads(EXAMPLE.read_text(encoding="utf8"))
+    spec.update(name="ablation-test", seeds=list(seeds),
+                cases=[{**c, "folder": str(EXAMPLE.parent / c["folder"])} for c in spec["cases"]
+                       if c["name"] in cases])
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(spec), encoding="utf8")
+    return path
+
+
+def test_shipped_specification_is_a_complete_balanced_design():
+    spec = ablation.load_spec(EXAMPLE)
+    runs = ablation.design(spec)
+    assert len(runs) == len(spec["cases"]) * len(spec["arms"]) * len(spec["seeds"]) == 45
+    assert len({run["stage"] for run in runs}) == len(runs)
+    blocks = defaultdict(list)
+    for run in runs:
+        blocks[run["block"]].append(run)
+    for block in blocks.values():
+        # One block: every arm, one case, one replicate, one seed, one wave.
+        assert sorted(r["arm"] for r in block) == sorted(a["name"] for a in spec["arms"])
+        assert len({(r["case"], r["replicate"], r["seed"], r["wave"]) for r in block}) == 1
+    assert {run["seed"] for run in runs} == set(spec["seeds"])
+    first = [blocks[b][0]["case"] for b in sorted(blocks) if blocks[b][0]["replicate"] == 1]
+    second = [blocks[b][0]["case"] for b in sorted(blocks) if blocks[b][0]["replicate"] == 2]
+    assert first[1:] + first[:1] == second  # The case order rotates between replicates.
+    waves = defaultdict(set)
+    for run in runs:
+        waves[run["wave"]].add(run["block"])
+    assert all(len(b) <= spec["blocks_per_wave"] for b in waves.values())
+
+
+@pytest.mark.parametrize("change,message", [
+    ({"seeds": [23]}, "two distinct seeds"),
+    ({"seeds": [23, 23]}, "two distinct seeds"),
+    ({"reference_arm": "standard-mcts"}, "reference arm"),
+    ({"arms": [{"name": "a", "search": {"algorithm": "repeated-sampling"}},
+               {"name": "b", "search": {"algorithm": "repeated-sampling"}}]}, "same search policy"),
+    ({"blocks_per_wave": 0}, "blocks_per_wave"),
+])
+def test_specification_errors_are_refused(tmp_path, change, message):
+    spec = {**json.loads(EXAMPLE.read_text(encoding="utf8")), **change}
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(spec), encoding="utf8")
+    with pytest.raises(ForestError, match=message):
+        ablation.load_spec(path)
+
+
+def test_unknown_policy_is_refused_by_the_policy_validator(tmp_path):
+    spec = json.loads(EXAMPLE.read_text(encoding="utf8"))
+    spec["arms"][1]["search"] = {"algorithm": "uct-renamed"}
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(spec), encoding="utf8")
+    with pytest.raises(ForestError, match="search.algorithm"):
+        ablation.load_spec(path)
+
+
+def test_freeze_differs_only_by_policy_and_seed_and_submits_nothing(tmp_path):
+    work = tmp_path / "work"
+    plan_path = ablation.freeze(small_spec(tmp_path), work, copy.deepcopy(CONNECTION))
+    plan = json.loads(plan_path.read_text(encoding="utf8"))
+    runs = plan["runs"]
+    assert len(runs) == 3 * 2
+    # No mission record exists, so a running application would submit none of them.
+    assert Store(work / "application").list("mission") == []
+    assert plan["remote_dir"] == "/scratch/test/ablation-test"
+    for run in runs:
+        assert run["root"] == plan["remote_dir"] + "/forest-app-" + run["mission_id"]
+        assert (work / run["bundle"]).is_file()
+        assert run["bundle_sha256"] in run["arguments"]["command"]
+        assert run["remote_bundle"] in run["arguments"]["command"]
+        assert run["search"]["algorithm"] == {"ab-mcts-a": "ab-mcts-a", "repeated-sampling": "repeated-sampling",
+                                              "sequential-refinement": "sequential-refinement"}[run["arm"]]
+        assert run["arguments"]["time_limit"] == "01:00:00" and run["allocation_seconds"] == 3600
+    pipeline = json.loads((work / "pipeline.json").read_text(encoding="utf8"))
+    missions, analyse = pipeline["stages"]
+    # One array task per run, in design order; the analysis waits for every task.
+    assert missions["name"] == "missions" and missions["array"] == f"0-{len(runs) - 1}%{len(runs)}"
+    assert "depends_on" not in missions and missions["time_limit"] == "01:00:00"
+    for run in runs:
+        assert (work / "upload" / "runs" / (run["stage"] + ".sh")).read_text(
+            encoding="utf8") == run["arguments"]["command"] + "\n"
+    assert (analyse["depends_on"], analyse["condition"]) == (["missions"], "afterany")
+    assert "hpc_forest.webapp.ablation collect plan.json" in analyse["command"]
+    assert pipeline["spack_packages"] == ["/gcc-hash"]
+    transfers = json.loads((work / "transfers.json").read_text(encoding="utf8"))
+    assert {t["remote_path"] for t in transfers} == {r["remote_bundle"] for r in runs} | {
+        plan["remote_dir"] + "/runs/" + r["stage"] + ".sh" for r in runs} | {plan["remote_dir"] + "/plan.json"}
+
+
+def run_doc(values, spec=None):
+    """values: {(case, arm, replicate): speedup or None (absent)}."""
+    spec = spec or {"name": "synthetic", "seeds": [1, 2, 3, 4], "reference_arm": "ref",
+                    "arms": [{"name": "ref"}, {"name": "ctl"}],
+                    "cases": [{"name": "a"}, {"name": "b"}],
+                    "analysis": {"minimum_gain": 0.03, "confidence": 0.95,
+                                 "bootstrap_resamples": 2000, "bootstrap_seed": 7}}
+    runs = [{"stage": f"{c}-{a}-r{r}", "case": c, "arm": a, "replicate": r,
+             "status": "measured" if v is not None else "missing", "speedup": v,
+             "research": {"trials": 10}, "elapsed_seconds": 600.0}
+            for (c, a, r), v in values.items()]
+    return {"schema": ablation.RUNS, "spec": spec, "runs": runs}
+
+
+def test_paired_ratio_interval_and_exact_sign_flip():
+    values = {}
+    for case in ("a", "b"):
+        for replicate in range(1, 5):
+            control = 1.5 + 0.1 * replicate
+            values[case, "ctl", replicate] = control
+            values[case, "ref", replicate] = 2 * control
+    analysis = ablation.analyse(run_doc(values))
+    pooled = analysis["contrasts"]["complete_pairs"][0]["pooled"]
+    assert math.isclose(pooled["ratio"], 2.0)
+    assert all(math.isclose(v, 2.0) for v in pooled["interval"])
+    # Eight identical positive log ratios: only all-plus and all-minus are as extreme.
+    assert pooled["test"]["method"] == "exact" and math.isclose(pooled["test"]["p_value"], 2 / 2 ** 8)
+    assert pooled["verdict"] == "reference_better"
+    cell = next(c for c in analysis["cells"] if c["case"] == "a" and c["arm"] == "ref")
+    assert math.isclose(cell["geometric_mean"], math.exp(sum(math.log(2 * (1.5 + 0.1 * r))
+                                                             for r in range(1, 5)) / 4))
+    assert cell["improved"] == 4 and cell["measured"] == cell["planned"] == 4
+
+
+def test_absent_runs_leave_pairs_out_then_count_as_no_gain():
+    values = {(c, a, r): 1.2 for c in ("a", "b") for a in ("ref", "ctl") for r in range(1, 5)}
+    values["a", "ctl", 1] = None  # An infrastructure failure: the score stays absent.
+    values["a", "ref", 1] = 3.0
+    analysis = ablation.analyse(run_doc(values))
+    complete = analysis["contrasts"]["complete_pairs"][0]
+    sensitivity = analysis["contrasts"]["absent_as_no_gain"][0]
+    assert complete["pooled"]["pairs"] == 7 and sensitivity["pooled"]["pairs"] == 8
+    assert math.isclose(complete["per_case"][0]["ratio"], 1.0)
+    assert math.isclose(sensitivity["per_case"][0]["ratio"], math.exp(math.log(3.0) / 4))
+    assert analysis["statuses"] == {"measured": 15, "missing": 1}
+    assert [f["stage"] for f in analysis["failures"]] == ["a-ctl-r1"]
+    assert complete["pooled"]["verdict"] == "not_decided"
+
+
+def test_no_difference_is_not_decided_and_report_is_french():
+    values = {}
+    for case in ("a", "b"):
+        for replicate in range(1, 5):
+            values[case, "ref", replicate] = 2.0 + (0.3 if replicate % 2 else -0.3)
+            values[case, "ctl", replicate] = 2.0 + (-0.3 if replicate % 2 else 0.3)
+    analysis = ablation.analyse(run_doc(values))
+    pooled = analysis["contrasts"]["complete_pairs"][0]["pooled"]
+    assert pooled["verdict"] == "not_decided" and pooled["test"]["p_value"] > 0.5
+    text = ablation.render(analysis)
+    assert "## Verdict" in text and "non tranché" in text and "IC 95 %" in text
+    assert "| a | ref | 4 / 4 |" in text
+
+
+def test_one_pair_per_case_gives_no_interval_and_no_verdict():
+    """Pilot v2 (2026-12-07): one pair per case collapsed the bootstrap, which decided with p = 1."""
+    values = {("a", "ref", 1): 3.88, ("a", "ctl", 1): 3.66, ("b", "ref", 1): 150.0, ("b", "ctl", 1): 283.7}
+    analysis = ablation.analyse(run_doc(values))
+    pooled = analysis["contrasts"]["complete_pairs"][0]["pooled"]
+    assert pooled["pairs"] == 2 and pooled["interval"] is None
+    assert pooled["test"]["p_value"] == 1.0 and pooled["verdict"] == "not_decided"
+    text = ablation.render(analysis)
+    assert "p < 0,05" in text and "| a | ref | 1 / 1 |" in text and text.count("| 10 |") == 4
+
+
+def test_report_says_when_no_tree_got_a_second_trial():
+    values = {(c, a, r): 2.0 for c in ("a", "b") for a in ("ref", "ctl") for r in range(1, 5)}
+    document = run_doc(values)
+    for index, run in enumerate(document["runs"]):
+        run["shape"] = {"trees": 3, "trials_per_tree": [1, 1, 1], "max_depth": 1, "policy_decisions": 0,
+                        "mother_seconds": 900.0 + 10 * index, "second_trial_budget_seconds": 2100.0}
+    document["spec"]["duration_minutes"] = 20
+    text = ablation.render(ablation.analyse(document))
+    assert "aucun arbre n'a reçu de deuxième essai" in text
+    assert "| a | ref | 4 | 3 | 1 | 1 | 0 |" in text
+    # 16 runs: Mother from 900 s to 1,050 s, median 975 s.
+    assert "la Mère a pris 16,2 min en médiane (de 15 min à 17,5 min, 16 missions), pour un budget de 20 min" in text
+    assert "deuxième essai dans un arbre" in text and "35 min en médiane (de 35 min à 35 min, 16 missions)" in text
+    for run in document["runs"]:
+        if run["arm"] == "ref":
+            run["shape"] = {"trees": 2, "trials_per_tree": [2, 5], "max_depth": 4, "policy_decisions": 5}
+    analysis = ablation.analyse(document)
+    text = ablation.render(analysis)
+    assert analysis["policy_decisions"] == 40 and "aucun arbre" not in text
+    assert "| a | ref | 4 | 2 | 3,5 | 4 | 20 |" in text
+
+
+def test_an_interval_above_one_needs_a_significant_test():
+    values = {}
+    for replicate, (ref, ctl) in enumerate(((2.0, 1.0), (2.4, 1.1), (3.0, 1.2)), start=1):
+        values["a", "ref", replicate], values["a", "ctl", replicate] = ref, ctl
+    pooled = ablation.analyse(run_doc(values))["contrasts"]["complete_pairs"][0]["pooled"]
+    # Three positive log ratios: the interval lies above 1, but the exact test gives 2 / 8.
+    assert pooled["interval"][0] > 1 and math.isclose(pooled["test"]["p_value"], 0.25)
+    assert pooled["verdict"] == "not_decided"
+
+
+def test_collect_reads_a_confirmed_campaign_and_checks_its_identity(config, tmp_path, need_compiler):
+    # A real recipe campaign: build, tests, search and confirmation, no model call.
+    config["target_id"] = str(tmp_path)
+    config["budget"]["wall_seconds"] = AMPLE_SECONDS
+    config["search"] = {"algorithm": "repeated-sampling"}
+    config["seed"] = 1009
+    root = tmp_path / "runs" / "forest-app-m1"
+    root.mkdir(parents=True)
+    with Controller(create_workspace(root / "campaign", config)) as controller:
+        controller.run()
+        assert controller.confirm()
+    (root / "progress.json").write_text(json.dumps({"state": "completed", "job_id": "1"}), encoding="utf8")
+    run = {"index": 0, "stage": "matmul-rs-r1", "case": "matmul", "arm": "rs", "replicate": 1,
+           "seed": 1009, "block": 0, "wave": 0, "mission_id": "m1", "root": "/remote/forest-app-m1",
+           "search": {"algorithm": "repeated-sampling"}}
+    wrong = {**run, "index": 1, "stage": "matmul-ab-r1", "arm": "ab", "seed": 23,
+             "search": {"algorithm": "ab-mcts-a"}}
+    missing = {**run, "index": 2, "stage": "matmul-rs-r2", "replicate": 2, "mission_id": "m2",
+               "root": "/remote/forest-app-m2"}
+    spec = {"name": "t", "seeds": [1009, 7], "reference_arm": "ab", "arms": [{"name": "ab"}, {"name": "rs"}],
+            "cases": [{"name": "matmul"}], "analysis": {"minimum_gain": 0.03, "confidence": 0.95,
+                                                        "bootstrap_resamples": 1000, "bootstrap_seed": 1}}
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"schema": ablation.PLAN, "spec": spec, "runs": [run, wrong, missing]}))
+    rows = json.loads(ablation.collect(plan, tmp_path / "out", tmp_path / "runs").read_text())["runs"]
+    assert rows[0]["status"] == "measured" and rows[0]["speedup"] > 0
+    assert rows[0]["progress_state"] == "completed" and rows[0]["research"]["trials"] >= 1
+    # Repeated sampling always expands the root: every trial of every tree stays at depth 1.
+    shape = rows[0]["shape"]
+    assert shape["trees"] >= 1 and shape["max_depth"] == 1
+    assert sum(shape["trials_per_tree"]) == rows[0]["research"]["trials"]
+    assert shape["policy_decisions"] == rows[0]["research"]["trials"] - shape["trees"]
+    assert shape["mother_seconds"] >= 0
+    # The same registry read as another arm's run: refused, never scored for that arm.
+    assert rows[1]["status"] == "protocol_mismatch" and rows[1]["speedup"] is None
+    assert len(rows[1]["identity_problems"]) == 2
+    assert rows[2]["status"] == "missing"
+    result = ablation.report(tmp_path / "out" / "runs.json", tmp_path / "out")
+    assert "Recherches sans mesure confirmée" in result.read_text(encoding="utf8")
+    assert json.loads((tmp_path / "out" / "analysis.json").read_text())["statuses"] == {
+        "measured": 1, "protocol_mismatch": 1, "missing": 1}
+
+
+def test_tree_shape_skips_integrations_and_counts_depth_from_each_tree(tmp_path):
+    """Live v4 registries: Gm integration trees, and a branch tree T2 seeded at depth 1."""
+    registry = tmp_path / "registry.sqlite3"
+    connection = sqlite3.connect(registry)
+    connection.executescript(
+        "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        "CREATE TABLE trials(role TEXT, mission TEXT, created REAL, epoch INTEGER);"
+        "CREATE TABLE events(kind TEXT, payload TEXT, created REAL);")
+    connection.executemany("INSERT INTO metadata VALUES(?, ?)", [("started", "100.0"), ("deadline", "3700.0")])
+    rows = [("T1", 1, 1100.0), ("T1", 2, 1500.0), ("T1", 3, 1900.0), ("T2", 2, 1600.0), ("T2", 2, 2000.0),
+            ("Gm1", 1, 2100.0), ("G", 1, 3000.0)]
+    connection.executemany("INSERT INTO trials VALUES(?, ?, ?, 1)",
+                           [(role, json.dumps({"depth": depth}), created) for role, depth, created in rows])
+    connection.executemany("INSERT INTO events VALUES(?, ?, ?)", [
+        ("research_node_settled", "{}", 1400.0),
+        ("adaptive_admission", json.dumps({"pending_roles": ["T1", "T2"], "reserve_seconds": 1,
+                                           "next_work_seconds": 1}), 1100.0),
+        ("adaptive_admission", json.dumps({"pending_roles": ["@analyst:T1"], "reserve_seconds": 150,
+                                           "next_work_seconds": 150}), 1400.0),
+        ("adaptive_admission", json.dumps({"pending_roles": ["T1"], "reserve_seconds": 450,
+                                           "next_work_seconds": 300}), 1400.0)])
+    connection.commit()
+    connection.close()
+    shape = ablation._tree_shape(registry, 1)
+    assert shape["trees"] == 2 and shape["trials_per_tree"] == [2, 3] and shape["policy_decisions"] == 3
+    # T1 reaches depth 3 from the root; T2, branched at depth 2, stays one level deep.
+    assert shape["max_depth"] == 3
+    assert shape["mother_seconds"] == 1000.0 and shape["second_trial_budget_seconds"] == 1300 + 450 + 300
+
+
+def test_remote_pipeline_freezes_a_pinned_commit_before_the_missions():
+    connection = {**copy.deepcopy(CONNECTION),
+                  "dsh_romeo": {"base_url": "http://gateway.example:11317/v1",
+                                "api_key_file": "/home/test/.config/forest/romeo-llm.key"}}
+    commit = "a" * 40
+    deepseek = EXAMPLE.with_name("spec-deepseek.json")
+    pipeline = ablation.remote_pipeline(deepseek, connection, commit)
+    spec = ablation.load_spec(deepseek)
+    runs = ablation.design(spec)
+    freeze, missions, analyse = pipeline["stages"]
+    assert [freeze["name"], missions["name"], analyse["name"]] == ["freeze", "missions", "analyse"]
+    assert "codeload.github.com/" in freeze["command"] and commit in freeze["command"]
+    assert "--in-place --engine-commit " + commit in freeze["command"]
+    assert "examples/ablation/spec-deepseek.json" in freeze["command"]
+    assert '"base_url": "http://gateway.example:11317/v1"' in freeze["command"]  # Inline connection.
+    # One array task per run, in design order, 5 blocks of 3 arms at once.
+    assert missions["array"] == "0-44%15"
+    assert (missions["depends_on"], missions["condition"]) == (["freeze"], "afterok")
+    assert missions["time_limit"] == "01:30:00" and missions["cpus_per_task"] == 2
+    assert (analyse["depends_on"], analyse["condition"]) == (["missions"], "afterany")
+    for run in (runs[0], runs[17], runs[-1]):
+        selected = subprocess.run(
+            ["bash", "-c", missions["command"].replace("bash /scratch", "echo /scratch")],
+            env={"SLURM_ARRAY_TASK_ID": str(run["index"]), "PATH": os.environ["PATH"]},
+            capture_output=True, text=True, check=True).stdout.strip()
+        assert selected == f"/scratch/test/{spec['name']}/runs/{run['stage']}.sh"
+    with pytest.raises(ForestError, match="full commit"):
+        ablation.remote_pipeline(deepseek, connection, "main")
+
+
+def test_in_place_freeze_writes_each_submitted_command(tmp_path):
+    connection = {**copy.deepcopy(CONNECTION), "base_dir": str(tmp_path / "romeo")}
+    study = tmp_path / "romeo" / "ablation-test"
+    with pytest.raises(ForestError, match="study directory itself"):
+        ablation.freeze(small_spec(tmp_path), tmp_path / "elsewhere", connection, in_place=True)
+    plan_path = ablation.freeze(small_spec(tmp_path), study, connection, in_place=True,
+                                engine_commit="b" * 40)
+    plan = json.loads(plan_path.read_text(encoding="utf8"))
+    assert plan_path == study / "plan.json" and plan["engine"]["commit"] == "b" * 40
+    for run in plan["runs"]:
+        assert Path(run["remote_bundle"]).is_file()
+        assert (study / "runs" / (run["stage"] + ".sh")).read_text(encoding="utf8") == run["arguments"]["command"] + "\n"
+    assert not (study / "pipeline.json").exists() and not (study / "upload").exists()

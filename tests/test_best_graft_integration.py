@@ -23,7 +23,14 @@ from hpc_forest import codex_process, completion
 from hpc_forest.adaptive_budget import forecast, record_timing
 from hpc_forest.codex_conversation import first_turn
 from hpc_forest.codex_mailbox import make_request
-from hpc_forest.completion import _lineage, finalize, graft_plan, graft_verdict
+from hpc_forest.completion import (
+    GRAFT_RULE,
+    _lineage,
+    finalize,
+    graft_decision,
+    graft_plan,
+    graft_verdict,
+)
 from hpc_forest.config import validate
 from hpc_forest.control_versions import contracts, verify
 from hpc_forest.controller import Controller, create_workspace, select_confirmed_program
@@ -35,6 +42,7 @@ from hpc_forest.core import (
     Outcome,
     baseline_experiment,
 )
+from hpc_forest.evaluator import Evaluator
 from hpc_forest.forest import BEST_GRAFT
 from hpc_forest.independent_budget import assembly_admission, graft_steps
 from hpc_forest.integration_contract import limits
@@ -110,13 +118,20 @@ def graft_campaign(tmp_path, monkeypatch, count):
     return root, fixture.controller, fixture
 
 
-def timed(controller, monkeypatch, factors, *, infrastructure=()):
-    """Deterministic times for named trees; build, correctness and commits stay real."""
-    evaluate = controller._evaluate_mission
+def timed(controller, monkeypatch, factors, *, infrastructure=(), fresh=None):
+    """Deterministic times for named trees; build, correctness and commits stay real.
+
+    A graft's fresh paired series is also real (builds, checks, interleaved runs); only its
+    times are replaced, by the tree's factors or by those of `fresh`, with a small spread.
+    """
+    evaluate, remeasure = controller._evaluate_mission, Evaluator.remeasure
+    trees, centers = {}, {}
 
     def measured(mission, baseline):
         outcome = evaluate(mission, baseline)
         tree = mission.tree_id.split(":", 1)[1]
+        trees[mission.id] = tree
+        centers["reference"] = baseline.get("median_seconds") or baseline["mean_seconds"]
         if tree in infrastructure:
             return Outcome("infrastructure_error", commit=outcome.commit, tree_hash=outcome.tree_hash,
                            reason="Offline evaluator failure")
@@ -128,7 +143,20 @@ def timed(controller, monkeypatch, factors, *, infrastructure=()):
         return replace(outcome, times=times, mean_seconds=statistics.mean(times),
                        median_seconds=middle, score=1 / (1 + middle / center))
 
+    def series(identity, count):
+        tree = trees.get(identity)
+        values = (fresh or {}).get(tree) or factors.get(tree) or [1.0]
+        factor = statistics.median(values)
+        return [centers["reference"] * factor * (1 + 0.002 * (index % 3 - 1)) for index in range(count)]
+
+    def remeasured(self, reference, winner, epoch, **kwargs):
+        record = remeasure(self, reference, winner, epoch, **kwargs)
+        count = len(record["reference_times"])
+        return {**record, "reference_times": series(reference["id"], count),
+                "winner_times": series(winner["id"], count) if record["winner_times"] else []}
+
     monkeypatch.setattr(controller, "_evaluate_mission", measured)
+    monkeypatch.setattr(Evaluator, "remeasure", remeasured)
 
 
 def rewards(db, tree_id):
@@ -185,6 +213,38 @@ def test_verdict_uses_the_protocol_center_and_twice_the_relative_spread():
     legacy = graft_verdict({"times": [2.0], "mean_seconds": 2.0},
                            {"correct": True, "times": [1.0], "mean_seconds": 1.0}, 0.03)
     assert legacy["statistic"] == "mean" and legacy["gain"] == pytest.approx(0.5)
+
+
+def test_only_the_fresh_paired_series_decides_a_graft():
+    base = {"times": [1.0, 1.0, 1.0], "mean_seconds": 1.0, "median_seconds": 1.0}
+    screen = graft_verdict(base, {"correct": True, "times": [0.6], "mean_seconds": 0.6, "median_seconds": 0.6},
+                           0.03)
+    assert screen["decision"] == "kept"
+
+    def fresh(reference, winner):
+        from hpc_forest.support.gains import gain, gain_lower_bound
+        return {"reference_times": reference, "winner_times": winner, "gain": gain(reference, winner),
+                "lower_bound": gain_lower_bound(reference, winner, seed=7)}
+
+    kept = graft_decision(screen, fresh([1.0, 1.01, 0.99, 1.0, 1.0], [0.8, 0.81, 0.79, 0.8, 0.8]), 0.03)
+    assert kept["decision"] == "kept" and kept["reason"] == "lower_bound_reaches_minimum_gain"
+    assert kept["gain"] == pytest.approx(0.2) and kept["base_seconds"] == 1.0 and kept["result_seconds"] == 0.8
+    # The search samples said 40 %; the fresh series says 1 %: the base stays.
+    curse = graft_decision(screen, fresh([1.0, 1.0, 1.0, 1.0, 1.0], [0.99, 0.99, 0.99, 0.99, 0.99]), 0.03)
+    assert curse["decision"] == "rejected" and curse["reason"] == "lower_bound_below_minimum_gain"
+    # A noisy fresh series bounds a real-looking gain below the minimum.
+    noisy = graft_decision(screen, fresh([1.0, 0.7, 1.3, 1.0, 0.8], [0.9, 0.6, 1.2, 0.95, 0.7]), 0.03)
+    assert noisy["gain"] > 0.03 and noisy["decision"] == "rejected"
+    wrong = graft_decision(screen, {"reference_times": [1.0, 1.0], "winner_times": [],
+                                    "winner_status": "incorrect"}, 0.03)
+    assert wrong["reason"] == "remeasure_incorrect" and wrong["result_seconds"] is None
+    lost = graft_decision(screen, {"error": "InfrastructureError: offline"}, 0.03)
+    assert lost["decision"] == "rejected" and lost["reason"] == "remeasure_unavailable"
+    # Nothing to remeasure: incorrect, unmeasured, duplicate or slower on the search samples.
+    slower = graft_verdict(base, {"correct": True, "times": [1.2], "mean_seconds": 1.2, "median_seconds": 1.2},
+                           0.03)
+    assert graft_decision(slower, None, 0.03)["reason"] == "not_faster"
+    assert graft_decision(slower, None, 0.03)["remeasurement"] is None
 
 
 def record(identity, tree, seconds, *, parent=None, base=None, sources=(), kind="research",
@@ -251,7 +311,12 @@ def test_steps_reservations_and_both_forecasts_share_the_integration_limits(db, 
                                       "code_calls_per_step": bounds["code_calls_per_round"]}
     assert bounds["code_slots"] == 4
     prediction = forecast(db)
-    assert prediction["integration_steps"] == 1 and prediction["integration_seconds"] == 8
+    # Before any observation, a graft's paired remeasure costs two reference runs per repetition.
+    protocol = config["protocol"]
+    remeasure = 2 * max(1, protocol["confirmation_repetitions"] / protocol["repetitions"])
+    assert prediction["integration_steps"] == 1 and prediction["integration_seconds"] == 8 + remeasure
+    record_timing(db, "graft_remeasure", 5)
+    assert forecast(db)["integration_seconds"] == 8 + 5
     db.set("research_scheduler:1", {"policy": "independent-v1"})
     independent = forecast(db)
     assert independent["integration_steps"] == 1 and independent["integration_step_limit"] == 4
@@ -421,7 +486,8 @@ def test_lost_factor_finds_a_moved_campaign_and_names_the_logs_it_cannot_read(db
 
 def test_mechanism_counters_tell_how_far_the_grafts_went():
     def step(category, effect, decision="rejected"):
-        verdict = {"decision": decision} if decision else None
+        verdict = {"decision": decision, "remeasurement": {"gain": 0.1}, "screen": {"decision": "kept"}} \
+            if decision else None
         return {"step": 1, "base_id": "base", "verdict": verdict,
                 "candidate": {"category": category, "effect_on_own_base": {"effect": effect}} if category else None}
 
@@ -435,11 +501,13 @@ def test_mechanism_counters_tell_how_far_the_grafts_went():
         step(None, None)]}
     counters = graft_mechanism(post)
     assert counters == {"tree_bests_queued": 2, "tree_bests_attempted": 1, "registry_ideas_queued": 5,
-                        "registry_ideas_attempted": 4, "registry_ideas_retested": 2, "grafts_kept": 2}
+                        "registry_ideas_attempted": 4, "registry_ideas_retested": 2, "grafts_kept": 2,
+                        "grafts_remeasured": 6, "screen_gains_rejected_by_remeasure": 4}
     assert set(graft_mechanism({}).values()) == {0}
     text = "\n".join(_graft_lines(post, {"status": "unavailable", "reason": "no_thread_configurations"}))
     assert ("Mécanisme : meilleurs d'autres arbres essayés 1/2 ; idées du registre essayées 4/5, "
-            "dont neutres ou délétères 2 ; greffes gardées 2.") in text
+            "dont neutres ou délétères 2 ; greffes gardées 2 ; greffes remesurées 6, dont gains des "
+            "échantillons de recherche rejetés par la remesure 4.") in text
 
 
 @pytest.mark.parametrize("guards", [False, True])
@@ -475,7 +543,8 @@ def test_greedy_grafts_keep_only_measured_gains_and_confirm_the_last_g(tmp_path,
     fixture.invalid_steps = {2}
     # T2 is the fastest by its mean, not by the protocol's median: T3 is the initial base.
     timed(controller, monkeypatch, {"T1": [0.8], "T2": [0.1, 0.95, 0.95], "T3": [0.7], "T4": [0.9],
-                                    "G-graft-1": [0.45, 0.5, 0.55], "G-graft-3": [0.44]})
+                                    "G-graft-1": [0.45, 0.5, 0.55], "G-graft-3": [0.3]},
+          fresh={"G-graft-3": [0.495]})
     graft, before = completion._best_graft, {}
 
     def observed(controller, epoch, baseline, state):
@@ -499,15 +568,30 @@ def test_greedy_grafts_keep_only_measured_gains_and_confirm_the_last_g(tmp_path,
         assert db.costs("postprocess")["slots"] == 3
         first, second, third = steps
         assert (first["base_id"], first["candidate_id"]) == (research["T3"]["id"], research["T1"]["id"])
-        assert first["verdict"]["decision"] == "kept" and first["verdict"]["threshold"] == pytest.approx(0.2)
+        # The search samples only screen a graft; its fresh paired series against the base decides.
+        assert first["verdict"]["rule"] == GRAFT_RULE and first["verdict"]["decision"] == "kept"
+        assert first["verdict"]["screen"]["threshold"] == pytest.approx(0.2)
+        assert first["verdict"]["reason"] == "lower_bound_reaches_minimum_gain"
+        assert first["verdict"]["lower_bound"] >= 0.03 and first["verdict"]["threshold"] == 0.03
+        fresh = first["verdict"]["remeasurement"]
+        assert (fresh["base_id"], fresh["graft_id"]) == (research["T3"]["id"], first["mission_id"])
+        assert len(fresh["reference_times"]) == len(fresh["winner_times"]) == \
+            controller.config["protocol"]["confirmation_repetitions"]
+        # The real interleaved series ran in its own phase for both programs.
+        for identity in (research["T3"]["id"], first["mission_id"]):
+            assert list((root / "logs/e1" / identity / "graft").glob("attempt-*/sample-0.log"))
         assert first["base_after_id"] == first["mission_id"]
         assert (second["base_id"], second["candidate_id"]) == (first["mission_id"], research["T4"]["id"])
         result = json.loads(db.one("SELECT result FROM trials WHERE id=?", (second["mission_id"],))["result"])
         assert result["correct"] is False and result["score"] == 0.0
         assert second["verdict"]["reason"] == "incorrect" and second["base_after_id"] == first["mission_id"]
+        assert second["verdict"]["remeasurement"] is None  # An incorrect graft is never remeasured.
         assert (third["base_id"], third["candidate_id"]) == (first["mission_id"], research["T2"]["id"])
-        assert third["verdict"]["reason"] == "below_threshold"
-        assert 0.03 < third["verdict"]["gain"] < third["verdict"]["threshold"]
+        # Winner's curse caught: 40 % on the search samples, about 1 % on the fresh paired series.
+        assert third["verdict"]["screen"]["decision"] == "kept" and third["verdict"]["decision"] == "rejected"
+        assert third["verdict"]["reason"] == "lower_bound_below_minimum_gain"
+        assert third["verdict"]["gain"] == pytest.approx(0.01, abs=0.005)
+        assert third["verdict"]["lower_bound"] < 0.03
         assert post["base_id"] == third["base_after_id"] == first["mission_id"]
         commits = {row["id"]: row["commit"] for row in db.archive(1)}
         for number, step in enumerate(steps, 1):
@@ -564,8 +648,9 @@ def test_greedy_grafts_keep_only_measured_gains_and_confirm_the_last_g(tmp_path,
     assert label["initial_base_id"] == research["T3"]["id"] and label["final_base_id"] == first["mission_id"]
     assert label["assembly_loss"] == {"status": "unavailable", "reason": "no_thread_configurations"}
     text = (root / "report/rapport.md").read_text(encoding="utf-8")
-    assert "`best-graft-v1`" in text and "| gardé (plus rapide au-delà du seuil) |" in text
-    assert "non gardé (incorrect)" in text and "non gardé (sous le seuil)" in text
+    assert "`best-graft-v1`" in text and "| gardé (borne basse à 95 % au moins égale au gain minimal) |" in text
+    assert "non gardé (incorrect)" in text and "non gardé (borne basse à 95 % sous le gain minimal)" in text
+    assert "greffes remesurées 2, dont gains des échantillons de recherche rejetés par la remesure 1." in text
     assert "Facteur perdu à l'assemblage : indisponible" in text
 
 
@@ -663,3 +748,30 @@ def test_interrupted_graft_loop_is_never_replayed(tmp_path, monkeypatch, need_co
         assert len(fixture.calls) == before and controller.db.costs() == costs
         controller.run()
         assert len(fixture.calls) == before
+
+
+def test_a_failed_remeasure_keeps_the_base_and_changes_no_score(tmp_path, monkeypatch, need_compiler):
+    _, controller, fixture = graft_campaign(tmp_path, monkeypatch, 3)
+    timed(controller, monkeypatch, {"T1": [0.8], "T2": [0.6], "T3": [0.9], "G-graft-1": [0.4], "G-graft-2": [0.3]})
+    remeasure, calls = Evaluator.remeasure, []
+
+    def failing(self, reference, winner, epoch, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise InfrastructureError("offline target lost during the fresh series")
+        return remeasure(self, reference, winner, epoch, **kwargs)
+
+    monkeypatch.setattr(Evaluator, "remeasure", failing)
+    with controller:
+        post = controller.run()["postprocess"]
+        first, second = post["steps"][:2]
+        assert first["verdict"]["reason"] == "remeasure_unavailable" and first["base_after_id"] == first["base_id"]
+        assert "offline target lost" in first["verdict"]["remeasurement"]["error"]
+        score = json.loads(controller.db.one("SELECT result FROM trials WHERE id=?",
+                                             (first["mission_id"],))["result"])["score"]
+        assert rewards(controller.db, "e1:G-graft-1") == {"G": [score]}  # Its search score stays.
+        # The loop goes on from the unchanged base; each series has its own seed and phase.
+        assert second["base_id"] == first["base_id"] and second["verdict"]["decision"] == "kept"
+        assert [call["phase"] for call in calls] == ["graft", "graft"]
+        assert calls[0]["seed"] != calls[1]["seed"]
+        assert controller.db.get("timing_samples")["graft_remeasure"]

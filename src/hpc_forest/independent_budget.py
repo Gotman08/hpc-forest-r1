@@ -124,10 +124,14 @@ def forecast_independent(db, roles=(), *, now=None):
         # The controller orders the candidates: no selection turn is budgeted. The search still
         # closes as early as in the paired witness, which reserves these seconds for its turns.
         _, _, witness_window = typical_selection(limits(config, len(research_roles(db))), integration_steps)
-        integration = integration_steps * final_g + witness_window
-        integration_source = "best-graft-reserved-steps+code+evaluation+witness-selection-window"
+        # Every graft is measured again, interleaved with its base. That series takes the place of
+        # the witness's selection seconds; only a longer series widens the reserve.
+        remeasure = typical("graft_remeasure", confirmation_cost("baseline") + confirmation_cost("G"))
+        integration = integration_steps * final_g + max(witness_window, integration_steps * remeasure)
+        integration_source = "best-graft-reserved-steps+code+evaluation+max(witness-selection-window,remeasure)"
         graft_estimate = {"selection_call_seconds": 0.0, "selection_calls_per_round": 0,
                           "witness_selection_seconds": witness_window,
+                          "graft_remeasure_seconds": remeasure,
                           "integration_step_limit": steps["limit"],
                           "code_call_limit": steps["code_calls_per_step"]}
 
@@ -192,12 +196,13 @@ def assembly_admission(db, *, now=None):
     estimate = forecast_independent(db, now=now)
     safety = estimate["safety_factor"]
     remaining = estimate["remaining_seconds"]
-    finish = safety * (estimate["final_g_seconds"] + estimate["confirmation_seconds"]
-                       + estimate["archive_seconds"]) + 10
+    # A best-graft step also measures its graft again with its base.
+    step = estimate["final_g_seconds"] + estimate.get("graft_remeasure_seconds", 0.0)
+    finish = safety * (step + estimate["confirmation_seconds"] + estimate["archive_seconds"]) + 10
     call = estimate["selection_call_seconds"]
     completed = len(db.get(f"postprocess:{db.get('current_epoch')}", {}).get("steps", []))
     future = max(0, required_assembly_rounds(db.get("config")) - completed - 1)
-    future_seconds = safety * future * (estimate["final_g_seconds"] + call)
+    future_seconds = safety * future * (step + call)
     finish += future_seconds
     read_required = finish + safety * 2 * call  # This read, then a selection decision.
     # A new round needs one decision. Additional reads are admitted separately;

@@ -199,8 +199,9 @@ def make_request(mission: Mission, context: dict, config: dict) -> dict:
                 "transformations, and keep the rest of the base unless the integration requires a "
                 "change. Without a candidate, make one targeted improvement of the base itself. "
                 "The controller measures the result as a new program and keeps it as the next base "
-                "only when it is correct and faster than this base beyond integration_graft.acceptance; "
-                "otherwise the base stays unchanged. Continue in this same conversation; its history "
+                "only when it is correct and a fresh interleaved measurement against this base bounds "
+                "its gain as integration_graft.acceptance states; otherwise the base stays unchanged. "
+                "Prefer one change whose gain can exceed measurement noise. Continue in this same conversation; its history "
                 "is managed by the native Codex CLI, including automatic compaction. "
                 "Do not attempt to compact, restart or replace your conversation yourself."
             )

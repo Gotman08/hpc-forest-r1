@@ -1,5 +1,7 @@
 """Reliable measurements: campaign seed, search remeasurement, holdout workloads."""
 import copy
+import platform
+import shutil
 import statistics
 import time
 
@@ -312,8 +314,18 @@ def test_promotion_refuses_a_winner_slower_or_failing_on_a_holdout(tmp_path):
 
 # Application contract: holdout workload and tuned reference build.
 
-SLEEP_BUILD = 'cp "$(command -v sleep)" program && sed -n 1p main.cpp > speed.txt && sed -n 2p main.cpp > holdout.txt'
-TUNED_BUILD = 'cp "$(command -v sleep)" program && echo 0.1 > speed.txt && echo 0.2 > holdout.txt'
+# The runner accepts only an ELF executable built by the project. A copy of the system
+# sleep does not do: rust coreutils (Ubuntu 26.04) dispatch on the name of the binary.
+SLEEP_C = b"""#include <stdlib.h>
+#include <time.h>
+int main(int argc, char **argv) {
+    double seconds = argc > 1 ? atof(argv[1]) : 0.0;
+    struct timespec pause = {(time_t)seconds, (long)((seconds - (time_t)seconds) * 1e9)};
+    return nanosleep(&pause, NULL);
+}
+"""
+SLEEP_BUILD = "cc -O1 -o program sleep.c && sed -n 1p main.cpp > speed.txt && sed -n 2p main.cpp > holdout.txt"
+TUNED_BUILD = "cc -O2 -o program sleep.c && echo 0.1 > speed.txt && echo 0.2 > holdout.txt"
 
 
 def sleep_contract(contract, **changes):
@@ -337,7 +349,8 @@ def test_application_holdout_must_run_the_measured_executable(application):
 
 def frozen_application(application, tmp_path, contract):
     store, settings, projects, _, _ = application
-    project = projects.import_files("Sleep fixture", [("main.cpp", b"0.2\n0.2\n"), ("tests/check.py", b"")])
+    project = projects.import_files("Sleep fixture", [
+        ("main.cpp", b"0.2\n0.2\n"), ("sleep.c", SLEEP_C), ("tests/check.py", b"")])
     projects.update(project["id"], contract)
     prepared = projects.prepare(project["id"])
     mission = Missions(store, Campaigns(store)).launch(prepared["id"])
@@ -363,9 +376,9 @@ def test_application_commands_reach_the_frozen_protocol(application, tmp_path):
     assert "holdout_benchmarks" not in plain["protocol"] and "tuned_reference_build" not in plain["protocol"]
 
 
+@pytest.mark.skipif(platform.system() != "Linux" or not shutil.which("cc"),
+                    reason="The project runner needs an ELF executable and a C compiler")
 def test_application_runner_times_holdout_and_tuned_reference(application, tmp_path):
-    import shutil
-
     from hpc_forest.core import protected_manifest
     from hpc_forest.evaluator import ProjectEvaluator, create_evaluator
     from hpc_forest.gitops import git, initialize_source

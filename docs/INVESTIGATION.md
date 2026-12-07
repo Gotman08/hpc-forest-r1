@@ -136,9 +136,17 @@ Clang `-Rpass`, `-Rpass-missed`, `-Rpass-analysis`,
 NVCC peut conserver PTX et intermédiaires ; NVHPC émet `-Minfo=all`.
 Une famille inconnue ne reçoit aucun drapeau deviné.
 
-Pour un projet importé, la charge doit être une commande directe, comme le
-contrat actuel de l'application. Une commande shell composée est signalée
-comme non prise en charge par cet adaptateur. Le moteur générique peut garder
+Pour un projet importé, la charge est la commande à mesurer du contrat, lue
+sans shell : un exécutable direct, ses arguments, et des redirections de
+fichiers. `< fichier` donne l'entrée standard de la charge, `> fichier`,
+`>> fichier`, `&> fichier` ou `> /dev/null` sa sortie standard ; le profileur
+qui l'enveloppe partage ces flux, comme sous bash. Une cible de sortie autre
+que `/dev/null` reste dans la copie de diagnostic. La sortie d'erreur reste
+toujours dans le journal conservé, car les profileurs y écrivent : `2>&1` et
+`2> fichier` sont acceptés et notés dans `build-provenance.json`, sans effet.
+Tubes, listes, expansions, motifs, here-documents et autres descripteurs
+restent refusés avec leur raison ; `compiler`, `disassembly` et `maqao-cqa`,
+qui n'exécutent pas la charge, fonctionnent quand même. Le moteur générique peut garder
 un lanceur MPI figé et placer HPCToolkit/Nsight après celui-ci. Un protocole
 `python protocol.py benchmark solution search` est profilé en entier, avec
 ses sous-processus ; le chemin `solution` est un argument, pas une frontière

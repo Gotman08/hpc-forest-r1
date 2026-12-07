@@ -137,6 +137,140 @@ def options_for(collector, options):
     return options
 
 
+# Unquoted characters that make bash do more than run one program.
+_SHELL_ACTIVE = set("|&;()$`*?[]{}~!#\n\r")
+# Collectors that read the diagnostic binary without running the workload.
+STATIC_COLLECTORS = {"compiler", "disassembly", "maqao-cqa"}
+
+
+def parse_workload(text):
+    """Split a benchmark command into argv and its file redirections, without a shell.
+
+    Supported: words with quotes and backslashes, one stdin file (`< file`),
+    one stdout target (`> file`, `>> file`, `1> file`, `&> file`, `>&2`) and
+    stderr redirections (`2> file`, `2>&1`). The workload reads the stdin file
+    and writes stdout to the target. Stderr always stays in the preserved log:
+    the profiler shares it with the workload and reports there. Anything else
+    (pipes, lists, expansions, globs, here-documents, other descriptors) needs
+    a dedicated adapter and is refused.
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Empty benchmark command")
+    tokens = []  # ("word", text) or ("op", operator, descriptor or None)
+    word, quoted, started, index = [], False, False, 0
+
+    def finish():
+        nonlocal word, quoted, started
+        if started:
+            tokens.append(("word", "".join(word)))
+        word, quoted, started = [], False, False
+
+    while index < len(text):
+        char = text[index]
+        if char in " \t":
+            finish()
+            index += 1
+        elif char == "'":
+            end = text.find("'", index + 1)
+            if end < 0:
+                raise ValueError("Unclosed single quote in the benchmark command")
+            word.append(text[index + 1:end])
+            quoted = started = True
+            index = end + 1
+        elif char == '"':
+            index += 1
+            while True:
+                if index >= len(text):
+                    raise ValueError("Unclosed double quote in the benchmark command")
+                inner = text[index]
+                if inner == '"':
+                    break
+                if inner in "$`!":
+                    raise ValueError("Shell expansion in the benchmark command needs a dedicated adapter")
+                if inner == "\\" and index + 1 < len(text) and text[index + 1] in '"\\$`':
+                    word.append(text[index + 1])
+                    index += 2
+                    continue
+                word.append(inner)
+                index += 1
+            quoted = started = True
+            index += 1
+        elif char == "\\":
+            if index + 1 >= len(text) or text[index + 1] in "\n\r":
+                raise ValueError("Line continuation in the benchmark command needs a dedicated adapter")
+            word.append(text[index + 1])
+            quoted = started = True
+            index += 2
+        elif char in "<>" or (char == "&" and text[index + 1:index + 2] == ">"):
+            descriptor = None
+            if started and not quoted and "".join(word).isdigit():
+                descriptor = int("".join(word))
+                word, started = [], False
+            finish()
+            operator = next(op for op in ("&>>", "&>", ">>", ">&", ">|", ">", "<<", "<&", "<>", "<")
+                            if text.startswith(op, index))
+            tokens.append(("op", operator, descriptor))
+            index += len(operator)
+        elif char in _SHELL_ACTIVE:
+            raise ValueError(f"Shell syntax {char!r} in the benchmark command needs a dedicated adapter")
+        else:
+            word.append(char)
+            started = True
+            index += 1
+    finish()
+
+    argv, stdin, stdout, append, stderr = [], None, None, False, []
+    position = 0
+    while position < len(tokens):
+        token = tokens[position]
+        if token[0] == "word":
+            argv.append(token[1])
+            position += 1
+            continue
+        _, operator, descriptor = token
+        if position + 1 >= len(tokens) or tokens[position + 1][0] != "word":
+            raise ValueError(f"Redirection {operator} has no target in the benchmark command")
+        target = tokens[position + 1][1]
+        position += 2
+        if operator in {"<<", "<&", "<>", ">|"}:
+            raise ValueError(f"Redirection {operator} in the benchmark command needs a dedicated adapter")
+        if not target:
+            raise ValueError("Empty redirection target in the benchmark command")
+        if operator.startswith("&"):
+            if descriptor is not None:
+                raise ValueError("Unsupported descriptor redirection in the benchmark command")
+            stderr.append(operator + target)
+            descriptor, operator = 1, operator[1:]
+        descriptor = (0 if operator == "<" else 1) if descriptor is None else descriptor
+        if operator == ">&":
+            if (descriptor, target) == (2, "1"):
+                stderr.append("2>&1")
+            elif (descriptor, target) == (1, "2"):
+                if stdout is not None:
+                    raise ValueError("Several stdout redirections in the benchmark command")
+                stdout = ""  # The workload's stdout joins stderr in the preserved log.
+            else:
+                raise ValueError("Unsupported descriptor duplication in the benchmark command")
+        elif descriptor == 0 and operator == "<":
+            if stdin is not None:
+                raise ValueError("Several stdin redirections in the benchmark command")
+            stdin = target
+        elif descriptor == 1 and operator in {">", ">>"}:
+            if stdout is not None:
+                raise ValueError("Several stdout redirections in the benchmark command")
+            stdout, append = target, operator == ">>"
+        elif descriptor == 2 and operator in {">", ">>"}:
+            stderr.append("2" + operator + target)
+        else:
+            raise ValueError("Unsupported redirection descriptor in the benchmark command")
+    if not argv:
+        raise ValueError("The benchmark command names no program")
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argv[0], re.S):
+        raise ValueError("Environment assignments in the benchmark command need a dedicated adapter")
+    return {"argv": argv, "stdin": stdin, "stdout": stdout or None, "append": append,
+            "stderr_redirections": stderr}
+
+
 def launch_parts(workload):
     """Separate a recognized MPI launcher from its rank command, including scripts.
 
@@ -184,24 +318,33 @@ def launch_parts(workload):
     return workload[:index], workload[index:]
 
 
-def collect(collector, options, workload, binary, output, run, tools):
-    """Run typed commands using an injected bounded executor. No arbitrary CLI flags."""
+def collect(collector, options, workload, binary, output, run, tools, streams=None):
+    """Run typed commands using an injected bounded executor. No arbitrary CLI flags.
+
+    streams holds the workload's stdin file and stdout target from its
+    benchmark command. Only commands that run the workload receive them; the
+    profiler wrapping it shares them, as it would under the shell.
+    """
     options = options_for(collector, options)
     app = list(workload)
     # Instrument the whole wrapper, or each rank after a recognized MPI launcher.
     launcher, rank = launch_parts(app) if collector in {"hpctoolkit", "nsys", "ncu"} else ([], app)
-    def command(name, args, *, env=None):
-        return run([tools.get(args[0], args[0]), *map(str, args[1:])], name, env=env)
+    redirections = {key: value for key, value in (streams or {}).items() if value}
+    def command(name, args, *, env=None, workload=False):
+        extra = redirections if workload else {}
+        return run([tools.get(args[0], args[0]), *map(str, args[1:])], name, env=env, **extra)
     def per_rank(prefix):
         return [*launcher, *prefix, *rank]
     if collector == "runtime":
-        command("runtime", app)
+        command("runtime", app, workload=True)
     elif collector == "perf-stat":
         command("perf-stat", ["perf", "stat", "-x", ";", "-o", output / "counters.csv",
-                              "-e", ",".join(options.get("events", ["task-clock", "cycles", "instructions"])), "--", *app])
+                              "-e", ",".join(options.get("events", ["task-clock", "cycles", "instructions"])), "--", *app],
+                workload=True)
     elif collector == "perf-record":
         command("perf-record", ["perf", "record", "-o", output / "perf.data", "-g", "--call-graph", "dwarf",
-                                "-F", options.get("frequency", 99), "-e", options.get("event", "cpu-clock"), "--", *app])
+                                "-F", options.get("frequency", 99), "-e", options.get("event", "cpu-clock"), "--", *app],
+                workload=True)
         command("perf-report", ["perf", "report", "--stdio", "--header", "-i", output / "perf.data"])
         args = ["perf", "annotate", "--stdio", "-i", output / "perf.data"]
         if options.get("symbol"):
@@ -214,14 +357,14 @@ def collect(collector, options, workload, binary, output, run, tools):
             prefix += ["-e", event]
         if options.get("trace"):
             prefix.append("-t")
-        command("hpcrun", per_rank(prefix))
+        command("hpcrun", per_rank(prefix), workload=True)
         command("hpcstruct", ["hpcstruct", "-j", "1", measurement])
         command("hpcprof", ["hpcprof", "-o", output / "hpctoolkit-database", measurement])
     elif collector == "nsys":
         report = output / ("timeline-%q{SLURM_PROCID}-%p" if launcher else "timeline")
         command("nsys-profile", per_rank([tools["nsys"], "profile", "--sample=none", "--cpuctxsw=none",
             "--trace=" + ",".join(options.get("trace", ["cuda", "nvtx", "osrt"])),
-            "--force-overwrite=false", "--output=" + str(report)]))
+            "--force-overwrite=false", "--output=" + str(report)]), workload=True)
         for number, path in enumerate(sorted(output.glob("*.nsys-rep"))):
             command(f"nsys-stats-{number}", ["nsys", "stats", "--format", "csv", path])
             # stats exports SQLite beside the report. Retain it for structured
@@ -240,7 +383,7 @@ def collect(collector, options, workload, binary, output, run, tools):
         if options.get("kernel"):
             prefix += ["--kernel-name", options["kernel"]]
         prefix += ["--metrics", ",".join(options["metrics"])] if options.get("metrics") else ["--set", "basic"]
-        command("ncu-profile", [*prefix, *app])
+        command("ncu-profile", [*prefix, *app], workload=True)
         command("ncu-metrics", ["ncu", "--import", output / "kernels.ncu-rep", "--page", "raw", "--csv"])
         command("ncu-source", ["ncu", "--import", output / "kernels.ncu-rep", "--page", "source", "--print-source", "cuda,sass"])
     elif collector == "disassembly":
@@ -252,9 +395,10 @@ def collect(collector, options, workload, binary, output, run, tools):
                    "true" if options.get("trace") or collector == "scalasca" else "false",
                "SCOREP_TOTAL_MEMORY": "32M"}
         if collector == "scalasca":
-            command("scalasca", ["scalasca", "-analyze", "-t", "-e", output / "scorep-measurement", *app], env=env)
+            command("scalasca", ["scalasca", "-analyze", "-t", "-e", output / "scorep-measurement", *app], env=env,
+                    workload=True)
         else:
-            command("scorep-measurement", app, env=env)
+            command("scorep-measurement", app, env=env, workload=True)
     elif collector.startswith("maqao-"):
         maqao(collector, options, app, binary, output, command)
     elif collector != "compiler":
@@ -273,7 +417,7 @@ def maqao(collector, options, app, binary, output, command):
             raise ValueError("MAQAO MPI profiling requires an explicit workload adapter")
     if collector == "maqao-lprof":
         experiment = output / "maqao-lprof"
-        command("maqao-lprof", ["maqao", "lprof", "-xp=" + str(experiment), "--", *app])
+        command("maqao-lprof", ["maqao", "lprof", "-xp=" + str(experiment), "--", *app], workload=True)
         command("maqao-lprof-functions", ["maqao", "lprof", "-xp=" + str(experiment), "-df"])
         command("maqao-lprof-loops", ["maqao", "lprof", "-xp=" + str(experiment), "-dl"])
     elif collector == "maqao-cqa":
@@ -287,7 +431,7 @@ def maqao(collector, options, app, binary, output, command):
         if Path(app[0]).resolve() != Path(binary).resolve():
             raise ValueError("MAQAO ONE View requires the diagnostic binary as the direct workload; use maqao-lprof")
         command("maqao-oneview", ["maqao", "oneview", "-R1", "--output-format=text",
-                                  "-xp=" + str(output / "maqao-oneview"), "--", *app])
+                                  "-xp=" + str(output / "maqao-oneview"), "--", *app], workload=True)
 
 
 def perf_counters(path):

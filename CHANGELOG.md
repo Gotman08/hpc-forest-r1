@@ -2,6 +2,16 @@
 
 ## À venir
 
+- Diagnostics : la commande à mesurer d'un projet importé peut lire un
+  fichier sur l'entrée standard et rediriger sa sortie
+  (`./program < data/benchmark.bin > /dev/null`). L'adaptateur la lit sans
+  shell, ouvre le fichier d'entrée et la cible de sortie pour la charge et
+  pour le profileur qui l'enveloppe. Avant, tout `<` ou `>` faisait refuser
+  chaque collecteur (« Profiler adapter requires a direct executable
+  command ») : les tâches de l'ablation v5 n'ont reçu aucun diagnostic. Les
+  syntaxes restantes (tube, liste, expansion) sont refusées avec leur raison,
+  et les collecteurs statiques (`compiler`, `disassembly`, `maqao-cqa`) ne
+  sont plus bloqués par elles.
 - Rapport de fin : une section « Fiabilité des mesures » rapporte la remesure
   des essais qui annoncent le gain minimal pendant la recherche (réglage,
   nombre d'essais remesurés, gain gardé, gain moyen au tri puis après

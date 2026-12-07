@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import diagnostics_contract
 from .backends import NO_INTEGRATION_SOURCES, Generated, deadline_not_started
-from .codex_conversation import next_turn, verify_receipt
+from .codex_conversation import ASSEMBLY_META_ROLES, next_turn, verify_receipt
 from .core import CandidateRejected, InfrastructureError, Mission, atomic_json
 from .forest import persistent_mother
 from .integration_contract import selection_messages
@@ -389,7 +389,7 @@ class CodexMailboxBackend:
             generated.infrastructure_error = True
         rejected_assembly = (
             generated.error and not generated.infrastructure_error
-            and request.get("meta_role") == "mother-final-assembly"
+            and request.get("meta_role") in ASSEMBLY_META_ROLES
             and request.get("conversation", {}).get("phase") == "assembly"
             and response.get("data") is None
             and response.get("rejection") == {"reason": "invalid_structured_output"}

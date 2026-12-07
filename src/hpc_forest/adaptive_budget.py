@@ -167,6 +167,9 @@ def validate_adaptive(config: dict) -> None:
                                       f"completion.{key}")
         if value < minimum or value == 0:
             raise ForestError(f"completion.{key} must be positive and >= {minimum}")
+    share = require_finite_number(settings.get("refinement_share", 0.6), "completion.refinement_share")
+    if not 0 < share <= 1:
+        raise ForestError("completion.refinement_share must be in (0, 1]")
     for key in ("initial_selection_calls", "initial_integration_rounds"):
         count = settings.get(key, 2)
         if type(count) is not int or count < 1:

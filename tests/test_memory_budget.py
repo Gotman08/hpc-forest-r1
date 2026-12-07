@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from test_independent_budget import independent
 
-from hpc_forest.adaptive_budget import forecast, record_timing
+from hpc_forest.adaptive_budget import forecast, record_timing, validate_adaptive
 from hpc_forest.completion import integrate_memory
 from hpc_forest.config import validate
 from hpc_forest.core import ForestError
@@ -182,3 +182,72 @@ def test_memory_assembly_uses_the_current_budget_functions(db, tmp_path, monkeyp
     assert admissions == [1, 2] and protected == [False, True]
     assert state["mission_id"] == "g-2" and state["best_reference_id"] == "baseline-e1"
     assert "stop_decision" not in state
+
+
+# Research generation medians of ROMEO mission ablation-ab-mcts-deepseek byte_distance
+# sequential-refinement r1 (DeepSeek max, 90 min, read by job 853178). Its three G turns
+# then took 199, 138 and 159 s, plus 14 s of exclusive evaluation each.
+RECORDED = [619, 912, 1283, 855, 1170, 255, 501, 1302]
+
+
+def guarded_budget(db, generations=RECORDED, evaluation=14.0):
+    independent(db, count=len(generations))
+    config = db.get("config")
+    config["forest"].update(integration=POLICY, active={"mode": "full", "closure_guards": True})
+    config["memory"] = {"mode": "active", "assembly_rounds": 2, "selection_calls": 4,
+                        "reads_per_mission": 3, "page_size": 6}
+    db.set("config", config)
+    for index, seconds in enumerate(generations, 1):
+        record_timing(db, f"generation:T{index}", seconds)
+        record_timing(db, f"evaluation_work:T{index}", evaluation)
+    return config
+
+
+def test_romeo_853178_protects_a_refinement_round_at_its_observed_share(db):
+    guarded_budget(db)
+    decision = forecast(db)
+    research = 883.5  # Median of RECORDED.
+    assert decision["integration_steps"] == 2 and decision["protected_refinement_rounds"] == 1
+    # The first assembly keeps the whole research median: first turns reach 1.24 of it.
+    assert decision["final_g_seconds"] == pytest.approx(research + 14)
+    assert decision["refinement_g_seconds"] == pytest.approx(0.6 * research + 14)
+    assert decision["integration_seconds"] == pytest.approx(
+        decision["final_g_seconds"] + decision["refinement_g_seconds"] + decision["selection_seconds"])
+    whole = copy.deepcopy(db.get("config"))
+    whole["completion"]["refinement_share"] = 1.0
+    db.set("config", whole)
+    before = forecast(db)
+    assert before["refinement_g_seconds"] == before["final_g_seconds"]
+    assert before["reserve_seconds"] - decision["reserve_seconds"] == pytest.approx(1.25 * 0.4 * research)
+
+
+def test_a_measured_g_turn_budgets_every_protected_round(db):
+    guarded_budget(db)
+    record_timing(db, "generation:G", 199)
+    record_timing(db, "evaluation_work:G", 14)
+    decision = forecast(db)
+    assert decision["final_g_seconds"] == decision["refinement_g_seconds"] == 213
+    assert decision["integration_seconds"] == pytest.approx(2 * 213 + decision["selection_seconds"])
+
+
+def test_a_fast_research_median_keeps_the_initial_guess_as_refinement_floor(db):
+    guarded_budget(db, generations=[150, 160, 170])
+    decision = forecast(db)
+    assert decision["final_g_seconds"] == pytest.approx(160 + 14)
+    assert decision["refinement_g_seconds"] == pytest.approx(120 + 14)
+
+
+def test_closure_gate_starts_the_assembly_that_the_reserve_kept_time_for(db):
+    guarded_budget(db)
+    reserve = forecast(db, now=5000)["reserve_seconds"]
+    db.set("deadline", 5000 + reserve)
+    gate = assembly_admission(db, now=5000)
+    assert gate["protected_future_refinement_seconds"] == pytest.approx(
+        1.25 * (0.6 * 883.5 + 14 + forecast(db)["selection_call_seconds"]))
+    assert gate["can_start_round"]
+
+
+@pytest.mark.parametrize("share", [0, -0.5, 1.5, "0.6", float("nan"), True])
+def test_refinement_share_is_a_fraction_of_the_research_median(share):
+    with pytest.raises(ForestError, match="refinement_share"):
+        validate_adaptive({"completion": {"refinement_share": share}})

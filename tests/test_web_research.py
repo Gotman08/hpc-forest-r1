@@ -49,7 +49,8 @@ BING_PAGE = f"""<ol id="b_results"><li class="b_algo"><h2><a href="{bing('https:
 Auto-vectorization in GCC</a></h2><div class="b_caption"><p>The vectorizer is enabled by -O3.</p></div></li>
 <li class="b_algo"><h2><a href="https://stackoverflow.com/questions/12345/openmp-false-sharing">OpenMP false sharing</a></h2>
 <p>Pad per-thread counters to a cache line.</p></li></ol>
-<footer><a href="https://go.microsoft.com/fwlink/?LinkId=1">Privacy</a></footer>"""
+<footer><a href="https://go.microsoft.com/fwlink/?LinkId=1">Privacy</a>
+<a href="https://login.live.com/login.srf?wa=wsignin1.0">Sign in</a></footer>"""
 
 
 OPENALEX = {"results": [

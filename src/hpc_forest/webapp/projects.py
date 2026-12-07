@@ -38,6 +38,8 @@ from .store import Store
 
 IGNORED = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache"}
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".cu", ".cuh"}
+# Un chemin qui traverse l'un de ces dossiers reste protégé : il ne peut pas être modifiable.
+PROTECTED_PARTS = {"test", "tests", "validation"}
 CONTRACT_FIELDS = {
     "build_command", "test_command", "benchmark_command", "expected_result",
     "editable_paths", "target", "duration_minutes", "statement",
@@ -114,6 +116,10 @@ def unpack(files: list[tuple[str, bytes]]) -> tuple[list[tuple[str, bytes]], int
     return normalized, ignored
 
 
+def protected_path(path: str) -> bool:
+    return any(part.casefold() in PROTECTED_PARTS for part in path.split("/"))
+
+
 def infer_contract(files: list[tuple[str, bytes]]) -> dict:
     lookup = {name: data.decode("utf-8", errors="replace")[:200000]
               for name, data in files if Path(name).name in {"CMakeLists.txt", "Makefile"}}
@@ -126,8 +132,14 @@ def infer_contract(files: list[tuple[str, bytes]]) -> dict:
         build = "make"
         if re.search(r"(?m)^test\s*:", lookup["Makefile"]):
             test = "make test"
-    source = [name for name, _ in files if Path(name).suffix.lower() in SOURCE_SUFFIXES]
-    editable = ["src/"] if any(name.startswith("src/") for name in source) else source[:100]
+    # La proposition doit être enregistrable telle quelle : les sources de test
+    # restent protégées, et src/ n'est proposé que s'il ne contient que des sources modifiables.
+    source = [name for name, _ in files
+              if Path(name).suffix.lower() in SOURCE_SUFFIXES and not protected_path(name)]
+    sources = set(source)
+    under_src = [name for name, _ in files if name.startswith("src/")]
+    editable = (["src/"] if under_src and all(name in sources for name in under_src)
+                else source[:100])
     return {
         "build_command": build, "test_command": test, "benchmark_command": "",
         "expected_result": "", "editable_paths": editable, "target": "cpu",
@@ -199,7 +211,7 @@ def validate_contract(value: dict) -> dict:
         if not isinstance(path, str):
             raise AppError("Chemin modifiable invalide.")
         path = relative_name(path.replace("\\", "/").rstrip("/"))
-        if any(part.casefold() in {"test", "tests", "validation"} for part in path.split("/")):
+        if protected_path(path):
             raise AppError("Les tests de référence doivent rester protégés.")
         normalized.append(path)
     return {key: val.strip() if isinstance(val, str) else val for key, val in

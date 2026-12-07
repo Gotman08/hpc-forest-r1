@@ -21,7 +21,7 @@ from ..codex_mailbox import initialize_channel
 from ..codex_worker import Worker
 from ..core import FileLock, InfrastructureError, atomic_json, file_digest
 from ..execution_validation import allocation_evidence
-from ..model_runtime import authenticate
+from ..model_runtime import authenticate, verify_hosted_session
 from ..request_pool import RequestPool
 from ..support.budgets import FINISH_STARTED, OBSERVE_TOKENS, pipeline_complete
 from .runner_support import (
@@ -119,9 +119,10 @@ def supervise(root: Path):
     for name, digest in launch["engine_files"].items():
         if file_digest(root / "engine" / name) != digest:
             raise InfrastructureError("Frozen engine changed")
-    auth = authenticate(launch["codex"], {"model": launch["model"], "reasoning_effort": launch["effort"],
-                        "generator_pool": launch.get("generator_pool", [])},
-                        dsh_settings=launch.get("dsh_romeo"), check_catalog=True)
+    models = {"model": launch["model"], "reasoning_effort": launch["effort"],
+              "generator_pool": launch.get("generator_pool", [])}
+    auth = authenticate(launch["codex"], models, dsh_settings=launch.get("dsh_romeo"), check_catalog=True)
+    auth.update(verify_hosted_session(launch["codex"], models))
     phase(root, "preparing", model=launch["model"], effort=launch["effort"], **auth)
     config = prepare_project(root, launch)
     # Fail before initialization if optional dependencies are missing.

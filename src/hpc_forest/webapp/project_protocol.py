@@ -26,7 +26,7 @@ def run(phase: str, trusted: Path, worktree: Path, build: Path, evaluation_phase
     project = build / "project"
     env = {**execution_environment(dict(os.environ)), "FOREST_PHASE": evaluation_phase, "FOREST_PROJECT": str(project),
            "FOREST_ATTACHMENTS": str(trusted / "attachments")}
-    if phase == "build":
+    if phase in ("build", "tuned-build"):
         project.mkdir(parents=True, exist_ok=False)
         shutil.copytree(trusted / "original", project, dirs_exist_ok=True)
         allowed = set(spec["editable_files"])
@@ -41,9 +41,10 @@ def run(phase: str, trusted: Path, worktree: Path, build: Path, evaluation_phase
             target = project / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
-        command = spec["contract"]["build_command"]
+        command = spec["contract"]["build_command" if phase == "build" else "tuned_build_command"]
     else:
-        command = spec["contract"]["test_command" if phase == "check" else "benchmark_command"]
+        command = spec["contract"][{"check": "test_command", "benchmark": "benchmark_command",
+                                    "holdout": "holdout_benchmark_command"}[phase]]
     # Each timed run keeps its own output, so the evaluator can compare it with the
     # reference's; the cumulative log remains for diagnosis.
     run_log = build / (phase + "-run.log")
@@ -57,7 +58,7 @@ def run(phase: str, trusted: Path, worktree: Path, build: Path, evaluation_phase
     if result.returncode:
         print((build / (phase + "-output.log")).read_text(errors="replace")[-12000:], file=sys.stderr)
         return 1
-    if phase == "build":
+    if phase in ("build", "tuned-build"):
         binary = project / spec["binary"]
         if not binary.is_file() or binary.is_symlink() or binary.read_bytes()[:4] != b"\x7fELF":
             raise ValueError("The benchmark command must name the ELF executable built by this project")
@@ -66,13 +67,14 @@ def run(phase: str, trusted: Path, worktree: Path, build: Path, evaluation_phase
         # One protected test-command suite. Individual assertions belong to the user's tests.
         print(json.dumps({"correct": True, "cases": 1, "scope": "provided_test_command"}))
     else:
-        print(json.dumps({"seconds": elapsed, "metric": "benchmark_command_wall_seconds"}))
+        print(json.dumps({"seconds": elapsed, "metric": (
+            "benchmark_command_wall_seconds" if phase == "benchmark" else "holdout_benchmark_command_wall_seconds")}))
     return 0
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("phase", choices=["build", "check", "benchmark"])
+    parser.add_argument("phase", choices=["build", "tuned-build", "check", "benchmark", "holdout"])
     parser.add_argument("trusted", type=Path)
     parser.add_argument("worktree", type=Path)
     parser.add_argument("build", type=Path)

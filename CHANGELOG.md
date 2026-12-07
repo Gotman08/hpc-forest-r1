@@ -2,6 +2,22 @@
 
 ## À venir
 
+- Rapport de fin de campagne : `report/rapport.md` suit un gabarit fixe que le
+  contrôleur remplit depuis les preuves enregistrées, sans appel à un modèle :
+  verdict, résultat, ce qui a changé, déroulement, conditions de mesure,
+  arbres, coûts par phase, limites de lecture, puis les essais en annexe.
+  L'ancien rapport recopiait des enregistrements JSON entiers, chemins des
+  journaux compris. Le seul texte de modèle est cité tel que la campagne l'a
+  enregistré (sujets des arbres, proposition de la version retenue), borné et
+  neutralisé pour Markdown. Application : la page de résultat affiche ce
+  rapport dans une carte « Rapport de fin » et le lien du même nom le
+  télécharge en Markdown. Les deux sont remplis à chaque demande depuis la
+  copie en lecture seule du registre, y compris pour une campagne terminée
+  avant ce changement ; le fichier `rapport.md` de son dossier reste tel quel
+  et n'est plus servi par l'application. Une campagne sans confirmation ou
+  encore en cours reçoit un rapport qui n'annonce aucun résultat.
+  `hpc_forest.final_report` porte le gabarit ; l'état affiché et les temps
+  confirmés suivent une seule règle, commune à l'application et au rapport.
 - Exemple CUDA : `pilot.py` remplaçait `Evaluator` dans `hpc_forest.controller`,
   que le contrôleur n'utilise plus depuis le 25 octobre 2026. Une campagne
   préparée depuis classait donc ses candidats sur la durée totale du processus

@@ -7,6 +7,7 @@ import {modelFields,effortSelection,requiresDsh} from "../src/hpc_forest/webapp/
 import {searchControls,searchFormValues,searchSummary} from "../src/hpc_forest/webapp/static/search.mjs";
 import {historyPage} from "../src/hpc_forest/webapp/static/history.mjs";
 import {timeComparison,trialOutcomes,outcomeChart} from "../src/hpc_forest/webapp/static/result-charts.mjs";
+import {finalReport} from "../src/hpc_forest/webapp/static/final-report.mjs";
 
 test("Source and user text cannot become executable markup",()=>{
   assert.equal(escapeHTML('<script x="a">&'),"&lt;script x=&quot;a&quot;&gt;&amp;");
@@ -109,6 +110,37 @@ test("Campaign view distinguishes no analyst evidence and no final gain",()=>{
   assert(html.includes("Aucun résultat final confirmé"));
   assert(!html.includes("/download/code"));
   assert(!html.includes("Gain confirmé par"));
+});
+
+test("The end report lays out the blocks the server filled and words nothing itself",()=>{
+  const report={state:"no_gain",verdict:"Aucun gain confirmé",summary:"Résumé <b>",sections:[
+    {title:"Résultat",wide:false,blocks:[{kind:"fields",rows:[{label:"Commit",value:"abc<1>",code:true},
+      {label:"Temps",value:"5 ms",code:false}]}]},
+    {title:"Arbres",wide:true,blocks:[{kind:"table",columns:["Arbre","Essais"],numeric:[1],rows:[["T1","8"]]},
+      {kind:"later",text:"ignored"}]},
+    {title:"Texte",wide:false,blocks:[{kind:"list",title:"Liste",items:["a","b"]},{kind:"quote",title:"",text:"q"},
+      {kind:"note",text:"n"}]}]};
+  const html=String(finalReport(report));
+  assert(html.includes('<section class="card final-report" aria-labelledby="final-report-title">'));
+  assert(html.includes('<h2 id="final-report-title">Rapport de fin</h2><span class="badge gray"><i></i>Aucun gain confirmé</span>'));
+  assert(html.includes('<p class="report-summary">Résumé &lt;b&gt;</p>'));
+  assert(html.includes('<section class="report-section"><h3>Résultat</h3><dl class="key-values">'));
+  assert(html.includes("<dt>Commit</dt><dd><code>abc&lt;1&gt;</code></dd>"));
+  assert(html.includes("<dt>Temps</dt><dd>5 ms</dd>"));
+  assert(html.includes('<section class="report-section wide"><h3>Arbres</h3>'));
+  assert(html.includes('<th>Arbre</th><th class="numeric">Essais</th>'));
+  assert(html.includes('<td>T1</td><td class="numeric">8</td>'));
+  assert(html.includes('<h4>Liste</h4><ul class="report-list"><li>a</li><li>b</li></ul>'));
+  assert(html.includes('</ul><blockquote class="report-quote">q</blockquote><p class="report-note">n</p>'));
+  assert(!html.includes("ignored")&&!html.includes("undefined"));
+  assert.equal(String(finalReport(null)),""); assert.equal(String(finalReport(undefined)),"");
+  const campaign={id:"a",name:"case",state:"no_gain",trial_count:0,trees:[],integrations:[],analyses:[],
+    decisions:[],downloads:{code:false,report:true,csv:true},final_report:report};
+  const page=String(resultsView(campaign));
+  assert(page.indexOf('id="outcomes-title"')<page.indexOf('id="final-report-title"'));
+  assert(page.indexOf('id="final-report-title"')<page.indexOf("Livrables"));
+  assert(page.includes('href="/api/campaigns/a/download/report"')&&page.includes("<strong>Rapport de fin</strong>"));
+  assert(!String(resultsView({...campaign,final_report:null})).includes("final-report"));
 });
 
 test("Project preparation never links to a running campaign",()=>{

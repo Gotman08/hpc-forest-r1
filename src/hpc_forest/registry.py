@@ -55,6 +55,14 @@ CREATE TABLE IF NOT EXISTS documents(
  id TEXT PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL, version TEXT NOT NULL,
  preconditions TEXT NOT NULL, text TEXT NOT NULL, sha256 TEXT NOT NULL, created REAL NOT NULL);
 """
+# The accounting of a set of slots; a WHERE clause may follow. The application runs the same
+# query on its read-only copy of a campaign.
+COSTS = (
+    "SELECT count(*) AS slots,coalesce(sum(tokens_used),0) AS tokens_used,"
+    "coalesce(sum(tokens_reserved),0) AS tokens_reserved,"
+    "coalesce(sum(CASE WHEN usage_known=0 THEN 1 ELSE 0 END),0) AS unknown_usage_calls,"
+    "coalesce(sum(CASE WHEN usage_known=2 THEN 1 ELSE 0 END),0) AS bounded_usage_calls,"
+    "coalesce(sum(CASE WHEN usage_known=1 THEN tokens_used ELSE 0 END),0) AS exact_tokens_used FROM slots")
 
 
 class Registry:
@@ -345,12 +353,4 @@ class Registry:
         if purpose_prefix is not None:
             filters.append("purpose LIKE ?")
             args.append(purpose_prefix + "%")
-        return self.one(
-            "SELECT count(*) AS slots,coalesce(sum(tokens_used),0) AS tokens_used,"
-            "coalesce(sum(tokens_reserved),0) AS tokens_reserved,"
-            "coalesce(sum(CASE WHEN usage_known=0 THEN 1 ELSE 0 END),0) AS unknown_usage_calls,"
-            "coalesce(sum(CASE WHEN usage_known=2 THEN 1 ELSE 0 END),0) AS bounded_usage_calls,"
-            "coalesce(sum(CASE WHEN usage_known=1 THEN tokens_used ELSE 0 END),0) AS exact_tokens_used FROM slots"
-            + (" WHERE " + " AND ".join(filters) if filters else ""),
-            args,
-        )
+        return self.one(COSTS + (" WHERE " + " AND ".join(filters) if filters else ""), args)

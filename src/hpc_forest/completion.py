@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from statistics import mean, stdev
+from statistics import mean, median, stdev
 
 from hpc_forest.memory.contract import POLICY, guided
 from hpc_forest.memory.contract import enabled as memory_enabled
@@ -27,10 +27,18 @@ from .gitops import make_worktree
 from .integration_contract import limits
 from .node_harness import wrap_backend
 from .support.budgets import mission_token_reservation, unlimited_tokens
+from .support.gains import gain, gain_lower_bound
 from .support.protocol import reference_seconds
 from .support.validation import positive_number
 
 GRAFT_THRESHOLD = "max(minimum_gain, 2 x the larger relative standard deviation of both timing series)"
+# Each graft passes the test of a final promotion: noisy search samples only screen it.
+GRAFT_RULE = "paired-remeasure-v1"
+GRAFT_ACCEPTANCE = ("Screen: correct and faster than the base on the search samples. Decision: a fresh "
+                    "interleaved series of the base and the graft; the one-sided 95% bootstrap lower bound "
+                    "of the median gain must reach minimum_gain")
+# Screen reasons that end a graft without any new measurement.
+_NOT_REMEASURED = {"duplicate_without_new_measurement", "incorrect", "unmeasured", "not_faster"}
 
 
 def _baseline_source(epoch: dict, baseline: dict) -> dict:
@@ -243,6 +251,66 @@ def graft_verdict(base: dict, result: dict, minimum_gain: float) -> dict:
                        "not_faster" if improvement <= 0 else "below_threshold")}
 
 
+def graft_decision(screen: dict, record: dict | None, minimum_gain: float) -> dict:
+    """The controller's decision on a graft, after the screen and its fresh paired series.
+
+    Only the fresh interleaved series decides, as for a final promotion: the graft becomes the
+    base when the one-sided 95 % bootstrap lower bound of its median gain over the base reaches
+    minimum_gain. The search samples chose the graft for this test, so they never decide alone.
+    """
+    common = {"rule": GRAFT_RULE, "screen": screen, "minimum_gain": minimum_gain,
+              "threshold": minimum_gain, "statistic": "median"}
+    if screen["reason"] in _NOT_REMEASURED:
+        return {**common, "decision": "rejected", "reason": screen["reason"], "remeasurement": None,
+                "base_seconds": screen["base_seconds"], "result_seconds": screen.get("result_seconds"),
+                "gain": screen.get("gain")}
+    if record is None or record.get("error"):
+        return {**common, "decision": "rejected", "reason": "remeasure_unavailable", "remeasurement": record,
+                "base_seconds": screen["base_seconds"], "result_seconds": screen.get("result_seconds"),
+                "gain": screen.get("gain")}
+    base_seconds = median(record["reference_times"])
+    if not record["winner_times"]:
+        return {**common, "decision": "rejected", "reason": "remeasure_incorrect", "remeasurement": record,
+                "base_seconds": base_seconds, "result_seconds": None, "gain": None}
+    kept = record["lower_bound"] >= minimum_gain
+    return {**common, "decision": "kept" if kept else "rejected",
+            "reason": "lower_bound_reaches_minimum_gain" if kept else "lower_bound_below_minimum_gain",
+            "remeasurement": record, "base_seconds": base_seconds,
+            "result_seconds": median(record["winner_times"]), "gain": record["gain"],
+            "lower_bound": record["lower_bound"]}
+
+
+def _remeasure_graft(controller, epoch: dict, number: int, base: dict, graft: dict) -> dict:
+    """A fresh interleaved series of the graft and its current base, in their own worktrees.
+
+    The decision is durable in the step; a resumed finalization is never replayed, so this
+    series is never measured twice.
+    """
+    root, plan = controller.root, {}
+    for name, row in (("base", base), ("graft", graft)):
+        path = root / "worktrees" / f"graft-e{epoch['id']}-{number}-{name}"
+        if not path.exists():
+            make_worktree(root / "repo", path, f"graft-check/e{epoch['id']}/{number}/{name}", row["commit"])
+        plan[name] = {"id": row["id"], "commit": row["commit"], "worktree": str(path)}
+    seed = controller.config["seed"] + epoch["id"] * 1000 + number
+    started = time.time()
+    try:
+        record = controller.evaluator.remeasure(plan["base"], plan["graft"], epoch["id"],
+                                                phase="graft", seed=seed)
+    except InfrastructureError as exc:
+        # A failed measurement changes no score; the base simply stays.
+        return {"base_id": base["id"], "graft_id": graft["id"], "seed": seed,
+                "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        record_timing(controller.db, "graft_remeasure", time.time() - started)
+    record = {"base_id": base["id"], "graft_id": graft["id"], "seed": seed, **record}
+    if record["winner_times"]:
+        record.update(gain=gain(record["reference_times"], record["winner_times"]),
+                      lower_bound=gain_lower_bound(record["reference_times"], record["winner_times"],
+                                                   seed=seed))
+    return record
+
+
 def _trial_records(db, epoch: int, identity: str | None = None) -> dict:
     """Trials of the epoch as their mission merged with their outcome, like archive rows."""
     query, args = "SELECT id,mission,result FROM trials WHERE epoch=?", [epoch]
@@ -320,7 +388,8 @@ def _graft_context(merge: dict) -> dict:
     return {"policy": BEST_GRAFT, "step": merge["step"], "max_steps": merge["max_steps"],
             "base": merge["base"], "candidate": merge["candidate"], "acceptance": merge["acceptance"],
             "rule": ("A targeted change of the base, evaluated as a new program. It becomes the next "
-                     "base only when correct and faster beyond the threshold; no source reward is copied."),
+                     "base only when a fresh interleaved measurement against the base bounds its gain "
+                     "at minimum_gain or more; no source reward is copied."),
             "context_compaction": "codex-cli-automatic"}
 
 
@@ -333,8 +402,9 @@ def _best_graft(controller, epoch, baseline, state):
     reference = {**_baseline_source(epoch, baseline), "times": baseline.get("times", []),
                  "median_seconds": baseline.get("median_seconds"), "correct": True}
     current, queue = graft_plan(db.archive(epoch["id"]), records, reference, minimum_gain)
-    acceptance = {"minimum_gain": minimum_gain, "threshold_rule": GRAFT_THRESHOLD,
-                  "statistic": "median" if baseline.get("median_seconds") else "mean"}
+    acceptance = {"rule": GRAFT_RULE, "minimum_gain": minimum_gain, "decision": GRAFT_ACCEPTANCE,
+                  "statistic": "median", "confidence": 0.95,
+                  "screen_statistic": "median" if baseline.get("median_seconds") else "mean"}
     state.update(integration_policy=BEST_GRAFT, context_compaction="codex-cli-automatic",
                  limits=steps, acceptance=acceptance, initial_base_id=current["id"],
                  base_id=current["id"], steps=[], candidate_queue=[
@@ -370,7 +440,10 @@ def _best_graft(controller, epoch, baseline, state):
                  "candidate": candidate, "skipped_ids": skipped, "acceptance": acceptance}
         mission, outcome, mother = _integrate(controller, epoch, baseline, state, sources=sources, merge=merge)
         records.update(_trial_records(db, epoch["id"], mission.id))
-        verdict = graft_verdict(current, outcome, minimum_gain)
+        screen = graft_verdict(current, outcome, minimum_gain)
+        remeasured = (None if screen["reason"] in _NOT_REMEASURED else
+                      _remeasure_graft(controller, epoch, number, current, records[mission.id]))
+        verdict = graft_decision(screen, remeasured, minimum_gain)
         if verdict["decision"] == "kept":
             current = records[mission.id]
         state["steps"][-1].update(verdict=verdict, base_after_id=current["id"])

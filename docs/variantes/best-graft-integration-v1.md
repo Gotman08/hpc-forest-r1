@@ -63,13 +63,31 @@ protection de reprise : un appel réclamé n'est jamais rejoué.
    - la liste offerte reste dans `steps[].input_ids`.
 
    Seul l'arbre G reçoit la récompense. Aucun score n'est recopié dans les arbres sources.
-5. **Verdict** (`graft_verdict`, décision du contrôleur, jamais une récompense). Le
-   programme devient la nouvelle base seulement s'il est correct et que
-   `1 − centre(essai) / centre(base) ≥ max(minimum_gain, 2 × σ_rel)`. Ici, σ_rel est le
-   plus grand écart-type relatif des échantillons de la base et de l'essai ; une série
-   d'un seul échantillon compte pour 0. Dans les autres cas, la base reste la même. Le
-   motif est noté parmi `incorrect`, `not_faster`, `below_threshold` et
-   `duplicate_without_new_measurement`.
+5. **Verdict** (règle `paired-remeasure-v1`, décision du contrôleur, jamais une récompense).
+   Il a deux temps.
+   - **Écran** (`graft_verdict`, sur les échantillons de recherche). Une greffe incorrecte,
+     non mesurée, en doublon ou pas plus rapide que la base s'arrête là, sans nouvelle
+     mesure. Le motif est noté parmi `incorrect`, `unmeasured`, `not_faster` et
+     `duplicate_without_new_measurement`. L'écran note aussi l'ancien seuil
+     `max(minimum_gain, 2 × σ_rel)`, pour information seulement.
+   - **Remesure appariée** (`_remeasure_graft`, `graft_decision`). Toute autre greffe est
+     remesurée contre la base courante, comme le vainqueur d'une promotion finale :
+     `Evaluator.remeasure` recompile les deux programmes depuis leurs commits dans des
+     worktrees neufs (`worktrees/graft-e{n}-{k}-base` et `-graft`), dans la phase `graft`,
+     puis prend `confirmation_repetitions` échantillons entrelacés dans un ordre tiré au
+     hasard. Les sorties chronométrées de la greffe sont comparées à celles de la base.
+     La greffe devient la nouvelle base seulement si la borne basse bootstrap unilatérale à
+     95 % de son gain médian (`support.gains.gain_lower_bound`) atteint `minimum_gain`. La
+     graine vaut `seed + 1000 × époque + étape`. Motifs : `lower_bound_reaches_minimum_gain`,
+     `lower_bound_below_minimum_gain`, `remeasure_incorrect` (la greffe échoue ou change
+     de sortie pendant la série) et `remeasure_unavailable` (panne de mesure : aucun score ne
+     change, la base reste, la boucle continue).
+
+   Raison : un écran sur 3 échantillons bruités laisse passer des gains dus au bruit, et ces
+   faux gains s'additionnent d'une greffe à l'autre (malédiction du gagnant cumulée, voir
+   `forest-critique.md`). La série neuve est indépendante de celle qui a choisi la greffe.
+   Le temps de chaque série est enregistré sous `graft_remeasure` et entre dans les
+   prévisions.
 6. **Bornes.** La boucle s'arrête au premier des événements suivants :
    - la file est épuisée ;
    - `independent_budget.assembly_admission` refuse une étape facultative ;
@@ -86,6 +104,11 @@ protection de reprise : un appel réclamé n'est jamais rejoué.
    - la prévision réserve les tours requis du témoin pour la même configuration : 1, ou 2
      en mode actif `full` avec `closure_guards`, comme `required_assembly_rounds`. Les
      autres étapes restent des admissions facultatives ;
+   - chaque étape compte aussi sa remesure appariée (`graft_remeasure`, sinon le coût de
+     confirmation de deux programmes) : dans `assembly_admission` pour l'étape qui commence
+     et les étapes requises restantes, et dans les deux prévisions. Dans
+     `forecast_independent`, la remesure des étapes réservées prend la place des secondes
+     de sélection du témoin ci-dessous ; la réserve ne grandit que si elle coûte plus ;
    - `forecast_independent` réserve aussi les secondes de sélection typiques du témoin
      (`witness_selection_seconds`) : 60 s, ou 90 s avec `closure_guards`, avant la marge de
      1,25. La variante n'a pourtant aucun tour de sélection. Ainsi, les deux bras d'une paire
@@ -116,10 +139,12 @@ protection de reprise : un appel réclamé n'est jamais rejoué.
     l'égalité entre contrat et lancement, puis l'applique au dict `forest`.
   - Le champ n'entre pas dans l'énoncé de Mother : les deux bras d'une paire reçoivent le
     même plan d'entrée.
-  - L'interface web n'a pas de sélecteur. On pose le champ par
-    `PUT /api/projects/{id}/contract`. Le formulaire le conserve ensuite dans un champ
-    caché, y compris par le bouton « Préparer », et l'affiche sur la ligne « Intégration
-    finale ». Le résumé de la mission préparée le montre aussi.
+  - Le formulaire du projet a un choix « Assemblage final », dans la carte « Stratégie de
+    recherche » : « Guidé par la mémoire (défaut) » ou « Greffes remesurées sur le meilleur
+    programme ». Le choix par défaut envoie `memory-guided-v1`, que le serveur enregistre
+    comme un champ absent. Une valeur inconnue n'est pas proposée : enregistrer revient au
+    défaut. Le résumé de la mission préparée montre une intégration non par défaut. On peut
+    aussi poser le champ par `PUT /api/projects/{id}/contract`.
   - Un `PUT` sans le champ le conserve. Pour revenir au témoin, envoyer
     `forest_integration: "memory-guided-v1"`.
 - **Rapport.**
@@ -223,6 +248,14 @@ registre atteinte et les compteurs du rapport.
 le montrent en texte échappé et que la vue par défaut ne change pas.
 
 ## Limites
+
+- La remesure appariée allonge chaque étape d'environ une confirmation à deux programmes.
+  Avec un temps de recherche fixe, la recherche ferme donc un peu plus tôt quand cette série
+  coûte plus que la fenêtre de sélection du témoin. Le gain minimal de 3 % s'applique à chaque
+  greffe : une suite de petites améliorations de 1 à 2 % n'est jamais retenue.
+- La remesure vérifie la correction avec les entrées de recherche. Les entrées tirées au
+  moment de la confirmation restent réservées à la confirmation indépendante du programme
+  livré.
 
 - La file est figée au départ et parcourue une seule fois. Un candidat rejeté sur une base
   n'est pas réessayé après un changement de base.

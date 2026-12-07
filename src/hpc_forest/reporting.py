@@ -102,7 +102,12 @@ def graft_mechanism(post: dict) -> dict:
             "registry_ideas_attempted": len(ideas),
             "registry_ideas_retested": sum(step["candidate"]["effect_on_own_base"].get("effect")
                                            in {"neutral", "deleterious"} for step in ideas),
-            "grafts_kept": sum(step["verdict"]["decision"] == "kept" for step in tried)}
+            "grafts_kept": sum(step["verdict"]["decision"] == "kept" for step in tried),
+            # The winner's curse caught: grafts the search samples alone would have kept.
+            "grafts_remeasured": sum(bool(step["verdict"].get("remeasurement")) for step in tried),
+            "screen_gains_rejected_by_remeasure": sum(
+                (step["verdict"].get("screen") or {}).get("decision") == "kept"
+                and step["verdict"]["decision"] != "kept" for step in tried)}
 
 
 def _graft_lines(post: dict, loss: dict) -> list[str]:
@@ -111,7 +116,10 @@ def _graft_lines(post: dict, loss: dict) -> list[str]:
     decision = {"kept": "gardé", "rejected": "non gardé"}
     reasons = {"faster_beyond_threshold": "plus rapide au-delà du seuil", "below_threshold": "sous le seuil",
                "not_faster": "pas plus rapide", "incorrect": "incorrect", "unmeasured": "non mesuré",
-               "duplicate_without_new_measurement": "doublon, aucune nouvelle mesure"}
+               "duplicate_without_new_measurement": "doublon, aucune nouvelle mesure",
+               "lower_bound_reaches_minimum_gain": "borne basse à 95 % au moins égale au gain minimal",
+               "lower_bound_below_minimum_gain": "borne basse à 95 % sous le gain minimal",
+               "remeasure_incorrect": "incorrect à la remesure", "remeasure_unavailable": "remesure impossible"}
 
     def seconds(value):
         return "—" if value is None else f"{value:.6f}"
@@ -121,10 +129,13 @@ def _graft_lines(post: dict, loss: dict) -> list[str]:
 
     lines = [f"Intégration finale : `{BEST_GRAFT}`, assemblage glouton sur le meilleur programme. "
              f"Base initiale : `{post.get('initial_base_id')}` ; base finale : `{post.get('base_id')}`. "
-             "Une greffe devient la base seulement si elle est correcte et plus rapide que la base "
-             "au-delà du seuil max(gain minimal, 2 × écart-type relatif des échantillons).", "",
-             "| Étape | Base | Candidat | Origine | Programme | Base (s) | Programme (s) | Gain | Seuil | Verdict |",
-             "|---:|---|---|---|---|---:|---:|---:|---:|---|"]
+             "Une greffe correcte et plus rapide sur ses échantillons de recherche est remesurée contre "
+             "la base, en série neuve et entrelacée. Elle devient la base seulement si la borne basse "
+             "bootstrap à 95 % de son gain médian atteint le gain minimal, comme une promotion finale. "
+             "Les temps et le gain viennent de cette remesure quand elle a eu lieu.", "",
+             "| Étape | Base | Candidat | Origine | Programme | Base (s) | Programme (s) | Gain "
+             "| Borne basse 95 % | Gain minimal | Verdict |",
+             "|---:|---|---|---|---|---:|---:|---:|---:|---:|---|"]
     for step in post.get("steps", []):
         verdict, candidate = step.get("verdict") or {}, step.get("candidate") or {}
         outcome = decision.get(verdict.get("decision"), "échec, score absent")
@@ -132,15 +143,18 @@ def _graft_lines(post: dict, loss: dict) -> list[str]:
             f"| {step['step']} | {step['base_id']} | {candidate.get('id', '—')} "
             f"| {origin.get(candidate.get('category'), 'aucun candidat')} | {step.get('mission_id', '—')} "
             f"| {seconds(verdict.get('base_seconds'))} | {seconds(verdict.get('result_seconds'))} "
-            f"| {share(verdict.get('gain'))} | {share(verdict.get('threshold'))} "
-            f"| {outcome}{' (' + reasons[verdict['reason']] + ')' if verdict.get('reason') else ''} |")
+            f"| {share(verdict.get('gain'))} | {share(verdict.get('lower_bound'))} "
+            f"| {share(verdict.get('threshold'))} "
+            f"| {outcome}{' (' + reasons.get(verdict['reason'], verdict['reason']) + ')' if verdict.get('reason') else ''} |")
     if post.get("stop_decision"):
         lines += ["", f"Arrêt de l'assemblage : {post['stop_decision'].get('reason', '')}."]
     mechanism = graft_mechanism(post)
     lines += ["", "Mécanisme : meilleurs d'autres arbres essayés "
               f"{mechanism['tree_bests_attempted']}/{mechanism['tree_bests_queued']} ; idées du registre essayées "
               f"{mechanism['registry_ideas_attempted']}/{mechanism['registry_ideas_queued']}, dont neutres ou "
-              f"délétères {mechanism['registry_ideas_retested']} ; greffes gardées {mechanism['grafts_kept']}."]
+              f"délétères {mechanism['registry_ideas_retested']} ; greffes gardées {mechanism['grafts_kept']} ; "
+              f"greffes remesurées {mechanism.get('grafts_remeasured', 0)}, dont gains des échantillons de "
+              f"recherche rejetés par la remesure {mechanism.get('screen_gains_rejected_by_remeasure', 0)}."]
     if loss["status"] == "available":
         lines += ["", f"Facteur perdu à l'assemblage : ×{loss['lost_factor']:.3f}, sur le meilleur programme "
                   "de chaque arbre avant l'assemblage "

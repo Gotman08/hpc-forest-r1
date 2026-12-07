@@ -9,6 +9,12 @@ export const searchChoices = [
   ["sequential-refinement","Raffinement séquentiel · témoin"]
 ];
 
+// Final assembly after the research; the first is the application default.
+export const integrationChoices = [
+  ["memory-guided-v1","Guidé par la mémoire (défaut)"],
+  ["best-graft-v1","Greffes remesurées sur le meilleur programme"]
+];
+
 export function searchControls(contract,info) {
   const policy=contract.search||{algorithm:"ab-mcts-a",distribution:"gaussian"};
   const selected=policy.algorithm+(policy.algorithm==="ab-mcts-a"?"/"+policy.distribution:"");
@@ -23,7 +29,9 @@ export function searchControls(contract,info) {
     const efforts=m.efforts.map(v=>html`<option ${v===(choice?.reasoning_effort||"max")?"selected":""}>${v}</option>`);
     return html`<div class="generator-option"><label><input type="checkbox" name="generator_${m.id}" data-generator="${m.id}" ${choice||primary?"checked":""}> ${m.label}</label><select name="generator_effort_${m.id}" aria-label="Effort ${m.label}">${efforts}</select></div>`;
   });
-  return html`<section class="card"><h2>Stratégie de recherche</h2><label class="field">Exploration<select name="search_policy">${choices}</select><small>TreeQuest de Sakana AI. Le défaut conserve la recherche actuelle.</small></label><label class="pool-toggle"><input type="checkbox" name="mix_generators" ${pool.length?"checked":""}> Choix adaptatif entre plusieurs modèles</label><p class="muted small">Désactivé : le modèle principal fait tout. Activé : seuls les générateurs changent de modèle ; Mother et les analystes gardent le modèle principal.</p><div id="generator-options" ${pool.length?"":"hidden"}>${generators}<small>Le modèle principal est inclus avec son effort. Choisissez au moins un autre modèle.</small></div><label class="pool-toggle"><input type="checkbox" name="diversity_archive" ${contract.evolution?.enabled?"checked":""}> Conserver des variantes différentes</label><p class="muted small">Garder des codes corrects variés, même moins rapides, comme pistes pour les analyses et combinaisons.</p></section>`;
+  const integration=integrationChoices.some(([id])=>id===contract.forest_integration)?contract.forest_integration:integrationChoices[0][0];
+  const assembly=integrationChoices.map(([id,label])=>html`<option value="${id}" ${id===integration?"selected":""}>${label}</option>`);
+  return html`<section class="card"><h2>Stratégie de recherche</h2><label class="field">Exploration<select name="search_policy">${choices}</select><small>TreeQuest de Sakana AI. Le défaut conserve la recherche actuelle.</small></label><label class="pool-toggle"><input type="checkbox" name="mix_generators" ${pool.length?"checked":""}> Choix adaptatif entre plusieurs modèles</label><p class="muted small">Désactivé : le modèle principal fait tout. Activé : seuls les générateurs changent de modèle ; Mother et les analystes gardent le modèle principal.</p><div id="generator-options" ${pool.length?"":"hidden"}>${generators}<small>Le modèle principal est inclus avec son effort. Choisissez au moins un autre modèle.</small></div><label class="pool-toggle"><input type="checkbox" name="diversity_archive" ${contract.evolution?.enabled?"checked":""}> Conserver des variantes différentes</label><p class="muted small">Garder des codes corrects variés, même moins rapides, comme pistes pour les analyses et combinaisons.</p><label class="field">Assemblage final<select name="forest_integration">${assembly}</select><small>Greffes : Mother améliore le meilleur programme avec une idée d’un autre arbre par étape. Une greffe n’est gardée que si une remesure entrelacée contre la base borne son gain au-dessus du gain minimal.</small></label></section>`;
 }
 
 export function searchFormValues(data) {

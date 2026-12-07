@@ -2,6 +2,19 @@
 
 ## À venir
 
+- Connaissances d'optimisation pour les modèles : deux skills partagés
+  rejoignent ceux que chaque tour charge (Mother, arbres, assemblage).
+  `diagnostiquer-goulots` donne l'ordre de travail (plafond de gain, classe
+  de complexité, profil, classe de goulot, une transformation à la fois) et
+  la lecture des compteurs, du passage à l'échelle en threads et d'un profil
+  GPU. `catalogue-techniques-hpc` donne les familles de transformations
+  (exactitude des flottants, algorithme, entrées-sorties, mémoire,
+  vectorisation sous options figées, OpenMP, CUDA, portabilité).
+  `planifier-optimisation` demande d'estimer le gain encore possible et des
+  arbres de classes différentes ; `conduire-experience-optimisation` vise
+  d'abord le plus grand gain attendu. Textes écrits pour Forest, sans copie
+  d'un document tiers. L'empreinte du paquet de skills change : une campagne
+  préparée avant ce changement se reprend avec l'ancien moteur.
 - Rapport de fin : une section « Fiabilité des mesures » rapporte la remesure
   des essais qui annoncent le gain minimal pendant la recherche (réglage,
   nombre d'essais remesurés, gain gardé, gain moyen au tri puis après

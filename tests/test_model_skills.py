@@ -71,6 +71,26 @@ def test_planning_uses_its_own_skills_and_preserves_base_schema(phase):
     assert "model_skills" not in legacy and FIELD not in legacy["schema"]["properties"]
 
 
+
+KNOWLEDGE = ("diagnostiquer-goulots", "catalogue-techniques-hpc")
+
+
+@pytest.mark.parametrize("phase", ["planning", "research", "assembly"])
+def test_optimization_knowledge_reaches_every_phase_within_a_bounded_prompt(phase):
+    from hpc_forest.model_skills import _instructions, _manifest
+
+    manifest = _manifest(policy(), "Mother" if phase != "research" else "T1", phase)
+    loaded = [entry["name"] for entry in manifest["loaded"]]
+    assert set(KNOWLEDGE) <= set(loaded) and set(KNOWLEDGE) <= set(SHARED)
+    text = _instructions(manifest)
+    for name in KNOWLEDGE:
+        raw = files("hpc_forest").joinpath(f"assets/skills/{name}/SKILL.md").read_text(encoding="utf8")
+        assert raw in text
+        # Knowledge is loaded into every turn: keep each document short.
+        assert len(raw.encode("utf8")) < 8000
+    assert len(text.encode("utf8")) < 24000
+
+
 @pytest.mark.parametrize("fault", ["instructions", "hash", "role", "phase", "schema"])
 def test_changed_skills_or_missing_instructions_are_rejected_before_a_native_call(tmp_path, monkeypatch, fault):
     request = proposal(tmp_path)
@@ -189,7 +209,7 @@ def test_parallel_n_trees_repairs_same_mother_and_final_confirmation_keep_skill_
             trace = next(trace for trace in traces if trace["nonce"] == request["nonce"])
             assert trace["manifest"] == manifest
             assert trace["report_status"] == "reported"
-            assert len(trace["model_reported"]) == 4
+            assert len(trace["model_reported"]) == len(SHARED) + 1
             assert len(trace["observed_mcp_calls"]) == (2 if with_mcp else 0)
         mother = [trace for trace in traces if trace["manifest"]["role"] == "Mother"]
         assert len({trace["conversation"]["id"] for trace in mother}) == 1

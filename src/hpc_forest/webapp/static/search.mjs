@@ -23,7 +23,10 @@ export function searchControls(contract,info) {
     const efforts=m.efforts.map(v=>html`<option ${v===(choice?.reasoning_effort||"max")?"selected":""}>${v}</option>`);
     return html`<div class="generator-option"><label><input type="checkbox" name="generator_${m.id}" data-generator="${m.id}" ${choice||primary?"checked":""}> ${m.label}</label><select name="generator_effort_${m.id}" aria-label="Effort ${m.label}">${efforts}</select></div>`;
   });
-  return html`<section class="card"><h2>Stratégie de recherche</h2><label class="field">Exploration<select name="search_policy">${choices}</select><small>TreeQuest de Sakana AI. Le défaut conserve la recherche actuelle.</small></label><label class="pool-toggle"><input type="checkbox" name="mix_generators" ${pool.length?"checked":""}> Choix adaptatif entre plusieurs modèles</label><p class="muted small">Désactivé : le modèle principal fait tout. Activé : seuls les générateurs changent de modèle ; Mother et les analystes gardent le modèle principal.</p><div id="generator-options" ${pool.length?"":"hidden"}>${generators}<small>Le modèle principal est inclus avec son effort. Choisissez au moins un autre modèle.</small></div><label class="pool-toggle"><input type="checkbox" name="diversity_archive" ${contract.evolution?.enabled?"checked":""}> Conserver des variantes différentes</label><p class="muted small">Garder des codes corrects variés, même moins rapides, comme pistes pour les analyses et combinaisons.</p></section>`;
+  // Measurement settings of the campaign: they change what a search reward means.
+  const seed=contract.seed??23, pairs=contract.search_remeasure??3;
+  const measurement=html`<label class="field">Remesure d’un gain annoncé<input type="number" name="search_remeasure" value="${pairs}" min="0" max="20" required><small>Paires neuves, entrelacées avec la référence, pour un essai qui annonce au moins 3 % de gain. Sa récompense vient de cette remesure. 0 la désactive.</small></label><label class="field">Graine<input type="number" name="seed" value="${seed}" min="0" max="1000000000" required><small>Fixe les tirages de la recherche. Une autre graine répète la campagne de façon indépendante.</small></label>`;
+  return html`<section class="card"><h2>Stratégie de recherche</h2><label class="field">Exploration<select name="search_policy">${choices}</select><small>TreeQuest de Sakana AI. Le défaut conserve la recherche actuelle.</small></label><label class="pool-toggle"><input type="checkbox" name="mix_generators" ${pool.length?"checked":""}> Choix adaptatif entre plusieurs modèles</label><p class="muted small">Désactivé : le modèle principal fait tout. Activé : seuls les générateurs changent de modèle ; Mother et les analystes gardent le modèle principal.</p><div id="generator-options" ${pool.length?"":"hidden"}>${generators}<small>Le modèle principal est inclus avec son effort. Choisissez au moins un autre modèle.</small></div><label class="pool-toggle"><input type="checkbox" name="diversity_archive" ${contract.evolution?.enabled?"checked":""}> Conserver des variantes différentes</label><p class="muted small">Garder des codes corrects variés, même moins rapides, comme pistes pour les analyses et combinaisons.</p>${measurement}</section>`;
 }
 
 export function searchFormValues(data) {
@@ -40,7 +43,8 @@ export function searchFormValues(data) {
   }
   const clean=Object.fromEntries(Object.entries(data).filter(([key])=>
     key!=="search_policy"&&key!=="mix_generators"&&!key.startsWith("generator_")&&key!=="__checks"&&key!=="diversity_archive"));
-  return {...clean,search,generator_pool,evolution:{enabled:!!data.diversity_archive}};
+  const numbers=Object.fromEntries(["seed","search_remeasure"].filter(key=>key in clean).map(key=>[key,Number(clean[key])]));
+  return {...clean,...numbers,search,generator_pool,evolution:{enabled:!!data.diversity_archive}};
 }
 
 export function syncGeneratorControls(form) {

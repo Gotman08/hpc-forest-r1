@@ -21,6 +21,7 @@ from ..core import ForestError, InfrastructureError
 from ..evolution_archive import settings as evolution_settings
 from ..execution_validation import requirements
 from ..model_policy import EFFORT, MODEL, generator_pool, require_identity
+from ..remeasure import MAX_SEARCH_REMEASURE
 from ..storage.files import atomic_bytes
 from .paths import (
     MAX_EXPANDED,
@@ -40,11 +41,13 @@ CONTRACT_FIELDS = {
     "build_command", "test_command", "benchmark_command", "expected_result",
     "editable_paths", "target", "duration_minutes", "statement",
     "model", "reasoning_effort", "search", "generator_pool", "evolution",
-    "execution_validation", "target_description", "seed",
+    "execution_validation", "target_description", "seed", "search_remeasure",
     "holdout_benchmark_command", "tuned_build_command",
 }
 # A contract without a seed keeps the historical campaign seed.
 DEFAULT_SEED = CONFIG_DEFAULT["seed"]
+# Fresh pairs for a search candidate that claims the minimum gain; 0 turns the remeasure off.
+DEFAULT_SEARCH_REMEASURE = CONFIG_DEFAULT["protocol"]["search_remeasure"]
 
 
 def unpack(files: list[tuple[str, bytes]]) -> tuple[list[tuple[str, bytes]], int]:
@@ -130,7 +133,8 @@ def infer_contract(files: list[tuple[str, bytes]]) -> dict:
         "model": MODEL, "reasoning_effort": EFFORT,
         "search": search_settings({}), "generator_pool": [],
         "evolution": evolution_settings({"evolution": {"enabled": True}}),
-        "seed": DEFAULT_SEED, "holdout_benchmark_command": "", "tuned_build_command": "",
+        "seed": DEFAULT_SEED, "search_remeasure": DEFAULT_SEARCH_REMEASURE,
+        "holdout_benchmark_command": "", "tuned_build_command": "",
     }
 
 
@@ -142,6 +146,7 @@ def validate_contract(value: dict) -> dict:
             raise AppError(str(exc)) from exc
         value = {"model": MODEL, "reasoning_effort": EFFORT, "search": {}, "generator_pool": [], "evolution": {},
                  "execution_validation": None, "target_description": "", "seed": DEFAULT_SEED,
+                 "search_remeasure": DEFAULT_SEARCH_REMEASURE,
                  "holdout_benchmark_command": "", "tuned_build_command": "", **value}
     if not isinstance(value, dict) or set(value) != CONTRACT_FIELDS:
         raise AppError("Le contrat contient des champs manquants ou non reconnus.")
@@ -173,6 +178,9 @@ def validate_contract(value: dict) -> dict:
         raise AppError("La charge réservée doit lancer le même exécutable que la commande à mesurer.")
     if type(value["seed"]) is not int or not 0 <= value["seed"] <= MAX_SEED:
         raise AppError("La graine doit être un entier entre 0 et 1 000 000 000.")
+    pairs = value["search_remeasure"]
+    if type(pairs) is not int or not 0 <= pairs <= MAX_SEARCH_REMEASURE:
+        raise AppError(f"La remesure doit être un entier entre 0 et {MAX_SEARCH_REMEASURE}.")
     minutes = value["duration_minutes"]
     if type(minutes) is not int or not 1 <= minutes <= 1440:
         raise AppError("La durée doit être comprise entre 1 et 1 440 minutes.")
@@ -218,6 +226,7 @@ def project_view(record: dict) -> dict:
     record = {**record, "contract": {"model": MODEL, "reasoning_effort": EFFORT,
                                     "search": search_settings({}), "generator_pool": [],
                                     "evolution": evolution_settings({}), "seed": DEFAULT_SEED,
+                                    "search_remeasure": DEFAULT_SEARCH_REMEASURE,
                                     "holdout_benchmark_command": "", "tuned_build_command": "",
                                     **record["contract"]}}
     missing = missing_fields(record["contract"], record["files"])

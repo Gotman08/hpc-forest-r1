@@ -347,6 +347,22 @@ def test_application_holdout_must_run_the_measured_executable(application):
         validate_contract(base | {"tuned_build_command": "g++ 'main.cpp"})
 
 
+def test_application_remeasure_is_a_bounded_contract_field_frozen_into_the_protocol(application, tmp_path):
+    from hpc_forest.remeasure import MAX_SEARCH_REMEASURE
+
+    _, _, _, _, contract = application
+    base = sleep_contract(contract)
+    assert validate_contract(base)["search_remeasure"] == DEFAULT["protocol"]["search_remeasure"] == 3
+    legacy = {key: value for key, value in base.items() if key != "search_remeasure"}
+    assert validate_contract(legacy)["search_remeasure"] == 3
+    assert validate_contract(base | {"search_remeasure": MAX_SEARCH_REMEASURE})["search_remeasure"] == 20
+    for wrong in (-1, MAX_SEARCH_REMEASURE + 1, True, 2.0, "3", None):
+        with pytest.raises(AppError, match="remesure"):
+            validate_contract(base | {"search_remeasure": wrong})
+    _, config = frozen_application(application, tmp_path, base | {"search_remeasure": 0})
+    assert config["protocol"]["search_remeasure"] == 0
+
+
 def frozen_application(application, tmp_path, contract):
     store, settings, projects, _, _ = application
     project = projects.import_files("Sleep fixture", [

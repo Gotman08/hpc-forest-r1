@@ -28,7 +28,8 @@ export function corpus(t, {ids=false, empty=false}={}) {
   const contract = (over={}) => ({build_command:t, test_command:t + "\nmake test", benchmark_command:t,
     expected_result:t, editable_paths:[t, "src/kernel.c"], target:"cpu", duration_minutes:60, model:"gpt-6-luna",
     reasoning_effort:"max", statement:t, target_description:t, execution_validation:null,
-    search:{algorithm:"ab-mcts-a", distribution:"gaussian"}, generator_pool:[], evolution:{enabled:false}, ...over});
+    search:{algorithm:"ab-mcts-a", distribution:"gaussian"}, generator_pool:[], evolution:{enabled:false},
+    seed:n(29), search_remeasure:n(5), holdout_benchmark_command:t, tuned_build_command:t, ...over});
   const node = (key, over={}) => ({id:id(key), trial_id:id("t" + key), parent:null, state:"valid", correct:true,
     seconds:.05, ...over});
   const trees = () => [

@@ -11,8 +11,9 @@
   ou un échec sur l'une d'elles refuse la promotion.
   `protocol.tuned_reference_build` rapporte aussi le gain contre la référence
   compilée avec de meilleures options. L'application expose ces réglages par
-  trois champs de contrat : `seed` (0 à 1 000 000 000, 23 par défaut, gelé dans
-  le lancement), `holdout_benchmark_command` et `tuned_build_command`.
+  quatre champs de contrat, visibles dans le formulaire de préparation : `seed`
+  (0 à 1 000 000 000, 23 par défaut, gelé dans le lancement), `search_remeasure`
+  (0 à 20, 3 par défaut), `holdout_benchmark_command` et `tuned_build_command`.
 - Exemple CUDA : `pilot.py` remplaçait `Evaluator` dans `hpc_forest.controller`,
   que le contrôleur n'utilise plus depuis le 25 octobre 2026. Une campagne
   préparée depuis classait donc ses candidats sur la durée totale du processus

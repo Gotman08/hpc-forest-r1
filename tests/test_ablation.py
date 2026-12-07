@@ -186,6 +186,23 @@ def test_one_pair_per_case_gives_no_interval_and_no_verdict():
     assert "p < 0,05" in text and "| a | ref | 1 / 1 |" in text and text.count("| 10 |") == 4
 
 
+def test_report_says_when_no_tree_got_a_second_trial():
+    values = {(c, a, r): 2.0 for c in ("a", "b") for a in ("ref", "ctl") for r in range(1, 5)}
+    document = run_doc(values)
+    for run in document["runs"]:
+        run["shape"] = {"trees": 3, "trials_per_tree": [1, 1, 1], "max_depth": 1, "policy_decisions": 0}
+    text = ablation.render(ablation.analyse(document))
+    assert "aucun arbre n'a reçu de deuxième essai" in text
+    assert "| a | ref | 4 | 3 | 1 | 1 | 0 |" in text
+    for run in document["runs"]:
+        if run["arm"] == "ref":
+            run["shape"] = {"trees": 2, "trials_per_tree": [2, 5], "max_depth": 4, "policy_decisions": 5}
+    analysis = ablation.analyse(document)
+    text = ablation.render(analysis)
+    assert analysis["policy_decisions"] == 40 and "aucun arbre" not in text
+    assert "| a | ref | 4 | 2 | 3,5 | 4 | 20 |" in text
+
+
 def test_an_interval_above_one_needs_a_significant_test():
     values = {}
     for replicate, (ref, ctl) in enumerate(((2.0, 1.0), (2.4, 1.1), (3.0, 1.2)), start=1):
@@ -223,6 +240,11 @@ def test_collect_reads_a_confirmed_campaign_and_checks_its_identity(config, tmp_
     rows = json.loads(ablation.collect(plan, tmp_path / "out", tmp_path / "runs").read_text())["runs"]
     assert rows[0]["status"] == "measured" and rows[0]["speedup"] > 0
     assert rows[0]["progress_state"] == "completed" and rows[0]["research"]["trials"] >= 1
+    # Repeated sampling always expands the root: every trial of every tree stays at depth 1.
+    shape = rows[0]["shape"]
+    assert shape["trees"] >= 1 and shape["max_depth"] == 1
+    assert sum(shape["trials_per_tree"]) == rows[0]["research"]["trials"]
+    assert shape["policy_decisions"] == rows[0]["research"]["trials"] - shape["trees"]
     # The same registry read as another arm's run: refused, never scored for that arm.
     assert rows[1]["status"] == "protocol_mismatch" and rows[1]["speedup"] is None
     assert len(rows[1]["identity_problems"]) == 2

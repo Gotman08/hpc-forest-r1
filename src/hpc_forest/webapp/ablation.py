@@ -30,6 +30,7 @@ import random
 import re
 import shlex
 import shutil
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -388,6 +389,24 @@ def _verify_registry_identity(run: dict, campaign: dict) -> list[str]:
     return problems
 
 
+def _tree_shape(registry: Path, epoch: int) -> dict:
+    """Trials and depth of each research tree. The three policies first generate a child of
+    the root: they can only differ from a tree's second trial, a policy decision."""
+    connection = sqlite3.connect(Path(registry).resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        rows = connection.execute("SELECT role, mission FROM trials WHERE epoch=? AND role<>'G' "
+                                  "AND role NOT LIKE 'G-%'", (epoch,)).fetchall()
+    finally:
+        connection.close()
+    trials, depth = {}, {}
+    for role, mission in rows:
+        trials[role] = trials.get(role, 0) + 1
+        depth[role] = max(depth.get(role, 0), int(json.loads(mission).get("depth") or 0))
+    return {"trees": len(trials), "trials_per_tree": sorted(trials.values()),
+            "max_depth": max(depth.values(), default=0),
+            "policy_decisions": sum(count - 1 for count in trials.values())}
+
+
 def collect(plan_path: Path, output: Path, runs_root: Path | None = None) -> Path:
     plan_path = Path(plan_path).resolve(strict=True)
     plan = json.loads(plan_path.read_text(encoding="utf8"))
@@ -426,6 +445,10 @@ def collect(plan_path: Path, output: Path, runs_root: Path | None = None) -> Pat
                    baseline_seconds=campaign["baseline_seconds"],
                    selected_seconds=campaign["selected_seconds"],
                    search_policy=campaign["search_policy"], identity_problems=problems)
+        try:
+            row["shape"] = _tree_shape(registry, campaign["epoch"])
+        except (sqlite3.Error, ValueError, TypeError):
+            row["shape"] = None
         rows.append(row)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -560,6 +583,7 @@ def analyse(document: dict) -> dict:
             interval = _bootstrap([logs], _pooled, settings, f"cell:{case}:{arm}") if len(logs) >= 2 else None
             improved = sum(v >= 1 + settings["minimum_gain"] for v in values)
             trials = [r["research"]["trials"] for r in group if r.get("research")]
+            shapes = [r["shape"] for r in group if (r.get("shape") or {}).get("trees")]
             elapsed = [r["elapsed_seconds"] for r in group if r.get("elapsed_seconds") is not None]
             cells.append({"case": case, "arm": arm, "planned": len(group), "measured": len(values),
                           "geometric_mean": _geomean(values),
@@ -569,7 +593,13 @@ def analyse(document: dict) -> dict:
                           "improved": improved,
                           "improved_interval": _wilson(improved, len(group), settings["confidence"]),
                           "median_trials": statistics.median(trials) if trials else None,
-                          "median_elapsed_seconds": statistics.median(elapsed) if elapsed else None})
+                          "median_elapsed_seconds": statistics.median(elapsed) if elapsed else None,
+                          "searched": len(shapes),
+                          "median_trees": statistics.median(x["trees"] for x in shapes) if shapes else None,
+                          "median_trials_per_tree": statistics.median(
+                              sum(x["trials_per_tree"]) / x["trees"] for x in shapes) if shapes else None,
+                          "median_max_depth": statistics.median(x["max_depth"] for x in shapes) if shapes else None,
+                          "policy_decisions": sum(x["policy_decisions"] for x in shapes)})
     contrasts = {mode: [_contrast(runs, spec, cases, reference, control, mode == "absent_as_no_gain")
                         for control in arms if control != reference]
                  for mode in ("complete_pairs", "absent_as_no_gain")}
@@ -580,6 +610,8 @@ def analyse(document: dict) -> dict:
             "confidence": settings["confidence"], "minimum_gain": settings["minimum_gain"],
             "engine_digest": document.get("engine_digest"), "planned_runs": len(runs),
             "statuses": statuses, "cells": cells, "contrasts": contrasts,
+            "searched_runs": sum(c["searched"] for c in cells),
+            "policy_decisions": sum(c["policy_decisions"] for c in cells),
             "failures": [{k: r.get(k) for k in ("stage", "status", "progress_state", "error", "identity_problems")}
                          for r in runs if r["status"] != "measured"],
             "preregistration": PREREGISTRATION}
@@ -625,6 +657,9 @@ def render(analysis: dict) -> str:
               + ", ".join(f"{STATUS.get(k, k)} : {v}" for k, v in sorted(analysis["statuses"].items())) + ".",
               ""]
     lines += ["## Verdict", ""]
+    if analysis.get("searched_runs") and not analysis.get("policy_decisions"):
+        lines += ["- Attention : aucun arbre n'a reçu de deuxième essai. Les trois politiques ont fait "
+                  "la même chose. Cette comparaison mesure seulement le bruit.", ""]
     for contrast in analysis["contrasts"]["complete_pairs"]:
         pooled = contrast["pooled"]
         test = pooled["test"] or {}
@@ -643,6 +678,16 @@ def render(analysis: dict) -> str:
                      f"| {_x(cell['geometric_mean'])} | {_ci(cell['interval'])} | {_x(cell['minimum'])} "
                      f"| {_x(cell['maximum'])} | {cell['improved']} / {cell['planned']} {_pct(cell['improved_interval'])} "
                      f"| {_number(cell['median_trials'])} |")
+    if analysis.get("searched_runs"):
+        lines += ["", "## Les politiques ont-elles agi ?", "",
+                  "| Tâche | Politique | Recherches lues | Arbres (médiane) | Essais par arbre (médiane) "
+                  "| Profondeur max (médiane) | Décisions de politique |", "|---|---|---:|---:|---:|---:|---:|"]
+        for cell in analysis["cells"]:
+            lines.append(f"| {cell['case']} | {cell['arm']} | {cell['searched']} | {_number(cell['median_trees'])} "
+                         f"| {_number(None if cell['median_trials_per_tree'] is None else round(cell['median_trials_per_tree'], 1))} "
+                         f"| {_number(cell['median_max_depth'])} | {cell['policy_decisions']} |")
+        lines += ["", "Une décision de politique est un essai après le premier d'un arbre. Avant, les trois "
+                  "politiques génèrent un enfant de la racine. L'échantillonnage répété reste à la profondeur 1."]
     for mode, title in (("complete_pairs", "Comparaisons appariées, paires complètes"),
                         ("absent_as_no_gain", "Sensibilité : recherche absente comptée sans gain (1,00×)")):
         lines += ["", f"## {title}", "",

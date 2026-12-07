@@ -43,9 +43,42 @@ from .support.budgets import (
 from .support.sources import SourceLimitExceeded, source_snapshot
 
 PLANNING_SOURCE_CHARACTERS = 128000
+# Mother's investigation may use at most this share of the mission duration. On ROMEO
+# (ablation pilot v2, 20-minute missions, DeepSeek under load) Mother used 11 to 20
+# minutes before the first tree trial, so every tree got one trial from its root.
+INVESTIGATION_SHARE = 0.25
+# Below this many seconds an investigation is skipped: Mother plans without it.
+INVESTIGATION_MINIMUM_SECONDS = 420
+# An investigation that ends this close to its limit was stopped by the limit.
+INVESTIGATION_LIMIT_MARGIN_SECONDS = 60
+
+
+def investigation_limit(controller, epoch_id: int) -> dict:
+    """The investigation's time limit, fixed once per epoch so that a resume keeps it."""
+    key = f"investigation_limit:{epoch_id}"
+    recorded = controller.db.get(key)
+    if recorded is not None:
+        return recorded
+    share = controller.config.get("forest", {}).get("investigation_share", INVESTIGATION_SHARE)
+    if type(share) not in {int, float} or not 0 < share <= 1:
+        raise InfrastructureError("forest.investigation_share must be greater than 0 and at most 1")
+    wall = controller.config["budget"]["wall_seconds"]
+    now = time.time()
+    seconds = share * wall
+    deadline = controller.db.get("deadline")
+    if deadline is not None:
+        seconds = min(seconds, max(0.0, deadline - now))
+    record = {"share": share, "wall_seconds": wall, "seconds": round(seconds, 3),
+              "started_at": now, "expires_at": now + seconds,
+              "skipped": seconds < INVESTIGATION_MINIMUM_SECONDS,
+              "minimum_seconds": INVESTIGATION_MINIMUM_SECONDS}
+    controller.db.set(key, record)
+    return record
 
 
 def plan_for(controller, mission, context: dict, phase: str) -> dict:
+    # A limited investigation has a hard expiry; every other Mother call finishes once started.
+    limited = phase == "investigation" and context.get("investigation_expires_at") is not None
     persistent = persistent_mother(controller.config) and phase != "investigation"
     if persistent and phase != "preparation":
         raise InfrastructureError("Persistent Mother resumes for code assembly, never a new planning call")
@@ -118,7 +151,8 @@ def plan_for(controller, mission, context: dict, phase: str) -> dict:
                "mission_id": "mother-" + phase + "-" + uuid.uuid4().hex[:16],
                "integration_source_ids": [],
                "token_ceiling": None if unlimited_tokens(controller.config) else mailbox.TOKEN_CEILING,
-               "expires_at": generation_deadline(context, 600),
+               "expires_at": (context["investigation_expires_at"] if limited
+                              else generation_deadline(context, 600)),
                **render_plan(phase, sources, controller.statement, observed,
                    roles=research_roles(controller.db, mission.epoch) if dynamic else None,
                    choose_trees=dynamic and phase == "preparation", skills=controller.config.get("skills"),
@@ -154,7 +188,7 @@ def plan_for(controller, mission, context: dict, phase: str) -> dict:
                 "control_identity": {key: settings[key] for key in ("model", "reasoning_effort")},
                 "research_generators": generator_pool(settings), "fresh_memory_per_program": True}
             request["messages"][1]["content"] = json.dumps(payload, ensure_ascii=False)
-    if context.get("deadline_policy") == FINISH_STARTED:
+    if context.get("deadline_policy") == FINISH_STARTED and not limited:
         request.update(deadline_policy=FINISH_STARTED,
                        budget_phase="postprocess" if postprocess else "search")
     if unlimited_tokens(controller.config):
@@ -173,6 +207,14 @@ def plan_for(controller, mission, context: dict, phase: str) -> dict:
         payload["diagnostic_preflight_as_data"] = {"discovery": discovery, "overview": overview}
         request["messages"][1]["content"] = json.dumps(payload, ensure_ascii=False)
         controller.db.event("investigation_preflight", payload["diagnostic_preflight_as_data"])
+    if limited:
+        # Measured after the preflight, which runs inside the same limit.
+        payload = json.loads(request["messages"][1]["content"])
+        payload["investigation_time_limit_as_data"] = {
+            "seconds": max(0, round(request["expires_at"] - time.time())),
+            "policy": "The controller stops this investigation at this limit. "
+                      "Mother then chooses the research trees without this report."}
+        request["messages"][1]["content"] = json.dumps(payload, ensure_ascii=False)
     journal = controller.root / "logs" / request["mission_id"]
     atomic_json(journal / "request.json", request)
     if expired(request["expires_at"]):
@@ -257,12 +299,23 @@ def prepare_forest(controller, epoch: dict, baseline: dict) -> dict:
     if diagnostics_contract.settings(controller.config)["enabled"]:
         if baseline.get("correct") is not True:
             raise InfrastructureError("Investigation requires a controller-verified reference")
-        investigation = plan_for(controller, mission, context, "investigation")
-        if investigation["status"] != "complete":
-            raise InfrastructureError("Mother investigation incomplete: " + investigation["status"])
-        context["investigation"] = {"report": investigation["plan"],
-            "request_sha256": investigation["request_sha256"], "interpretation_not_measurement": True}
-        controller.db.set(f"investigation:{epoch['id']}", context["investigation"])
+        # The investigation informs the plan; it must not consume the search itself.
+        limit = investigation_limit(controller, epoch["id"])
+        if limit["skipped"]:
+            controller.db.event("mother_investigation_skipped", limit)
+        else:
+            investigation = plan_for(controller, mission,
+                                     {**context, "investigation_expires_at": limit["expires_at"]},
+                                     "investigation")
+            if investigation["status"] == "complete":
+                context["investigation"] = {"report": investigation["plan"],
+                    "request_sha256": investigation["request_sha256"], "interpretation_not_measurement": True}
+                controller.db.set(f"investigation:{epoch['id']}", context["investigation"])
+            elif time.time() < limit["expires_at"] - INVESTIGATION_LIMIT_MARGIN_SECONDS:
+                raise InfrastructureError("Mother investigation incomplete: " + investigation["status"])
+            else:
+                controller.db.event("mother_investigation_stopped_at_limit",
+                                    {**limit, "status": investigation["status"]})
     result = plan_for(controller, mission, context, "preparation")
     if result["status"] == "not_invoked_budget":
         raise BudgetExhausted("Mother planning could not be admitted")

@@ -229,7 +229,7 @@ def finalists(root, evaluator, base, text):
     for name, commit in (("baseline-e1", base), ("winner", winner)):
         path = root / "worktrees" / ("final-" + name)
         git(root / "repo", "worktree", "add", "--detach", str(path), commit)
-        plan.append({"id": name, "commit": commit, "worktree": str(path)})
+        plan.append({"id": name, "commit": commit, "worktree": str(path), "baseline": name == "baseline-e1"})
     return plan
 
 
@@ -256,6 +256,18 @@ def test_holdout_workloads_guard_the_final_promotion(tmp_path, holdout, status, 
         assert len(result["reference_times"]) == len(result["winner_times"]) == 3
         assert result["output_verification"] == "verified"
         assert (result["upper_bound"] < 0) is slower
+
+
+def test_holdouts_judge_only_a_series_against_the_contracted_reference(tmp_path):
+    from test_protocol_v2 import evaluator_for
+
+    holdouts = [["{python}", "{worktree}/src/program.py", "holdout"]]
+    root, base, evaluator = evaluator_for(tmp_path, program(SLOW), holdout_benchmarks=holdouts,
+                                          tuned_reference_build=["{python}", "{trusted}/build.py", "{binary}"])
+    reference, winner = finalists(root, evaluator, base, program(FAST))
+    record = evaluator.remeasure({**reference, "baseline": False}, winner, 1)
+    assert record["holdouts"] is None and record["tuned_reference"] is None
+    assert len(record["winner_times"]) == 3
 
 
 def test_without_holdouts_the_final_record_is_unchanged(tmp_path):
@@ -377,7 +389,7 @@ def test_application_runner_times_holdout_and_tuned_reference(application, tmp_p
     for name, commit in (("baseline-e1", base), ("winner", winner)):
         path = campaign / "worktrees" / name
         git(campaign / "repo", "worktree", "add", "--detach", str(path), commit)
-        plan.append({"id": name, "commit": commit, "worktree": str(path)})
+        plan.append({"id": name, "commit": commit, "worktree": str(path), "baseline": name == "baseline-e1"})
     record = evaluator.remeasure(plan[0], plan[1], 1)
     assert len(record["winner_times"]) == 3 and record["output_verification"] == "verified"
     holdout = record["holdouts"][0]

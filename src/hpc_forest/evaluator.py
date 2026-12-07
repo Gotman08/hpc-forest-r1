@@ -676,7 +676,10 @@ class Evaluator(FreshSeries):
                     for key in order:
                         if items[key][0].correct is True:
                             self._sample(items[key], repeat)
-                measured = items[winner["id"]][0].correct is True and items[reference["id"]][0].correct is True
+                # Holdouts and the tuned reference judge a final promotion against the contracted
+                # reference only, not a series against another base program.
+                measured = (reference.get("baseline") is True and items[winner["id"]][0].correct is True
+                            and items[reference["id"]][0].correct is True)
                 holdouts = (self.holdout_series(items, reference["id"], winner["id"], epoch)
                             if holdout_workloads(self.config) and measured else None)
                 tuned = (self.tuned_series(items, reference, winner["id"], epoch)

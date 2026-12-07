@@ -53,6 +53,7 @@ from .evolution_archive import attach as attach_diversity
 from .evolution_archive import record as record_diversity
 from .forest import (
     assignment,
+    best_graft_mother,
     forest_plan,
     model_selected,
     pairwise_mother,
@@ -83,6 +84,7 @@ from .support.budgets import (
     unlimited_tokens,
 )
 from .support.gains import gain, gain_lower_bound
+from .support.protocol import reference_seconds
 from .support.protocol import v2 as v2_protocol
 from .support.sources import committed_source_snapshot
 from .toolchain import compiler_identity
@@ -98,11 +100,6 @@ RESULT_SCHEMA = {
     },
     "required": ["hypothesis", "transformations", "sources_kept", "notes"],
 }
-
-
-def reference_seconds(outcome: dict) -> float:
-    """Protocol 2 measures against the reference median; protocol 1 against its mean."""
-    return outcome.get("median_seconds") or outcome["mean_seconds"]
 
 
 def select_confirmed_program(valid: list[dict], baseline_id: str, config: dict):
@@ -405,7 +402,9 @@ class Controller:
     def _context(self, mission: Mission, sources: list[dict]) -> dict:
         sync_memory(self.db, self.root)
         annotations = []
-        pairwise = pairwise_mother(self.config) and mission.budget_phase == "postprocess"
+        # Pairwise and best-graft steps show their inputs as complete committed files.
+        pairwise = ((pairwise_mother(self.config) or best_graft_mother(self.config))
+                    and mission.budget_phase == "postprocess")
         detailed = None
         if not pairwise and adaptive(self.config) and len(sources) > 24:
             # Keep every source identity/measurement. Repeatable long campaigns

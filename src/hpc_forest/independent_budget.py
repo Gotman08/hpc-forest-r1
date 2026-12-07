@@ -9,15 +9,29 @@ from hpc_forest.memory.contract import settings as memory_settings
 
 from . import active_settings
 from .active_forest import children
-from .forest import pairwise_mother, research_roles
+from .forest import best_graft_mother, pairwise_mother, research_roles
 from .integration_contract import limits
 from .support.budgets import mandatory_final_g
 
 
 def required_assembly_rounds(config):
-    protected = (guided(config) and active_settings.enabled(config, "full")
+    # A guarded active search reserves one measured assembly and one further targeted
+    # change of that program; best-graft-v1 reserves the same two code turns.
+    protected = ((guided(config) or best_graft_mother(config)) and active_settings.enabled(config, "full")
                  and active_settings.settings(config)["closure_guards"])
     return min(2, memory_settings(config)["assembly_rounds"]) if protected else 1
+
+
+def graft_steps(config, width):
+    """best-graft-v1 bounds, shared by its loop, its reservations and both forecasts.
+
+    At most the code turns of the memory-guided assembly (no selection turn), of which
+    the forecast reserves the required rounds; further steps are optional admissions.
+    """
+    bounds = limits(config, width)
+    return {"limit": bounds["code_slots"],
+            "reserved": min(bounds["code_slots"], required_assembly_rounds(config)),
+            "code_calls_per_step": bounds["code_calls_per_round"]}
 
 
 def forecast_independent(db, roles=(), *, now=None):
@@ -72,14 +86,8 @@ def forecast_independent(db, roles=(), *, now=None):
         integration_source = "initial_model_seconds+exclusive_evaluation"
     integration_steps = max(1, len(research_roles(db)) - 1) if pairwise_mother(config) else 1
     integration = integration_steps * final_g
-    selection_seconds = 0.0
-    selection_estimate = {}
-    if guided(config):
-        bounds = limits(config, len(research_roles(db)))
-        nominal_steps = min(bounds["rounds"], settings.get("initial_integration_rounds", 2))
-        # Guarded active search protects one measured assembly and one targeted
-        # refinement of that combined program. Additional rounds stay optional.
-        integration_steps = min(bounds["rounds"], required_assembly_rounds(config))
+
+    def typical_selection(bounds, steps):
         # Limits permit retries and pagination; they are not expected work. A code
         # generation sample already includes that mission's reads and repairs.
         call_seconds = typical("memory_selection", settings.get("initial_selection_seconds", 30))
@@ -88,7 +96,17 @@ def forecast_independent(db, roles=(), *, now=None):
         calls = min(bounds["selection_calls_per_round"], max(1, calls))
         # A protected refinement reuses the measured integrated program and its
         # sources; budget one decision, not another full discovery/read cycle.
-        selection_seconds = (calls + integration_steps - 1) * call_seconds
+        return call_seconds, calls, (calls + steps - 1) * call_seconds
+
+    selection_seconds = 0.0
+    selection_estimate = {}
+    if guided(config):
+        bounds = limits(config, len(research_roles(db)))
+        nominal_steps = min(bounds["rounds"], settings.get("initial_integration_rounds", 2))
+        # Guarded active search protects one measured assembly and one targeted
+        # refinement of that combined program. Additional rounds stay optional.
+        integration_steps = min(bounds["rounds"], required_assembly_rounds(config))
+        call_seconds, calls, selection_seconds = typical_selection(bounds, integration_steps)
         integration = integration_steps * final_g + selection_seconds
         integration_source = "memory-guided-typical-selection+code+evaluation"
         selection_estimate = {"selection_call_seconds": call_seconds,
@@ -99,6 +117,23 @@ def forecast_independent(db, roles=(), *, now=None):
             "integration_step_limit": bounds["rounds"],
             "selection_call_limit": bounds["selection_calls_per_round"],
             "code_call_limit": bounds["code_calls_per_round"]}
+    graft_estimate = {}
+    if best_graft_mother(config):
+        steps = graft_steps(config, len(research_roles(db)))
+        integration_steps = steps["reserved"]
+        # The controller orders the candidates: no selection turn is budgeted. The search still
+        # closes as early as in the paired witness, which reserves these seconds for its turns.
+        _, _, witness_window = typical_selection(limits(config, len(research_roles(db))), integration_steps)
+        # Every graft is measured again, interleaved with its base. That series takes the place of
+        # the witness's selection seconds; only a longer series widens the reserve.
+        remeasure = typical("graft_remeasure", confirmation_cost("baseline") + confirmation_cost("G"))
+        integration = integration_steps * final_g + max(witness_window, integration_steps * remeasure)
+        integration_source = "best-graft-reserved-steps+code+evaluation+max(witness-selection-window,remeasure)"
+        graft_estimate = {"selection_call_seconds": 0.0, "selection_calls_per_round": 0,
+                          "witness_selection_seconds": witness_window,
+                          "graft_remeasure_seconds": remeasure,
+                          "integration_step_limit": steps["limit"],
+                          "code_call_limit": steps["code_calls_per_step"]}
 
     slots = config["budget"]["confirmation_slots"] + int(mandatory_final_g(config))
     finalists, seen = [], set()
@@ -138,6 +173,7 @@ def forecast_independent(db, roles=(), *, now=None):
         "final_g_seconds": final_g, "integration_steps": integration_steps,
         "integration_seconds": integration, "integration_estimate_source": integration_source,
         **({"selection_seconds": selection_seconds, **selection_estimate} if guided(config) else {}),
+        **graft_estimate,
         "research_estimate_source": "generation_and_exclusive_evaluation",
         "estimation_policy": "independent_phase_medians",
         "confirmation_seconds": confirmation, "archive_seconds": archive,
@@ -160,12 +196,13 @@ def assembly_admission(db, *, now=None):
     estimate = forecast_independent(db, now=now)
     safety = estimate["safety_factor"]
     remaining = estimate["remaining_seconds"]
-    finish = safety * (estimate["final_g_seconds"] + estimate["confirmation_seconds"]
-                       + estimate["archive_seconds"]) + 10
+    # A best-graft step also measures its graft again with its base.
+    step = estimate["final_g_seconds"] + estimate.get("graft_remeasure_seconds", 0.0)
+    finish = safety * (step + estimate["confirmation_seconds"] + estimate["archive_seconds"]) + 10
     call = estimate["selection_call_seconds"]
     completed = len(db.get(f"postprocess:{db.get('current_epoch')}", {}).get("steps", []))
     future = max(0, required_assembly_rounds(db.get("config")) - completed - 1)
-    future_seconds = safety * future * (estimate["final_g_seconds"] + call)
+    future_seconds = safety * future * (step + call)
     finish += future_seconds
     read_required = finish + safety * 2 * call  # This read, then a selection decision.
     # A new round needs one decision. Additional reads are admitted separately;

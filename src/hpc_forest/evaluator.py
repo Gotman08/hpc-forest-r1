@@ -753,17 +753,19 @@ class Evaluator(FreshSeries):
         finally:
             self.confirmation_environment = None
 
-    def remeasure(self, reference: dict, winner: dict, epoch: int) -> dict:
+    def remeasure(self, reference: dict, winner: dict, epoch: int, *, phase: str = "confirmation",
+                  seed: int | None = None) -> dict:
         """Protocol 2: a fresh interleaved series of the provisional winner and its reference.
 
         The confirmation picked the winner on its own samples; new samples remove that
-        selection bias before the gain and its confidence bound are computed.
+        selection bias before the gain and its confidence bound are computed. A graft of
+        best-graft-v1 passes the same test against its base, in its own phase ("graft").
         """
         with self._target(), self._hidden_confirmation():
             try:
-                items = {c["id"]: self._prepare(c["id"], epoch, Path(c["worktree"]), c["commit"], "confirmation")
+                items = {c["id"]: self._prepare(c["id"], epoch, Path(c["worktree"]), c["commit"], phase)
                          for c in (reference, winner)}
-                rng = random.Random(self.config["seed"] + epoch + 1)
+                rng = random.Random(self.config["seed"] + epoch + 1 if seed is None else seed)
                 for repeat in range(self.protocol["confirmation_repetitions"]):
                     order = list(items)
                     rng.shuffle(order)

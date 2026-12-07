@@ -7,7 +7,11 @@ from .active_forest import children as active_children
 from .active_settings import VERSION, enabled
 from .core import ForestError
 from .support.budgets import adaptive, finish_started
+from .support.protocol import reference_seconds
 from .support.validation import require_integer
+
+# Greedy targeted grafts on the fastest measured program (docs/variantes/best-graft-integration-v1.md).
+BEST_GRAFT = "best-graft-v1"
 
 
 def model_selected(config: dict) -> bool:
@@ -20,6 +24,33 @@ def persistent_mother(config: dict) -> bool:
 
 def pairwise_mother(config: dict) -> bool:
     return persistent_mother(config) and config["forest"].get("integration") == "pairwise"
+
+
+def best_graft_mother(config: dict) -> bool:
+    return persistent_mother(config) and config["forest"].get("integration") == BEST_GRAFT
+
+
+def pre_assembly_programs(archive: list[dict]) -> list[dict]:
+    """Distinct correct programs measured before the final assembly, fastest first.
+
+    Research trials and intermediate integrations, ordered by the protocol's center; the
+    fastest program of each tree_hash stands for its code.
+    """
+    programs, codes = [], set()
+    for row in sorted(archive, key=lambda r: (reference_seconds(r), r["id"])):
+        code = row.get("tree_hash") or row["id"]
+        if row.get("budget_phase", "search") == "search" and code not in codes:
+            programs.append(row)
+            codes.add(code)
+    return programs
+
+
+def tree_leaders(programs: list[dict]) -> dict[str, dict]:
+    """The first of these programs in every tree: the finalists an assembly has to combine."""
+    leaders = {}
+    for row in programs:
+        leaders.setdefault(row["tree_id"], row)
+    return leaders
 
 
 def forest_plan(db, epoch: int | None = None) -> dict | None:
@@ -93,9 +124,11 @@ def validate_forest(config: dict) -> None:
         raise ForestError("forest.target_description must be text of at most 6000 characters")
     if "conversation" in settings and (settings["conversation"] != "persistent" or not model_selected(config)):
         raise ForestError("A persistent Mother conversation requires Mother-selected trees")
-    if "integration" in settings and (settings["integration"] not in {"pairwise", "memory-guided-v1"}
+    if "integration" in settings and (settings["integration"] not in {"pairwise", "memory-guided-v1", BEST_GRAFT}
                                       or not persistent_mother(config)):
-        raise ForestError("Pairwise or memory-guided integration requires the persistent Mother conversation")
+        raise ForestError("Best-graft integration requires the persistent Mother conversation"
+                          if settings["integration"] == BEST_GRAFT else
+                          "Pairwise or memory-guided integration requires the persistent Mother conversation")
     require_integer(settings.get("plan_review_calls", 0), "forest.plan_review_calls", minimum=0, maximum=32)
     if settings.get("plan_review_calls", 0) and not persistent_mother(config):
         raise ForestError("Plan review requires persistent Mother")

@@ -1,0 +1,82 @@
+{
+  "schema": "hpc-forest-ablation-spec-v1",
+  "name": "ablation-ab-mcts-deepseek-v5-90min-20261207",
+  "model": "dsh-deepseek-v4.1-flash-1017-1m",
+  "reasoning_effort": "max",
+  "duration_minutes": 90,
+  "seeds": [
+    23,
+    1009,
+    2027,
+    3061,
+    4093
+  ],
+  "arms": [
+    {
+      "name": "ab-mcts-a",
+      "search": {
+        "algorithm": "ab-mcts-a",
+        "distribution": "gaussian",
+        "reward_prior": null
+      }
+    },
+    {
+      "name": "repeated-sampling",
+      "search": {
+        "algorithm": "repeated-sampling"
+      }
+    },
+    {
+      "name": "sequential-refinement",
+      "search": {
+        "algorithm": "sequential-refinement"
+      }
+    }
+  ],
+  "reference_arm": "ab-mcts-a",
+  "blocks_per_wave": 5,
+  "cases": [
+    {
+      "name": "byte_distance",
+      "folder": "cases-v5/byte_distance",
+      "build_command": "g++ -O2 -std=c++17 main.cpp -o program",
+      "test_command": "python3 tests/check.py ./program tests/public.json",
+      "benchmark_command": "./program < data/benchmark.bin > /dev/null",
+      "editable_paths": [
+        "main.cpp"
+      ],
+      "expected_result_file": "contract.txt",
+      "statement": "Reduce program execution time while preserving its complete specified behavior for every valid input and its error handling. Choose the transformations yourself. Binary stdin/stdout uses little-endian integer and IEEE754 f64 values without padding. Input begins with a u32 case count in [0,64]. Output begins with the identical count, followed by the outputs for all cases. Require zero command arguments. Malformed, truncated, over-limit or trailing input returns exit code 2 with empty stdout; valid input returns 0 with exactly the specified output. No filesystem, environment, phase or timing inspection; no external libraries, cached answers or extra threads. Preserve this full domain and process batches independently."
+    },
+    {
+      "name": "graph_distances",
+      "folder": "cases-v5/graph_distances",
+      "build_command": "g++ -O2 -std=c++17 main.cpp -o program",
+      "test_command": "python3 tests/check.py ./program tests/public.json",
+      "benchmark_command": "./program < data/benchmark.bin > /dev/null",
+      "editable_paths": [
+        "main.cpp"
+      ],
+      "expected_result_file": "contract.txt",
+      "statement": "Reduce program execution time while preserving its complete specified behavior for every valid input and its error handling. Choose the transformations yourself. Binary stdin/stdout uses little-endian integer and IEEE754 f64 values without padding. Input begins with a u32 case count in [0,64]. Output begins with the identical count, followed by the outputs for all cases. Require zero command arguments. Malformed, truncated, over-limit or trailing input returns exit code 2 with empty stdout; valid input returns 0 with exactly the specified output. No filesystem, environment, phase or timing inspection; no external libraries, cached answers or extra threads. Preserve this full domain and process batches independently."
+    },
+    {
+      "name": "matmul",
+      "folder": "cases-v5/matmul",
+      "build_command": "gcc -O2 -std=c11 main.c -o solution",
+      "test_command": "python3 tests/check.py ./solution",
+      "benchmark_command": "./solution 1200 12345 > /dev/null",
+      "editable_paths": [
+        "main.c"
+      ],
+      "expected_result_file": "contract.txt",
+      "statement": "Reduce program execution time while preserving its complete specified behavior for every valid input and its error handling. Choose the transformations yourself. Single thread only: no OpenMP, no threads, no external libraries, no cached answers, no inspection of the filesystem, environment or timing. Arguments, output format and exact values stay as specified."
+    }
+  ],
+  "analysis": {
+    "minimum_gain": 0.03,
+    "confidence": 0.95,
+    "bootstrap_resamples": 10000,
+    "bootstrap_seed": 20261207
+  }
+}

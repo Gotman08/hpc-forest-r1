@@ -2,6 +2,15 @@
 
 ## À venir
 
+- Rapport de fin : une section « Fiabilité des mesures » rapporte la remesure
+  des essais qui annoncent le gain minimal pendant la recherche (réglage,
+  nombre d'essais remesurés, gain gardé, gain moyen au tri puis après
+  remesure), le candidat de la remesure finale, ses charges réservées et sa
+  référence optimisée. « Conditions de mesure » gagne la graine de la
+  campagne. Les deux lecteurs du registre transmettent l'enregistrement
+  `confirmation_remeasure` de l'époque et le `search_remeasure` de chaque
+  essai. Une campagne sans ces mesures garde les mêmes libellés, avec
+  « absente de cette campagne », « aucune » ou « non demandée ».
 - Diagnostics : MAQAO rejoint les collecteurs que chaque modèle de recherche,
   Mother et les analystes appellent par `diagnostic_collect`.
   `maqao-lprof` donne les fonctions et boucles chaudes avec leurs

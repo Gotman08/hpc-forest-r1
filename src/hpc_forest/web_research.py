@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit, urlunsplit
 
 from .core import text_digest
-from .documentation_fetch import _PinnedHTTPS, extract_document
+from .documentation_fetch import _PinnedHTTPS, extract_document, official_url
 from .storage.sqlite import transaction
 
 VERSION = "web-research-v1"
@@ -507,8 +507,14 @@ class WebResearchStore:
         with self.connection() as db:
             if db.execute("SELECT 1 FROM readable WHERE url=?", (normalized,)).fetchone():
                 return normalized
-        raise WebError("Read only a URL returned by web_search in this mission or linked from a page "
-                       "already read; search first")
+        try:
+            # Official references (hpc_docs catalogue) have fixed publishers and no query:
+            # a model cited one in mission 852705 without searching for it first.
+            official_url(url)
+        except ValueError:
+            raise WebError("Read only a URL returned by web_search in this mission, linked from a page "
+                           "already read, or in the official documentation catalogue; search first") from None
+        return normalized
 
     def search(self, query: str, source: str = "web", max_results: int = 6, *, request_id: str = "") -> dict:
         query = normalized_query(query)

@@ -31,7 +31,6 @@ from .support.gains import gain, gain_lower_bound
 from .support.protocol import reference_seconds
 from .support.validation import positive_number
 
-GRAFT_THRESHOLD = "max(minimum_gain, 2 x the larger relative standard deviation of both timing series)"
 # Each graft passes the test of a final promotion: noisy search samples only screen it.
 GRAFT_RULE = "paired-remeasure-v1"
 GRAFT_ACCEPTANCE = ("Screen: correct and faster than the base on the search samples. Decision: a fresh "
@@ -227,10 +226,12 @@ def _spread(times) -> float:
 
 
 def graft_verdict(base: dict, result: dict, minimum_gain: float) -> dict:
-    """The controller's decision on one measured program: a comparison, never a reward.
+    """A comparison of two measured programs on their search samples, never a reward.
 
-    The result replaces the base only when correct and faster, by the protocol's center,
-    beyond max(minimum_gain, 2 x the larger relative standard deviation of both series).
+    "kept" means correct and faster, by the protocol's center, beyond max(minimum_gain,
+    2 x the larger relative standard deviation of both series). For a graft this is only the
+    screen before its fresh paired series (graft_decision); it also classifies the effect of a
+    registry idea on its own base.
     """
     spread = {"base": _spread(base.get("times")), "result": _spread(result.get("times"))}
     record = {"statistic": "median" if base.get("median_seconds") else "mean",
@@ -297,7 +298,7 @@ def _remeasure_graft(controller, epoch: dict, number: int, base: dict, graft: di
     try:
         record = controller.evaluator.remeasure(plan["base"], plan["graft"], epoch["id"],
                                                 phase="graft", seed=seed)
-    except InfrastructureError as exc:
+    except (ForestError, OSError) as exc:
         # A failed measurement changes no score; the base simply stays.
         return {"base_id": base["id"], "graft_id": graft["id"], "seed": seed,
                 "error": f"{type(exc).__name__}: {exc}"}
@@ -439,6 +440,9 @@ def _best_graft(controller, epoch, baseline, state):
                  "candidate_id": candidate["id"] if candidate else None, "base": _program(current),
                  "candidate": candidate, "skipped_ids": skipped, "acceptance": acceptance}
         mission, outcome, mother = _integrate(controller, epoch, baseline, state, sources=sources, merge=merge)
+        # The last program produced is the final G, even if its fresh measurement then fails.
+        state.update(mission_id=mission.id, outcome=outcome, mother=mother)
+        db.set(key, state)
         records.update(_trial_records(db, epoch["id"], mission.id))
         screen = graft_verdict(current, outcome, minimum_gain)
         remeasured = (None if screen["reason"] in _NOT_REMEASURED else
@@ -447,8 +451,8 @@ def _best_graft(controller, epoch, baseline, state):
         if verdict["decision"] == "kept":
             current = records[mission.id]
         state["steps"][-1].update(verdict=verdict, base_after_id=current["id"])
-        # The last program produced is the final G; the base only moves on a measured gain.
-        state.update(mission_id=mission.id, outcome=outcome, mother=mother, base_id=current["id"])
+        # The base only moves on a gain bounded by the fresh paired series.
+        state.update(base_id=current["id"])
         db.set(key, state)
         db.event("mother_graft_integration", state["steps"][-1])
 

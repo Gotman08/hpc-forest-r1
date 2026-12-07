@@ -248,10 +248,10 @@ def test_remote_pipeline_freezes_a_pinned_commit_before_the_missions():
     assert "--in-place --engine-commit " + commit in freeze["command"]
     assert "examples/ablation/spec-deepseek.json" in freeze["command"]
     assert '"base_url": "http://gateway.example:11317/v1"' in freeze["command"]  # Inline connection.
-    # One array task per run, in design order, 4 blocks of 3 arms at once.
-    assert missions["array"] == "0-44%12"
+    # One array task per run, in design order, 5 blocks of 3 arms at once.
+    assert missions["array"] == "0-44%15"
     assert (missions["depends_on"], missions["condition"]) == (["freeze"], "afterok")
-    assert missions["time_limit"] == "00:50:00" and missions["cpus_per_task"] == 2
+    assert missions["time_limit"] == "01:30:00" and missions["cpus_per_task"] == 2
     assert (analyse["depends_on"], analyse["condition"]) == (["missions"], "afterany")
     for run in (runs[0], runs[17], runs[-1]):
         selected = subprocess.run(

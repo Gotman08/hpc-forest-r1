@@ -35,10 +35,19 @@ ne les avait comparés à AB-MCTS-A.
 | Fichier | Modèle | Durée de recherche | Missions simultanées |
 |---|---|---:|---:|
 | `spec.json` | GPT-6 Luna, effort max | 30 min | 6 |
-| `spec-deepseek.json` | DeepSeek V4.1 Flash via dsh-romeo, effort max | 20 min | 12 |
+| `spec-deepseek.json` | DeepSeek V4.1 Flash via dsh-romeo, effort max | 60 min | 15 |
 
 Le 7 décembre 2026, la connexion ChatGPT de Codex sur ROMEO avait expiré. L'étude DeepSeek
 tourne sur une gateway RomeoLLM déjà allouée et mesure la même question avec un autre modèle.
+
+Pourquoi 60 min. Le pilote DeepSeek à 20 min (v2, annulé) a montré une étude sans objet. Dans
+les 16 registres qui ont atteint la recherche, chaque arbre a reçu un seul essai, toujours
+depuis la racine. Dans trois missions détaillées, sous la charge de 12 missions, la Mère a pris
+de 1 006 à 1 069 s des 1 200 s du budget (l'enquête seule : 1,3 à 5,2 M de tokens). Les arbres
+démarraient de 131 à 194 s avant l'échéance et un essai durait de 215 à 480 s. Or le premier
+pas des trois politiques est le même : générer un enfant de la racine. Elles ne diffèrent qu'à
+partir du deuxième essai d'un arbre. À 60 min, il reste environ 40 min de recherche, soit 4 à
+6 essais par arbre avec 3 essais simultanés par mission.
 
 ## Commandes
 
@@ -87,9 +96,10 @@ Les recherches de 20 min de blind-generalization ont occupé leur job de 14 à 1
 
 - Étude Luna : 45 jobs de 2 cœurs, limite 60 min chacun. Au plus 90 cœur·h réservés,
   environ 40 cœur·h consommés. Durée murale de 4 à 8 h. Tokens non mesurés par le registre.
-- Étude DeepSeek : 45 jobs de 2 cœurs, limite 50 min chacun. Au plus 75 cœur·h réservés,
-  environ 27 cœur·h consommés. Durée murale d'environ 2 h. Les GPU de la gateway sont
-  partagés avec les autres travaux.
+- Étude DeepSeek : 45 jobs de 2 cœurs, limite 1 h 30 chacun (partition `short`). Au plus
+  135 cœur·h réservés, environ 110 cœur·h consommés. Trois vagues de 15 missions d'environ
+  75 min : durée murale d'environ 4 h. Les GPU de la gateway sont partagés avec les autres
+  travaux et doivent tenir toute l'étude.
 
 ## Limites
 

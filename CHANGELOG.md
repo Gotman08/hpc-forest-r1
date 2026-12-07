@@ -2,14 +2,6 @@
 
 ## À venir
 
-- Prévision d'admission : sans échantillon de G final, un tour G est estimé sur
-  la médiane des intégrations intermédiaires de la recherche (`Gm`), sinon sur
-  celle des générations de recherche quand elle dépasse l'estimation initiale
-  (`initial_model_seconds`, 120 s). Sur quatre missions ROMEO de 30 minutes
-  (DeepSeek), l'estimation initiale prévoyait 124 s par tour G pour des tours
-  réels de 100 à 1160 s, et les campagnes dépassaient leur cible de 10 à 18
-  minutes. La recherche ferme donc plus tôt, pour toutes les politiques
-  d'assemblage, et la cible de durée est mieux tenue.
 - Assemblage final `best-graft-v1` (facultatif, `forest.integration`) : greffes
   ciblées sur le meilleur programme correct mesuré, une idée par étape, reprises
   de la branche `exp/best-graft-integration-v1`. Chaque greffe plus rapide sur ses
@@ -20,6 +12,14 @@
   dernière greffe gardée, sinon la base initiale ; une tentative rejetée ne part
   plus en confirmation obligatoire, ni dans le plan de confirmation. Voir
   [la variante](docs/variantes/best-graft-integration-v1.md).
+- Prévision d'admission : sans échantillon de G final, un tour G est estimé sur
+  la médiane des intégrations intermédiaires de la recherche (`Gm`), sinon sur
+  celle des générations de recherche quand elle dépasse l'estimation initiale
+  (`initial_model_seconds`, 120 s). Sur quatre missions ROMEO de 30 minutes
+  (DeepSeek), l'estimation initiale prévoyait 124 s par tour G pour des tours
+  réels de 100 à 1160 s, et les campagnes dépassaient leur cible de 10 à 18
+  minutes. La recherche ferme donc plus tôt, pour toutes les politiques
+  d'assemblage, et la cible de durée est mieux tenue.
 - Exemple CUDA : `pilot.py` remplaçait `Evaluator` dans `hpc_forest.controller`,
   que le contrôleur n'utilise plus depuis le 25 octobre 2026. Une campagne
   préparée depuis classait donc ses candidats sur la durée totale du processus

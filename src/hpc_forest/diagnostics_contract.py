@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from . import independent_budget
-from .core import ForestError, InfrastructureError, atomic_json, digest, file_digest
+from .core import ForestError, InfrastructureError, atomic_json, file_digest, target_lock_path
 from .registry import Registry
 from .storage.files import is_link
 
@@ -145,6 +145,4 @@ def load_grant(root, binding, request=None):
 
 
 def target_lock(config):
-    import tempfile
-
-    return Path(tempfile.gettempdir()) / "hpc-forest-locks" / (digest(config["target_id"]) + ".lock")
+    return target_lock_path(config["target_id"])

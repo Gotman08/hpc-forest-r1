@@ -4,6 +4,7 @@ import {forestMarkup} from "./graph.mjs";
 import {searchControls, searchSummary} from "./search.mjs";
 import {historyPage, HISTORY_PAGE_SIZES} from "./history.mjs";
 import {resultCharts} from "./result-charts.mjs";
+import {finalReport} from "./final-report.mjs";
 import {modelLabel, modelFields, requiresDsh} from "./models.mjs";
 import {validationControls, validationSummary} from "./validation.mjs";
 export {modelLabel} from "./models.mjs";
@@ -141,11 +142,11 @@ export function resultsView(c) {
   const conditions=html`<section class="card">${cardTitle("Conditions de comparaison")}<dl class="key-values"><div><dt>${icon("server")}Machine</dt><dd>${c.host||"—"}</dd></div><div><dt>${icon("chip")}Architecture</dt><dd>${c.machine||"—"}</dd></div><div><dt>${icon("code")}Compilateur</dt><dd>${c.compiler||"—"}</dd></div><div><dt>${icon("bars")}Confirmation</dt><dd>${c.confirmation_repetitions||"—"} répétitions prévues</dd></div></dl><details><summary>Identité du protocole</summary><code class="break">${c.protocol_id||"—"}</code></details><p class="muted tiny">Les temps sont comparables pour la même cible, les mêmes entrées et le même protocole.</p></section>`;
   const code=c.downloads.code?html`<a href="${download("code")}">${icon("folder")}<span><strong>${baseline?"Projet initial confirmé":"Projet confirmé"}</strong><small>Archive du projet retenu</small></span>${icon("download")}</a>`:
     html`<div class="delivery-disabled">${icon("lock")}Aucun projet confirmé disponible</div>`;
-  const report=c.downloads.report?html`<a href="${download("report")}">${icon("file")}<span><strong>Rapport de campagne</strong><small>Constats et contexte de mesure</small></span>${icon("download")}</a>`:"";
+  const report=c.downloads.report?html`<a href="${download("report")}">${icon("file")}<span><strong>Rapport de fin</strong><small>Le rapport de cette page, au format Markdown</small></span>${icon("download")}</a>`:"";
   const csv=c.downloads.csv?html`<a href="${download("csv")}">${icon("bars")}<span><strong>Mesures CSV</strong><small>Essais, états et temps enregistrés</small></span>${icon("download")}</a>`:
     html`<p class="muted small">Consultez l’export Forest complet : plus de 3 000 essais.</p>`;
   const actions=html`${c.downloads.code?link(baseline?"Télécharger le code initial":"Télécharger le projet",download("code"),"download","primary"):""}${link("Examiner les variantes","#/mission/campaign/"+c.id,"code","secondary")}${link("Nouvelle mission","#/project/new","plus","ghost")}`;
-  return html`${heading("Votre résultat",c.name,badge(c.state))}${validation(c.execution_validation)}${confirmed?"":note(html`<strong>Aucun résultat final confirmé.</strong><p>Les essais restent consultables. Aucun gain ni code optimisé n’est annoncé.</p>`,"amber")}${stats}${resultCharts(c)}<div class="columns">${conditions}<section class="card">${cardTitle("Livrables")}<div class="download-list">${code}${report}${csv}</div></section></div><div class="action-bar">${actions}</div>`;
+  return html`${heading("Votre résultat",c.name,badge(c.state))}${validation(c.execution_validation)}${confirmed?"":note(html`<strong>Aucun résultat final confirmé.</strong><p>Les essais restent consultables. Aucun gain ni code optimisé n’est annoncé.</p>`,"amber")}${stats}${resultCharts(c)}${finalReport(c.final_report)}<div class="columns">${conditions}<section class="card">${cardTitle("Livrables")}<div class="download-list">${code}${report}${csv}</div></section></div><div class="action-bar">${actions}</div>`;
 }
 
 function historyPagination(page) {

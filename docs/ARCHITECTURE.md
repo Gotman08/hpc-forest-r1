@@ -11,7 +11,7 @@ archivées ne sont pas incluses dans la wheel.
 | Contrôle scientifique | `active_*.py`, dont `active_forest.py` et `active_settings.py` ; `mother*.py`, dont `mother_contract.py` | Décisions versionnées ; analyses et citations distinguées des mesures |
 | Configuration | `config.py`, `config_schema.py` | Valeurs par défaut et validation dans l'ordre historique ; le premier écart donne le message |
 | Évaluation | `evaluator.py`, `toolchain.py`, `submission.py` | Compilation, correction, mesure et exécutable exact |
-| Preuves | `registry.py`, `memory/`, `evolution_archive.py`, `reporting.py` | Registre transactionnel ; mémoire issue de ce registre ; rapports |
+| Preuves | `registry.py`, `memory/`, `evolution_archive.py`, `reporting.py`, `final_report.py` | Registre transactionnel ; mémoire issue de ce registre ; rapports ; gabarit du rapport de fin, rempli sans modèle |
 | Socle | `core.py`, `support/` | Erreurs, empreintes et identifiants ; petites opérations partagées par les autres modules |
 | I/O durable | `storage/`, verrou OS de `core.py` | Publication atomique, sauvegarde SQLite et restauration vérifiée |
 | Modèles | `codex_*.py`, `mailbox_wire.py`, `model_*.py`, `request_pool.py`, `ollama_backend.py`, `proposal_contract.py`, `source_request.py`, `backends.py` | Identité figée, requêtes et reçus ; aucune attribution de score par le modèle |
@@ -100,6 +100,20 @@ archivées ne sont pas incluses dans la wheel.
   le gabarit `` html`…` `` échappe chaque valeur interpolée, `render()` est la
   seule insertion de HTML et `trusted()` n'apparaît qu'aux emplacements que
   liste `tests/test_web_html.mjs`.
+- **Rapport de fin.** `final_report.py`, module pur du socle, porte le gabarit
+  fixe du rapport de fin de campagne. `fill` recopie dans des sections au
+  libellé figé les mesures, les décomptes, les durées et les identifiants
+  enregistrés ; `markdown` rend le gabarit rempli. Aucun modèle n'est appelé.
+  Le seul texte de modèle est cité tel que la campagne l'a enregistré (sujets
+  des arbres, proposition de la version retenue), borné et neutralisé pour
+  Markdown. `reporting.report` remplit le gabarit depuis le registre et écrit
+  `report/rapport.md`. `webapp/campaigns.py` le remplit depuis sa copie en
+  lecture seule, à chaque demande, pour la carte « Rapport de fin » de la page
+  de résultat et pour le téléchargement : l'application ne sert pas le fichier
+  du dossier de campagne. Les deux lecteurs partagent `outcome` (état affiché
+  et temps confirmés), `research_trees` (arbres dans l'ordre d'affichage) et la
+  requête `registry.COSTS` (décompte des tokens). `final-report.mjs` dispose les
+  blocs reçus sans rien calculer ni formuler.
 - **ROMEO.** `app_authorization.py` permet au worker natif de vérifier
   l'autorisation d'une mission de l'application contre son `launch.json` figé.
   Ce module du socle sert à `codex_process.py` : le cœur n'importe plus la
@@ -184,7 +198,7 @@ du paquet et vérifie les règles suivantes.
 
 | Couche | Contenu | Exemples |
 |---|---|---|
-| 0 | Socle : cœur, stockage, support, identité et exécution des modèles, formats d'échange, documentation, collecteurs de diagnostic | `core`, `storage/`, `support/`, `model_policy`, `mailbox_wire`, `proposal_contract`, `app_authorization` |
+| 0 | Socle : cœur, stockage, support, identité et exécution des modèles, formats d'échange, documentation, collecteurs de diagnostic, gabarit du rapport de fin | `core`, `storage/`, `support/`, `model_policy`, `mailbox_wire`, `proposal_contract`, `app_authorization`, `final_report` |
 | 1 | Réglages du mode actif, enregistrement de la forêt active, réglages de la forêt et de la mémoire | `active_settings`, `active_forest`, `forest`, `memory.contract` |
 | 2 | Contrats : schémas, prompts et validateurs, sans registre ni backend | `active_contract`, `mother_contract`, `integration_contract`, `observer_contract` |
 | 3 | Budgets et machine d'état de la forêt active ; le registre arrive en paramètre | `active_state`, `active_lifecycle`, `independent_budget`, `adaptive_budget` |

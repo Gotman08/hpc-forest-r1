@@ -11,12 +11,15 @@ import sqlite3
 from pathlib import Path
 
 from hpc_forest.search.diagnostics import diagnostics, trial_generator
+from hpc_forest.search.policy import label as search_label
 from hpc_forest.support.budgets import pipeline_complete
 from hpc_forest.support.spreadsheet import inert_row
 
 from ..active_forest import NAME as ACTIVE_FOREST
 from ..compatibility import historical_advisor
 from ..core import text_digest
+from ..final_report import PHASES, fill, markdown, outcome, research, research_trees
+from ..registry import COSTS
 from .paths import AppError, NotFound, contained, database_uri, relative_name
 from .store import Store
 
@@ -56,7 +59,7 @@ def _read(root: Path) -> dict:
             f"SELECT key,value FROM metadata WHERE key IN ({placeholders})", base)}
         epoch = metadata.get("current_epoch", 1)
         suffixes = ["forest_plan", ACTIVE_FOREST, "final_g_confirmation", "postprocess",
-                    "search_closed", "adaptive_budget", "pipeline_finished"]
+                    "search_closed", "adaptive_budget", "pipeline_finished", "confirmation_finished"]
         keys = [f"{name}:{epoch}" for name in suffixes]
         marks = ",".join("?" for _ in keys)
         metadata.update({r["key"].split(":")[0]: decoded(r["value"])
@@ -72,11 +75,21 @@ def _read(root: Path) -> dict:
             "SELECT experiment_id,phase,payload,created FROM evaluations "
             "WHERE epoch=? ORDER BY id DESC LIMIT 1000", (epoch,))]
         return {"metadata": metadata, "trials": trials[:3000], "trial_count": count,
-                "events": events, "evaluations": evaluations}
+                "events": events, "evaluations": evaluations, "costs": _costs(connection)}
     except sqlite3.DatabaseError as exc:
         raise AppError("Impossible de lire cette campagne Forest.") from exc
     finally:
         connection.close()
+
+
+def _costs(connection) -> dict | None:
+    """Token accounting in total and by phase; None for evidence without a readable slots table."""
+    def one(where="", args=()):
+        return dict(connection.execute(COSTS + where, args).fetchone())
+    try:
+        return {"total": one(), "phases": {phase: one(" WHERE phase=?", (phase,)) for phase in PHASES}}
+    except sqlite3.OperationalError:
+        return None
 
 
 def _trial(row: dict) -> dict:
@@ -106,9 +119,23 @@ def _values(value):
     return list(value.values()) if isinstance(value, dict) else value if isinstance(value, list) else []
 
 
-def _research(trial: dict) -> bool:
-    return (trial["phase"] == "search" and trial["kind"] != "intermediate_integration"
-            and trial["role"] != "G")
+def _facts(name: str, data: dict) -> dict:
+    """The recorded facts that final_report.fill() copies into the end-of-campaign report."""
+    m = data["metadata"]
+    config = m.get("config") or {}
+    trials = [_trial(row) for row in data["trials"]]
+    return {
+        "name": name, "status": m.get("status", "unknown"), "epoch": m.get("current_epoch", 1),
+        "protocol_id": m.get("protocol_id"), "config": config, "identity": m.get("identity") or {},
+        "search_policy": search_label(config), "best_confirmed": m.get("best_confirmed"),
+        "final_g": m.get("final_g_confirmation"), "postprocess": m.get("postprocess"),
+        "trees": research_trees(m.get("forest_plan"), (m.get(ACTIVE_FOREST) or {}).get("children"),
+                                trials),
+        "trials": trials, "trial_count": data["trial_count"], "costs": data["costs"],
+        "timing": {"started": m.get("started"), "search_finished": m.get("search_closed"),
+                   "finished": m.get("confirmation_finished") or m.get("pipeline_finished"),
+                   "target_seconds": (config.get("budget") or {}).get("wall_seconds")},
+    }
 
 
 class Campaigns:
@@ -135,39 +162,18 @@ class Campaigns:
         m = data["metadata"]
         config = m.get("config") or {}
         epoch = m.get("current_epoch", 1)
-        best = m.get("best_confirmed")
-        if best and (best.get("epoch") != epoch
-                     or best.get("protocol_id") != m.get("protocol_id")):
-            best = None
-        # Protocol 2 records its decision statistic (medians) beside the historical means.
-        reference = number(best.get("reference_median_seconds", best.get("reference_seconds"))) if best else None
-        optimized = number(best.get("median_seconds", best.get("mean_seconds"))) if best else None
-        confirmed = bool(reference and optimized and reference > 0 and optimized > 0)
-        if not confirmed:
-            best, reference, optimized = None, None, None
-        raw_state = m.get("status", "unknown")
-        active_state = {
-            "running": "running", "searching": "running", "initialized": "initialized",
-            "checkpointed": "checkpointed", "failed": "failed",
-            "confirming": "confirming", "postprocessing": "confirming",
-        }.get(raw_state)
-        state = active_state or (
-            ("no_gain" if best.get("is_baseline") or optimized >= reference else "confirmed")
-            if best else "unconfirmed")
-        trials = [_trial(row) for row in data["trials"]]
+        facts = _facts(record["name"], data)
+        raw_state = facts["status"]
+        decided = outcome(raw_state, facts["best_confirmed"], epoch, facts["protocol_id"])
+        best, reference, optimized, state = (
+            decided[key] for key in ("best", "reference_seconds", "seconds", "state"))
+        confirmed = best is not None
+        trials = facts["trials"]
         active = m.get(ACTIVE_FOREST) or {}
-        plan = m.get("forest_plan") or {}
-        children = list(plan.get("children") or [])
-        children += [item for item in _values(active.get("children"))
-                     if item.get("kind") != "intermediate_integration"]
-        roles = [item["role"] for item in children]
-        roles += [row["role"] for row in trials
-                  if _research(row) and row["role"] not in roles]
-        roles = list(dict.fromkeys(roles))
         trees = []
-        for index, role in enumerate(roles):
-            child = next((item for item in children if item["role"] == role), {})
-            nodes = [trial for trial in trials if trial["role"] == role and _research(trial)]
+        for index, child in enumerate(facts["trees"]):
+            role = child["role"]
+            nodes = [trial for trial in trials if trial["role"] == role and research(trial)]
             trees.append({
                 "id": role, "index": index, "subject": child.get("subject", role),
                 "objective": child.get("objective", ""), "nodes": nodes,
@@ -209,7 +215,7 @@ class Campaigns:
             "pipeline_complete": complete,
             "trees": trees, "trial_count": data["trial_count"],
             "truncated": data["trial_count"] > len(trials),
-            "integrations": [t for t in trials if not _research(t)],
+            "integrations": [t for t in trials if not research(t)],
             "analyses": analyses, "decisions": decisions,
             "analyst_mode": (config.get("forest", {}).get("active") or {}).get("mode", "off"),
             "closure": (active.get("lifecycle") or {}).get("closing"),
@@ -217,10 +223,12 @@ class Campaigns:
             "search_stop_reason": postprocess.get("search_stop_reason"),
             "budget": m.get("adaptive_budget"),
             "events": [{**row, "payload": decoded(row["payload"], {})} for row in data["events"]],
+            # The page shows the report; its list of trials stays in the downloaded file.
+            "final_report": fill(facts, annex=False),
             "downloads": {
                 "code": confirmed and complete
                     and (Path(record["source_root"]) / "submission.zip").is_file(),
-                "report": (Path(record["source_root"]) / "report/rapport.md").is_file(),
+                "report": True,
                 "csv": data["trial_count"] <= len(trials),
             },
         }
@@ -292,10 +300,15 @@ class Campaigns:
 
     def download(self, identifier: str, kind: str) -> Path:
         snapshot = self.snapshot(identifier)
-        names = {"code": "submission.zip", "report": "report/rapport.md"}
+        names = {"code": "submission.zip"}
         if kind not in names or not snapshot["downloads"].get(kind):
             raise AppError("Ce livrable n'est pas disponible ou n'a pas été confirmé.")
         return contained(self.root(identifier), names[kind])
+
+    def report(self, identifier: str) -> str:
+        """The end-of-campaign report as Markdown, filled from the evidence as it is now."""
+        record = self.store.get(identifier, "campaign")
+        return markdown(fill(_facts(record["name"], _read(Path(record["source_root"])))))
 
     def csv(self, identifier: str) -> str:
         data = _read(self.root(identifier))

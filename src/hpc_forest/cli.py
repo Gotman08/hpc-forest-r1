@@ -15,6 +15,8 @@ from .controller import Controller, create_workspace
 from .core import ForestError, atomic_json
 from .forest import model_selected
 from .knowledge import Knowledge, serve_mcp
+from .launch_floor import measure as measure_floor
+from .launch_floor import render as render_floor
 from .model_skills import policy as skills_policy
 from .pilot import execute, prepare
 from .registry import Registry
@@ -151,6 +153,15 @@ def parser():
     pilot.add_argument("--run", action="store_true")
     pilot_run = sub.add_parser("pilot-run", help="Run/resume a previously saved pilot plan")
     pilot_run.add_argument("plan", type=Path)
+    floor = sub.add_parser("plancher", help="Time the benchmark command with an empty program: the launch floor")
+    floor.add_argument("project", type=Path, help="Project folder, as the build and benchmark commands see it")
+    floor.add_argument("--build", required=True, help="Build command, run with bash in a copy of the project")
+    floor.add_argument("--benchmark", required=True, help="Benchmark command, unchanged from the contract")
+    floor.add_argument("--binary", help="Executable path in the project (default: read from --benchmark)")
+    floor.add_argument("--candidate", action="append", default=[], metavar="NAME=FOLDER",
+                       help="Another project folder to time against the floor, such as a delivered program")
+    floor.add_argument("--rounds", type=int, default=21)
+    floor.add_argument("--json", type=Path, help="Also write the full result as JSON")
     return p
 
 
@@ -362,6 +373,21 @@ def _pilot_run(args) -> int:
     return 0
 
 
+def _floor(args) -> int:
+    candidates = {}
+    for item in args.candidate:
+        name, sep, folder = item.partition("=")
+        if not sep or not name or not folder or name in candidates or name in {"reference", "floor"}:
+            raise ForestError("--candidate takes NAME=FOLDER with a new name other than reference and floor")
+        candidates[name] = Path(folder)
+    result = measure_floor(args.project, build_command=args.build, benchmark_command=args.benchmark,
+                     binary=args.binary, candidates=candidates, rounds=args.rounds)
+    if args.json:
+        atomic_json(args.json, result)
+    print(render_floor(result))
+    return 0
+
+
 # Parser order. Handlers resolve Controller, create_workspace and the other collaborators
 # as module globals when they run, so replacing them on this module reaches every command.
 COMMANDS = {"doctor": _doctor, "init": _init, "run": _run, "status": _campaign("status"),
@@ -369,7 +395,7 @@ COMMANDS = {"doctor": _doctor, "init": _init, "run": _run, "status": _campaign("
             "report": _report, "observe": _observe, "observe-run": _observe,
             "reliability": _reliability, "reliability-plan": _reliability_plan,
             "package": _package, "docs": _docs, "mcp": _mcp, "demo": _demo,
-            "pilot": _pilot, "pilot-run": _pilot_run}
+            "pilot": _pilot, "pilot-run": _pilot_run, "plancher": _floor}
 
 
 def main(argv=None) -> int:

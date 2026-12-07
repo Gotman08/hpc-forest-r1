@@ -15,6 +15,14 @@
   d'abord le plus grand gain attendu. Textes écrits pour Forest, sans copie
   d'un document tiers. L'empreinte du paquet de skills change : une campagne
   préparée avant ce changement se reprend avec l'ancien moteur.
+- `hpc-forest-r1 plancher` mesure le plancher de lancement d'une tâche : la
+  même commande de mesure, avec un programme C vide à la place de
+  l'exécutable, entrelacée avec la référence et d'éventuels candidats. Il
+  donne le plafond de la référence (gain si le calcul devenait gratuit), la
+  part du plancher dans chaque temps et prévient quand une tâche plafonne
+  sous x20 ou qu'un candidat est à moins de x2 du plancher. À lancer sur le
+  nœud de mesure avant une étude.
+
 - Rapport de fin : une section « Fiabilité des mesures » rapporte la remesure
   des essais qui annoncent le gain minimal pendant la recherche (réglage,
   nombre d'essais remesurés, gain gardé, gain moyen au tri puis après

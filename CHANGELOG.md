@@ -57,7 +57,7 @@
   atteint le gain minimal, comme une promotion finale. Le rapport compte les gains
   de recherche rejetés par cette remesure. Le G final est la base finale : la
   dernière greffe gardée, sinon la base initiale ; une tentative rejetée ne part
-  plus en confirmation obligatoire. Voir
+  plus en confirmation obligatoire, ni dans le plan de confirmation. Voir
   [la variante](docs/variantes/best-graft-integration-v1.md).
 - Exemple CUDA : `pilot.py` remplaçait `Evaluator` dans `hpc_forest.controller`,
   que le contrôleur n'utilise plus depuis le 25 octobre 2026. Une campagne

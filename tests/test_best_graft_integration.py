@@ -632,7 +632,11 @@ def test_greedy_grafts_keep_only_measured_gains_and_confirm_the_last_g(tmp_path,
         controller.confirm()
         final = controller.status()["final_g_confirmation"]
         assert final["status"] == "confirmed" and final["experiment_id"] == first["mission_id"]
-        assert first["mission_id"] in [candidate["id"] for candidate in db.get("confirmation_plan:1")]
+        plan = [candidate["id"] for candidate in db.get("confirmation_plan:1")]
+        # The rejected graft is the fastest on its search samples; it never reopens its verdict at
+        # the confirmation, so it cannot be retained over the kept graft.
+        assert first["mission_id"] in plan and third["mission_id"] not in plan
+        assert db.get("best_confirmed")["experiment_id"] != third["mission_id"]
         valid = [row for row in db.evaluations("confirmation", 1) if row["outcome"]["correct"] is True]
         _, winner, _ = select_confirmed_program(valid, baseline_experiment(1), controller.config)
         assert db.get("best_confirmed")["experiment_id"] in {winner["experiment_id"], baseline_experiment(1)}

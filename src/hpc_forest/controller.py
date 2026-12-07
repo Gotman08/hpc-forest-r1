@@ -28,7 +28,7 @@ from .adaptive_budget import (
     record_timing,
 )
 from .backends import DEADLINE_NOT_STARTED, CodexBackend, RecipeBackend
-from .completion import finalize
+from .completion import finalize, unkept_grafts
 from .config import load_config, validate
 from .control_versions import contracts as control_contracts
 from .control_versions import verify as verify_control_contracts
@@ -848,9 +848,12 @@ class Controller:
             if candidates is None:
                 candidates = [{"id": baseline_id, "commit": epoch["base_commit"], "baseline": True}]
                 seen = {epoch["base_commit"]}
+                # A graft that the paired remeasure did not keep is not a finalist.
+                unkept = unkept_grafts(self.db, epoch["id"])
                 for candidate in self.db.archive(epoch["id"]):
                     if (
                         candidate["commit"] not in seen
+                        and candidate["id"] not in unkept
                         and len(candidates) < self.config["budget"]["confirmation_slots"]
                     ):
                         candidates.append(

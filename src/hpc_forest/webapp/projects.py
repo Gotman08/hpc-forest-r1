@@ -15,6 +15,8 @@ from pathlib import Path
 from hpc_forest.search.policy import settings as search_settings
 
 from ..compatibility import RETIRED_SETTINGS, RETIREMENT_MESSAGE, require_current, without_retired
+from ..config import DEFAULT as CONFIG_DEFAULT
+from ..config import MAX_SEED
 from ..core import ForestError, InfrastructureError
 from ..evolution_archive import settings as evolution_settings
 from ..execution_validation import requirements
@@ -38,8 +40,11 @@ CONTRACT_FIELDS = {
     "build_command", "test_command", "benchmark_command", "expected_result",
     "editable_paths", "target", "duration_minutes", "statement",
     "model", "reasoning_effort", "search", "generator_pool", "evolution",
-    "execution_validation", "target_description",
+    "execution_validation", "target_description", "seed",
+    "holdout_benchmark_command", "tuned_build_command",
 }
+# A contract without a seed keeps the historical campaign seed.
+DEFAULT_SEED = CONFIG_DEFAULT["seed"]
 
 
 def unpack(files: list[tuple[str, bytes]]) -> tuple[list[tuple[str, bytes]], int]:
@@ -125,6 +130,7 @@ def infer_contract(files: list[tuple[str, bytes]]) -> dict:
         "model": MODEL, "reasoning_effort": EFFORT,
         "search": search_settings({}), "generator_pool": [],
         "evolution": evolution_settings({"evolution": {"enabled": True}}),
+        "seed": DEFAULT_SEED, "holdout_benchmark_command": "", "tuned_build_command": "",
     }
 
 
@@ -135,7 +141,8 @@ def validate_contract(value: dict) -> dict:
         except ForestError as exc:
             raise AppError(str(exc)) from exc
         value = {"model": MODEL, "reasoning_effort": EFFORT, "search": {}, "generator_pool": [], "evolution": {},
-                 "execution_validation": None, "target_description": "", **value}
+                 "execution_validation": None, "target_description": "", "seed": DEFAULT_SEED,
+                 "holdout_benchmark_command": "", "tuned_build_command": "", **value}
     if not isinstance(value, dict) or set(value) != CONTRACT_FIELDS:
         raise AppError("Le contrat contient des champs manquants ou non reconnus.")
     try:
@@ -149,16 +156,23 @@ def validate_contract(value: dict) -> dict:
         raise AppError("Choisissez un modèle et un effort compatibles.") from exc
     except ForestError as exc:
         raise AppError("Paramètres de recherche invalides : " + str(exc)) from exc
-    for key in ("build_command", "test_command", "benchmark_command", "expected_result", "statement", "target_description"):
+    for key in ("build_command", "test_command", "benchmark_command", "expected_result", "statement",
+                "target_description", "holdout_benchmark_command", "tuned_build_command"):
         if not isinstance(value[key], str) or len(value[key]) > (30000 if key == "statement" else 6000):
             raise AppError("Un champ du contrat est invalide ou trop long.")
-    for key in ("build_command", "test_command", "benchmark_command"):
+    for key in ("build_command", "test_command", "benchmark_command", "holdout_benchmark_command",
+                "tuned_build_command"):
         try:
             for line in value[key].splitlines():
                 if line.strip():
                     shlex.split(line)
         except ValueError as exc:
             raise AppError("Une commande contient des guillemets non fermés.") from exc
+    holdout = value["holdout_benchmark_command"]
+    if holdout.strip() and shlex.split(holdout)[:1] != shlex.split(value["benchmark_command"])[:1]:
+        raise AppError("La charge réservée doit lancer le même exécutable que la commande à mesurer.")
+    if type(value["seed"]) is not int or not 0 <= value["seed"] <= MAX_SEED:
+        raise AppError("La graine doit être un entier entre 0 et 1 000 000 000.")
     minutes = value["duration_minutes"]
     if type(minutes) is not int or not 1 <= minutes <= 1440:
         raise AppError("La durée doit être comprise entre 1 et 1 440 minutes.")
@@ -203,7 +217,9 @@ def missing_fields(contract: dict, inventory: list[dict]) -> list[dict]:
 def project_view(record: dict) -> dict:
     record = {**record, "contract": {"model": MODEL, "reasoning_effort": EFFORT,
                                     "search": search_settings({}), "generator_pool": [],
-                                    "evolution": evolution_settings({}), **record["contract"]}}
+                                    "evolution": evolution_settings({}), "seed": DEFAULT_SEED,
+                                    "holdout_benchmark_command": "", "tuned_build_command": "",
+                                    **record["contract"]}}
     missing = missing_fields(record["contract"], record["files"])
     if RETIRED_SETTINGS.intersection(record["contract"]):
         missing.append({"field": "migration", "label": RETIREMENT_MESSAGE})

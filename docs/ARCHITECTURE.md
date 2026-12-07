@@ -231,6 +231,30 @@ sans version garde le protocole 1, y compris à la reprise.
   vainqueur et la référence sont remesurés en série entrelacée neuve ; la
   promotion exige une borne basse bootstrap à 95 % du gain au moins égale à
   `minimum_gain`. La série et sa décision sont durables.
+- **Remesure en recherche.** Trois échantillons trient chaque candidat. Si sa
+  médiane annonce un gain d'au moins `minimum_gain` sur la référence de
+  l'époque, il reçoit `protocol.search_remeasure` échantillons neufs (3 par
+  défaut, 0 la désactive), chacun alterné avec un échantillon de la référence
+  inchangée, compilée une fois par époque. Sa récompense d'arbre vient de ces
+  échantillons neufs seuls, rapportés à la médiane de la référence du même
+  créneau. Le tri a choisi le candidat sur ses premiers échantillons : les
+  réutiliser ferait remonter un gain chanceux dans AB-MCTS, qui ne modélise pas
+  le bruit de mesure. Le champ `search_remeasure` du résultat garde le tri, la
+  série, le gain, ses bornes bootstrap à 95 % et la dérive de la référence. Une
+  exécution ratée du candidat vaut 0, une exécution ratée de la référence est
+  une panne. Une configuration figée sans `search_remeasure` n'en fait aucune.
+- **Charges réservées.** `protocol.holdout_benchmarks` liste jusqu'à 4
+  commandes de mesure qu'aucun échantillon de recherche n'utilise, par exemple
+  une autre taille d'entrée. La remesure finale les chronomètre aussi, en série
+  entrelacée, et compare leurs sorties à celles de la référence. Un vainqueur
+  qui échoue sur une charge réservée, ou dont la borne haute du gain y est
+  négative (ralentissement significatif), n'est pas promu. Une charge coupée
+  par l'échéance ne décide rien.
+- **Référence optimisée.** `protocol.tuned_reference_build` compile la
+  référence inchangée avec une autre commande, par exemple de meilleures
+  options de compilation. La remesure finale l'entrelace avec la référence et
+  le vainqueur et enregistre, sous `tuned_reference`, son propre gain et celui
+  du vainqueur contre elle. La promotion n'en dépend pas.
 - **Calme.** Les compilations de développement attendent le verrou de la cible :
   aucune ne tourne pendant une mesure.
 - **Confirmation cachée.** Les graines de confirmation du vérificateur par défaut

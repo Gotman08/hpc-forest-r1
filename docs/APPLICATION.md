@@ -222,6 +222,17 @@ benchmark complète, shell et démarrage du programme compris, mais exclut le
 démarrage de l'adaptateur Python. Ce n'est pas automatiquement le temps d'un
 noyau CUDA seul. Référence et candidats partagent le contrat et la machine.
 
+Trois champs facultatifs du contrat, lus par l'API (`PUT` du projet), servent
+la fiabilité des mesures. `seed` fixe la graine de la campagne (entier de 0 à
+1 000 000 000, 23 par défaut) ; elle est gelée dans le lancement, ce qui permet
+de répéter une mission sous plusieurs graines. `holdout_benchmark_command` est
+une charge réservée : une commande qui lance le même exécutable sur une autre
+entrée, jamais chronométrée pendant la recherche. La confirmation finale la
+mesure, et un vainqueur qui y échoue ou y ralentit significativement n'est pas
+promu. `tuned_build_command` compile l'original avec des options plus fortes,
+par exemple `-O3 -march=native` ; la confirmation finale rapporte aussi le gain
+du vainqueur contre cette référence, sans changer la décision de promotion.
+
 Un projet à plusieurs modules peut conserver ses fichiers de configuration,
 ses bibliothèques intégrées et son système de compilation. Les dépendances
 externes doivent être disponibles sur la cible ou construites par la commande

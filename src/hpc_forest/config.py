@@ -37,6 +37,9 @@ from .support.budgets import (
 from .support.protocol import CURRENT as PROTOCOL_VERSION
 from .support.validation import require_integer
 
+# Every campaign seed stays far below 2**31: the code adds small epoch and tree offsets.
+MAX_SEED = 1_000_000_000
+
 DEFAULT = {
     "problem": "matmul",
     "method": "H",
@@ -71,6 +74,8 @@ DEFAULT = {
         "benchmark": ["{binary}", "256", "17", "4"],
         "repetitions": 3,
         "confirmation_repetitions": 5,
+        # Protocol 2: fresh interleaved pairs for a search candidate claiming minimum_gain.
+        "search_remeasure": 3,
         "warmups": 1,
         "timeout_seconds": 30,
         "build_timeout_seconds": 120,
@@ -169,6 +174,7 @@ def validate(c: dict) -> None:
     check(c, "protocol", "schedule")
     _integrations(c)
     check(c, "commands", "minimum_gain")
+    require_integer(c.get("seed"), "seed", maximum=MAX_SEED)
 
 
 def _generators(c: dict) -> None:

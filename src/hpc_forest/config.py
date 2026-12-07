@@ -159,6 +159,7 @@ def validate(c: dict) -> None:
 
     validate_active(c)
     _harness(c)
+    validate_source_guard(c)
     check(c, "problem", "method", "backend")
     _ollama(c)
     check(c, "roles", "budget")
@@ -168,7 +169,6 @@ def validate(c: dict) -> None:
     check(c, "protocol", "schedule")
     _integrations(c)
     check(c, "commands", "minimum_gain")
-    validate_source_guard(c)
 
 
 def _generators(c: dict) -> None:

@@ -217,6 +217,7 @@ class Evaluator:
     def _build(self, experiment: str, epoch: int, worktree: Path, commit: str, phase: str):
         verify_protected(self.root / "trusted", self.manifest)
         ensure_clean(worktree, commit)
+        repository = worktree  # The Git worktree; protocol 2 then builds from an export.
         tree_hash = git(worktree, "rev-parse", "HEAD^{tree}")
         cache_key = evaluation_cache_key(tree_hash, self.protocol_id, epoch)
         outcome = Outcome("pending", commit=commit, tree_hash=tree_hash, cache_key=cache_key)
@@ -226,7 +227,6 @@ class Evaluator:
         logs.mkdir(parents=True, exist_ok=False)
         build = self.root / "builds" / f"e{epoch}" / experiment / phase / attempt
         build.mkdir(parents=True, exist_ok=True)
-        repository = worktree
         if v2(self.config):
             # Protocol 2 builds and runs an export of the exact commit: files that
             # .gitignore hides in the worktree never reach the evaluated binary.
@@ -606,6 +606,7 @@ class Evaluator:
                         break
                     self._sample(item, i)
                 self._record_rusage(item)
+                self._guard_floor(item)
                 if v2(self.config):
                     self._settle_search_outputs(item, epoch, reference_output)
                     if worktree_changed(worktree, commit):
@@ -613,7 +614,6 @@ class Evaluator:
                                               "The candidate modified its source tree during evaluation")
                 else:
                     ensure_clean(worktree, commit)
-                self._guard_floor(item)
                 return self._finalize(item[0], baseline)
             finally:
                 verify_protected(self.root / "trusted", self.manifest)

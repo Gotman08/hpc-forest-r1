@@ -175,6 +175,27 @@ def test_no_difference_is_not_decided_and_report_is_french():
     assert "| a | ref | 4 / 4 |" in text
 
 
+def test_one_pair_per_case_gives_no_interval_and_no_verdict():
+    """Pilot v2 (2026-12-07): one pair per case collapsed the bootstrap, which decided with p = 1."""
+    values = {("a", "ref", 1): 3.88, ("a", "ctl", 1): 3.66, ("b", "ref", 1): 150.0, ("b", "ctl", 1): 283.7}
+    analysis = ablation.analyse(run_doc(values))
+    pooled = analysis["contrasts"]["complete_pairs"][0]["pooled"]
+    assert pooled["pairs"] == 2 and pooled["interval"] is None
+    assert pooled["test"]["p_value"] == 1.0 and pooled["verdict"] == "not_decided"
+    text = ablation.render(analysis)
+    assert "p < 0,05" in text and "| a | ref | 1 / 1 |" in text and text.count("| 10 |") == 4
+
+
+def test_an_interval_above_one_needs_a_significant_test():
+    values = {}
+    for replicate, (ref, ctl) in enumerate(((2.0, 1.0), (2.4, 1.1), (3.0, 1.2)), start=1):
+        values["a", "ref", replicate], values["a", "ctl", replicate] = ref, ctl
+    pooled = ablation.analyse(run_doc(values))["contrasts"]["complete_pairs"][0]["pooled"]
+    # Three positive log ratios: the interval lies above 1, but the exact test gives 2 / 8.
+    assert pooled["interval"][0] > 1 and math.isclose(pooled["test"]["p_value"], 0.25)
+    assert pooled["verdict"] == "not_decided"
+
+
 def test_collect_reads_a_confirmed_campaign_and_checks_its_identity(config, tmp_path, need_compiler):
     # A real recipe campaign: build, tests, search and confirmation, no model call.
     config["target_id"] = str(tmp_path)

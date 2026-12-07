@@ -369,6 +369,10 @@ PREREGISTRATION = {
     "test": "two-sided paired sign-flip test on log ratios, exact up to 20 pairs",
     "verdict": "reference better if the interval lies above 1, control better if below 1, "
                "otherwise not decided; a decided difference below minimum_gain is reported as such",
+    "amendment": "2026-12-07, after the cancelled pilot v2 and before any v3 result: a verdict also "
+                 "needs the paired test below 1 - confidence; with no case holding two pairs there "
+                 "is no interval. The pilot had one pair per case: the bootstrap collapsed to the "
+                 "point estimate and decided with p = 1.",
     "missing": "an infrastructure failure keeps an absent score (AGENTS.md); primary analysis on "
                "complete pairs; sensitivity analysis scores an absent run as 1.0 (no delivered gain)",
 }
@@ -444,8 +448,11 @@ def _percentile(sorted_values: list[float], q: float) -> float:
 
 
 def _bootstrap(groups: list[list[float]], statistic, settings: dict, salt: str):
-    """Percentile interval; every group is resampled with replacement within itself."""
-    if sum(len(g) for g in groups) < 2 or any(not g for g in groups):
+    """Percentile interval; every group is resampled with replacement within itself.
+
+    A group of one pair resamples to itself: without a group of two pairs the interval
+    would collapse to the point estimate, so there is none."""
+    if any(not g for g in groups) or max((len(g) for g in groups), default=0) < 2:
         return None
     rng = random.Random(f"{settings['bootstrap_seed']}:{salt}")
     draws = sorted(statistic([[rng.choice(g) for _ in g] for g in groups])
@@ -480,9 +487,11 @@ def _sign_flip(groups: list[list[float]], settings: dict, salt: str) -> dict:
     return {"p_value": (extreme + 1) / (draws + 1), "method": "monte-carlo", "assignments": draws}
 
 
-def _verdict(interval, minimum_gain: float) -> str:
-    if interval is None:
+def _verdict(interval, test, settings: dict) -> str:
+    """Decided only when the interval excludes 1 and the paired test rejects at the same level."""
+    if interval is None or test is None or test["p_value"] >= 1 - settings["confidence"]:
         return "not_decided"
+    minimum_gain = settings["minimum_gain"]
     low, high = interval
     if low > 1:
         return "reference_better" if low >= 1 + minimum_gain else "reference_better_below_minimum_gain"
@@ -521,7 +530,7 @@ def _contrast(runs, spec, cases, reference, control, intention_to_treat) -> dict
         pooled.update(ratio=math.exp(_pooled(groups)),
                       interval=[math.exp(v) for v in interval] if interval else None,
                       test=_sign_flip(groups, settings, f"{reference}:{control}:{intention_to_treat}"))
-    pooled["verdict"] = _verdict(pooled["interval"], settings["minimum_gain"])
+    pooled["verdict"] = _verdict(pooled["interval"], pooled["test"], settings)
     return {"reference": reference, "control": control, "per_case": per_case, "pooled": pooled}
 
 
@@ -582,6 +591,10 @@ def _x(value, digits=2):
     return "—" if value is None else f"{value:.{digits}f}".replace(".", ",") + "×"
 
 
+def _number(value):
+    return "—" if value is None else f"{value:g}".replace(".", ",")
+
+
 def _ci(interval):
     return "—" if not interval else f"[{_x(interval[0])} ; {_x(interval[1])}]"
 
@@ -629,7 +642,7 @@ def render(analysis: dict) -> str:
         lines.append(f"| {cell['case']} | {cell['arm']} | {cell['measured']} / {cell['planned']} "
                      f"| {_x(cell['geometric_mean'])} | {_ci(cell['interval'])} | {_x(cell['minimum'])} "
                      f"| {_x(cell['maximum'])} | {cell['improved']} / {cell['planned']} {_pct(cell['improved_interval'])} "
-                     f"| {'—' if cell['median_trials'] is None else cell['median_trials']} |")
+                     f"| {_number(cell['median_trials'])} |")
     for mode, title in (("complete_pairs", "Comparaisons appariées, paires complètes"),
                         ("absent_as_no_gain", "Sensibilité : recherche absente comptée sans gain (1,00×)")):
         lines += ["", f"## {title}", "",
@@ -656,7 +669,9 @@ def render(analysis: dict) -> str:
               "- Les trois politiques d'un bloc partagent la tâche, la graine TreeQuest et la vague de "
               "lancement. La variation entre répétitions vient surtout du modèle.",
               "- Les intervalles bootstrap à percentiles sont étroits à tort avec cinq paires par tâche. "
-              "Le test de signes apparié exact ne suppose aucune loi.",
+              "Le test de signes apparié exact ne suppose aucune loi. Un verdict exige les deux : "
+              f"l'intervalle exclut 1 et p < {_number(round(1 - analysis['confidence'], 6))}. "
+              "Une tâche à une seule paire n'apporte aucune variation au bootstrap.",
               "- Une panne d'infrastructure garde un score absent. Le tableau de sensibilité la compte "
               "comme une recherche sans gain.",
               "- Le résultat vaut pour ces tâches, ce modèle, cet effort et cette durée. Il ne dit rien "

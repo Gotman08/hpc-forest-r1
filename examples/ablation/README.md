@@ -24,6 +24,9 @@ ne les avait comparés à AB-MCTS-A.
 - Analyse préenregistrée (`PREREGISTRATION` dans `src/hpc_forest/webapp/ablation.py`) :
   rapport des moyennes géométriques par paire de bras, intervalle bootstrap à 95 % (paires
   rééchantillonnées dans chaque tâche), test apparié exact de changement de signe.
+  Un verdict exige les deux : l'intervalle exclut 1 et p < 0,05. Amendement du 7 décembre,
+  après le pilote v2 annulé : avec une seule paire par tâche, le bootstrap se réduisait à
+  l'estimation ponctuelle et tranchait avec p = 1.
   Une panne garde un score absent. Une analyse de sensibilité compte une recherche absente
   comme une recherche sans gain.
 

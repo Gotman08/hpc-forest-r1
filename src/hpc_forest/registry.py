@@ -10,7 +10,8 @@ from hpc_forest.memory.contract import guided
 
 from .adaptive_budget import admission_deadline, forecast
 from .core import BudgetExhausted, ForestError, canonical
-from .forest import forest_plan, model_selected, pairwise_mother, research_roles
+from .forest import best_graft_mother, forest_plan, model_selected, pairwise_mother, research_roles
+from .independent_budget import graft_steps
 from .integration_contract import limits
 from .storage.sqlite import backup_database
 from .support.budgets import (
@@ -178,6 +179,10 @@ class Registry:
                 expected = f"{scope}merge:{count + 1}"
                 if purpose != expected:
                     raise ForestError("Pairwise integration reservations must follow their recorded sequence")
+            if phase == "postprocess" and best_graft_mother(c):
+                limit = graft_steps(c, len(research_roles(self)))["limit"]
+                if purpose != f"{scope}graft:{count + 1}":
+                    raise ForestError("Best-graft integration reservations must follow their recorded sequence")
             if phase == "postprocess" and guided(c):
                 bounds = limits(c, len(research_roles(self)))
                 limit = bounds["postprocess_slots"]

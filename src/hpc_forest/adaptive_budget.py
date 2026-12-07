@@ -8,8 +8,14 @@ import time
 from statistics import median
 
 from .core import BudgetExhausted, ForestError
-from .forest import model_selected, pairwise_mother, persistent_mother, research_roles
-from .independent_budget import forecast_independent
+from .forest import (
+    best_graft_mother,
+    model_selected,
+    pairwise_mother,
+    persistent_mother,
+    research_roles,
+)
+from .independent_budget import forecast_independent, graft_steps
 from .support.budgets import adaptive, mandatory_final_g, search_deadline
 from .support.validation import require_finite_number
 
@@ -91,7 +97,13 @@ def forecast(db, roles=(), *, now: float | None = None) -> dict:
     ]))
     archive = max(history.get("archive", [5.0]))
     integration_steps = max(1, len(research_roles(db)) - 1) if pairwise_mother(config) else 1
-    integration = (integration_steps * mission("G") if persistent else
+    remeasure = 0.0
+    if best_graft_mother(config):
+        integration_steps = graft_steps(config, len(research_roles(db)))["reserved"]
+        # Each graft is measured again with its base, as a final promotion would be.
+        remeasure = estimate(history["graft_remeasure"]) if history.get("graft_remeasure") else (
+            2 * baseline * max(1, protocol["confirmation_repetitions"] / protocol["repetitions"]))
+    integration = (integration_steps * (mission("G") + remeasure) if persistent else
         max(history.get("postprocess", [mother + mission("G")])))
     safety = settings.get("reserve_safety_factor", 1.25)
     reserve = safety * (integration + confirmation + archive) + 10

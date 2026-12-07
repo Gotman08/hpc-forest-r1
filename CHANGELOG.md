@@ -39,6 +39,14 @@
   compilée avec de meilleures options. L'application expose ces réglages par
   trois champs de contrat : `seed` (0 à 1 000 000 000, 23 par défaut, gelé dans
   le lancement), `holdout_benchmark_command` et `tuned_build_command`.
+- Assemblage final `best-graft-v1` (facultatif, `forest.integration`) : greffes
+  ciblées sur le meilleur programme correct mesuré, une idée par étape, reprises
+  de la branche `exp/best-graft-integration-v1`. Chaque greffe plus rapide sur ses
+  échantillons de recherche est remesurée contre la base en série neuve et
+  entrelacée, et n'est gardée que si la borne basse bootstrap à 95 % de son gain
+  atteint le gain minimal, comme une promotion finale. Le rapport compte les gains
+  de recherche rejetés par cette remesure. Voir
+  [la variante](docs/variantes/best-graft-integration-v1.md).
 - Exemple CUDA : `pilot.py` remplaçait `Evaluator` dans `hpc_forest.controller`,
   que le contrôleur n'utilise plus depuis le 25 octobre 2026. Une campagne
   préparée depuis classait donc ses candidats sur la durée totale du processus

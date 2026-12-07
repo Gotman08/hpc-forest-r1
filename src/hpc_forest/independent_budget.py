@@ -75,12 +75,30 @@ def forecast_independent(db, roles=(), *, now=None):
         # Compilation and correctness happen once, rather than once per timing repeat.
         return max(0, work - benchmark) + benchmark * ratio
 
+    def generations(names):
+        return [v for name in names for v in history.get("generation:" + name, [])[-5:]]
+
+    # Before any final G turn, the closest measured sample of a Mother code turn on combined
+    # programs is an intermediate integration of the search. Without one, a research generation
+    # of the same model on the same target bounds it from below, never under the initial
+    # guess: a final turn reads and combines several programs. On four 30-minute ROMEO
+    # missions the initial guess alone forecast 124 s per G turn while real turns took 100 to
+    # 1160 s, and the campaigns overran their target by up to 18 minutes.
+    intermediate = generations(c["role"] for c in children(db, epoch)
+                               if c.get("kind") == "intermediate_integration")
+    research = generations(research_roles(db))
     if history.get("generation:G"):
         final_g = generation("G") + evaluation("G")
         integration_source = "generation:G+evaluation_work:G"
     elif history.get("mission:G"):
         final_g = typical("mission:G", bootstrap + generic_evaluation)
         integration_source = "mission:G"
+    elif intermediate:
+        final_g = median(intermediate) + generic_evaluation
+        integration_source = "generation:Gm+exclusive_evaluation"
+    elif research and median(research) > bootstrap:
+        final_g = median(research) + generic_evaluation
+        integration_source = "generation:research+exclusive_evaluation"
     else:
         final_g = bootstrap + generic_evaluation
         integration_source = "initial_model_seconds+exclusive_evaluation"

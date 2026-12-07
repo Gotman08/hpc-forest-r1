@@ -43,7 +43,24 @@ L'option répétable `--campaign C:/campagnes/existante` inscrit un dossier cont
 2. **Préparation** : renseigner compilation, tests, commande mesurée, résultat
    attendu, périmètre modifiable, cible, durée, modèle et effort. « Contrat prêt »
    indique un formulaire complet, pas des tests déjà réussis. Préparer fige les
-   entrées ; **Lancer sur ROMEO** soumet le job.
+   entrées ; **Lancer sur ROMEO** soumet le job. Un bouton de lancement désactivé
+   affiche sa raison, par exemple l'absence de `romeo.json`.
+   Sans tests, une exécution courte du programme sert de commande de test : la
+   sortie de chaque version mesurée est aussi comparée à celle du code d'origine
+   (écart relatif de 1e-9 pour les nombres), quand cette sortie ne varie pas d'une
+   exécution à l'autre. Une sortie qui contient un temps écoulé varie : cocher
+   « Ignorer les lignes qui affichent un temps » retire ces lignes de la sortie de
+   l'original et de chaque version avant la comparaison (champ de contrat
+   `output_ignore_pattern`, expression régulière Python, modifiable dans les
+   réglages avancés). Si la comparaison reste impossible, les pages Mission et
+   Résultats l'annoncent.
+   « Cœurs pour votre programme » fixe les cœurs ROMEO donnés au programme
+   pendant les mesures : 16 par défaut pour un nouveau projet, 1 pour le profil
+   séquentiel historique. N cœurs réservent N+1 CPU (un pour le client du modèle)
+   et fixent `OMP_NUM_THREADS=N`, sans exiger de calcul parallèle. La commande mesurée commence par l'exécutable
+   compilé ; elle est vérifiée dès l'enregistrement. Chaque exécution de test ou de
+   mesure est arrêtée après 2 minutes et la mesure est répétée de nombreuses fois :
+   viser 1 à 20 secondes.
 3. **Mission** : suivre job, nœud, synchronisation, arbres, variantes, sources et
    mesures. Les combinaisons sont mesurées séparément. Analystes et décisions
    affichent uniquement les preuves reçues. Les durées disposent de leur propre
@@ -67,7 +84,12 @@ L'option répétable `--campaign C:/campagnes/existante` inscrit un dossier cont
 
 ## Modèles et efforts
 
-Le défaut reste **GPT-6 Luna · max**.
+Un nouveau projet de l'application utilise **DeepSeek V4.1 Flash 1017 · dsh-romeo · max** :
+c'est le modèle des missions réelles validées sur ROMEO en décembre 2026, et la
+connexion ChatGPT qu'exige GPT-6 Luna sur ROMEO peut expirer sans que le contrôle
+au lancement le voie. Il demande la passerelle dsh-romeo dans `romeo.json` et un
+modèle actif sur ROMEO. Un contrat enregistré sans modèle, antérieur à ce choix,
+et le moteur en ligne de commande gardent **GPT-6 Luna · max**.
 
 | Modèle | Efforts |
 |---|---|
@@ -159,7 +181,22 @@ DeepSeek réelle ou de campagne HPC n'est revendiqué par ces tests.
 
 ## Configuration ROMEO
 
-Créer `romeo.json` dans le stockage de l'application à partir de
+Paramètres, **Connexion à ROMEO**, écrit `romeo.json` dans le stockage de
+l'application. Seul l'identifiant ROMEO est demandé. L'assistant en déduit le
+dossier de travail, le profil Codex distant, le Python et le client Codex du
+runtime (`/scratch_p/<identifiant>/forest-runtime`), et charge GCC 14.2.0 et
+MAQAO par leurs empreintes Spack vérifiées. Le fichier du connecteur est par
+défaut `~/.codex/config.toml` sur le poste : il doit déclarer `mcp_servers.romeo`.
+Un enregistrement garde les autres réglages du fichier et copie l'ancien en
+`romeo.json.previous`.
+
+**Tester la connexion** passe par ce connecteur et ne fait que lire : compte,
+dossier de travail, Python, client Codex, clé et passerelle DeepSeek. Chaque point
+manquant est nommé avec la correction à faire. Le test reprend l'adresse de la
+passerelle observée sur ROMEO, et une clé déjà enregistrée sous
+`~/.config/forest/romeo-llm*.key`. Il ne lance aucun job et ne lit pas la clé.
+
+Le fichier reste modifiable à la main, d'après
 [romeo.example.json](romeo.example.json). Il désigne le connecteur MCP existant,
 le répertoire de travail, le profil OAuth privé et les exécutables distants.
 Il ne contient aucun jeton OAuth.
@@ -223,9 +260,12 @@ démarrage de l'adaptateur Python. Ce n'est pas automatiquement le temps d'un
 noyau CUDA seul. Référence et candidats partagent le contrat et la machine.
 
 Quatre champs facultatifs du contrat servent la fiabilité des mesures. Le
-formulaire de préparation les montre : la graine et la remesure dans la carte
-« Stratégie de recherche », la charge réservée et la compilation optimisée dans
-le contrat de vérification. `seed` fixe la graine de la campagne (entier de 0 à
+formulaire de préparation les range dans le bloc replié « Réglages avancés » :
+la graine et la remesure dans la carte « Stratégie de recherche », la charge
+réservée et la compilation optimisée dans « Mesures complémentaires ». Ce bloc
+contient aussi la configuration et validation et la stratégie de recherche. Il
+s'ouvre seul quand le contrat enregistré s'écarte des valeurs par défaut, ou
+quand un de ses champs est invalide. `seed` fixe la graine de la campagne (entier de 0 à
 1 000 000 000, 23 par défaut) ; elle est gelée dans le lancement, ce qui permet
 de répéter une mission sous plusieurs graines. `search_remeasure` (entier de 0
 à 20, 3 par défaut) donne le nombre de paires neuves, entrelacées avec la
@@ -376,7 +416,7 @@ en attente de réconciliation. Les campagnes externes sont répertoriées et doi
 
 Les contrats contenant l'ancien conseiller sont consultables mais refusés pour
 un nouveau lancement. L'interface propose une copie migrée du projet, en laissant
-les sources et contrats historiques intacts. Le défaut reste Luna Max.
+les sources et contrats historiques intacts. Un contrat migré garde son modèle.
 
 Suites possibles : profil GPU ARM, reprise distante après panne du nœud et
 limites de coût. La stabilisation n'ajoute pas de nouvelle mesure de performance

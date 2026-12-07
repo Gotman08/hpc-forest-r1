@@ -51,8 +51,9 @@ Les temps et gains affichés illustrent le parcours ; ils ne constituent pas un 
 4. **Confirmer et récupérer.** Les combinaisons sont évaluées comme de nouveaux
    programmes. Après confirmation et finalisation, téléchargez le projet et ses preuves.
 
-Le modèle par défaut est **GPT-6 Luna · effort max**, pour tous les rôles ; le
-mélange de générateurs est désactivé. Chaque mission dispose d’une mémoire neuve.
+Dans l’application, un nouveau projet utilise **DeepSeek V4.1 Flash via dsh-romeo ·
+effort max**, pour tous les rôles ; le moteur en ligne de commande garde
+**GPT-6 Luna · effort max**. Le mélange de générateurs est désactivé. Chaque mission dispose d’une mémoire neuve.
 Changer de cible, de compilateur ou de protocole exige une nouvelle campagne.
 
 ## Démarrer

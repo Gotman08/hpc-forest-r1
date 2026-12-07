@@ -70,7 +70,7 @@ def test_survey_accounts_for_every_tool_and_reuses_exact_source(diagnostic_campa
 
     monkeypatch.setattr(service, "collect", unavailable)
     survey = service.survey("baseline-e1", "Compare the optimized mechanism", "suite")
-    assert len(survey["collectors"]) == 10 and len(calls) == 9
+    assert len(survey["collectors"]) == 11 and len(calls) == 10
     reused = next(r for r in survey["collectors"] if r["collector"] == "runtime")
     assert reused["reused"] and reused["id"] == runtime["id"]
     assert all(r["score"] is None for r in survey["collectors"])

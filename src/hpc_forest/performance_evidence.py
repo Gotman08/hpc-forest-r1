@@ -9,6 +9,7 @@ import json
 import math
 import re
 from collections import defaultdict
+from pathlib import Path
 from statistics import mean, stdev
 
 from .core import canonical
@@ -66,6 +67,44 @@ def profile(diagnostics):
                 for k, v in sorted(groups.items())]}
 
 
+def _campaign_log(root, name):
+    """A recorded log inside this campaign root, or None.
+
+    The evaluator records absolute paths: a copied or downloaded campaign finds its logs again
+    under the last logs/ segment of the path, whichever system recorded it.
+    """
+    direct = (root / name).resolve()
+    if direct.is_relative_to(root) and direct.is_file():
+        return direct
+    parts = re.split(r"[\\/]+", name)
+    if "logs" not in parts:
+        return None
+    moved = root.joinpath(*parts[len(parts) - 1 - parts[::-1].index("logs"):]).resolve()
+    return moved if moved.is_relative_to(root) and moved.is_file() else None
+
+
+def timing_profile(root, outcome):
+    """profile() of the timing samples an outcome lists inside the campaign root, bounded.
+
+    unavailable_logs counts the listed samples that could not be read whole: their absence
+    says nothing about the configurations the protocol publishes.
+    """
+    root, logs = Path(root).resolve(), []
+    for name in map(str, outcome.get("logs", [])[:32]):
+        if not re.search(r"(?:^|[\\/])sample-\d+\.log$", name):
+            continue  # Build and correctness logs never carry kernel timings.
+        path = _campaign_log(root, name)
+        if path is None:
+            logs.append({"path": name, "unavailable": "missing or outside the campaign"})
+            continue
+        with path.open("rb") as stream:
+            raw = stream.read(16001)
+        logs.append({"path": path.relative_to(root).as_posix(), "truncated": len(raw) > 16000,
+                     "preview": raw[:16000].decode("utf8", errors="replace")})
+    return {**profile(logs), "unavailable_logs": sum(
+        bool(log.get("unavailable") or log.get("truncated")) for log in logs)}
+
+
 def _axis(value):
     if type(value) is int:
         return -(2**63) <= value < 2**63
@@ -93,6 +132,26 @@ def compared(current, baseline):
                 comparison["speedup_unavailable"] = "unrepresentable_ratio"
         rows.append({**row, **comparison})
     return {**current, "configurations": rows}
+
+
+def thread_decomposition(current, baseline):
+    """K, the 1-thread gain over the baseline, and sqrt(P), the further p-thread factor.
+
+    Matched configurations only, p being the largest measured thread count. With as many
+    1-thread as p-thread configurations in a geometric aggregate, the gain is K x sqrt(P).
+    None without both a 1-thread and a p-thread configuration; never a reward.
+    """
+    rows = [r for r in compared(current, baseline)["configurations"]
+            if positive(r.get("speedup_vs_baseline")) and type(r["configuration"].get("threads")) is int]
+    serial = [math.log(r["speedup_vs_baseline"]) for r in rows if r["configuration"]["threads"] == 1]
+    wide = max((r["configuration"]["threads"] for r in rows), default=1)
+    parallel = [math.log(r["speedup_vs_baseline"]) for r in rows if r["configuration"]["threads"] == wide]
+    if not serial or wide <= 1:
+        return None
+    kernel = mean(serial)
+    return {"threads": wide, "kernel_gain": math.exp(kernel),
+            "thread_factor": math.exp((mean(parallel) - kernel) / 2),
+            "serial_configurations": len(serial), "parallel_configurations": len(parallel)}
 
 
 FEATURES = ["timing_configurations", "timing_matched_configurations", "timing_partial",

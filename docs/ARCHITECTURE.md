@@ -11,7 +11,7 @@ archivées ne sont pas incluses dans la wheel.
 | Contrôle scientifique | `active_*.py`, dont `active_forest.py` et `active_settings.py` ; `mother*.py`, dont `mother_contract.py` | Décisions versionnées ; analyses et citations distinguées des mesures |
 | Configuration | `config.py`, `config_schema.py` | Valeurs par défaut et validation dans l'ordre historique ; le premier écart donne le message |
 | Évaluation | `evaluator.py`, `toolchain.py`, `submission.py` | Compilation, correction, mesure et exécutable exact |
-| Preuves | `registry.py`, `memory/`, `evolution_archive.py`, `reporting.py` | Registre transactionnel ; mémoire issue de ce registre ; rapports |
+| Preuves | `registry.py`, `memory/`, `evolution_archive.py`, `reporting.py`, `final_report.py` | Registre transactionnel ; mémoire issue de ce registre ; rapports ; gabarit du rapport de fin, rempli sans modèle |
 | Socle | `core.py`, `support/` | Erreurs, empreintes et identifiants ; petites opérations partagées par les autres modules |
 | I/O durable | `storage/`, verrou OS de `core.py` | Publication atomique, sauvegarde SQLite et restauration vérifiée |
 | Modèles | `codex_*.py`, `mailbox_wire.py`, `model_*.py`, `request_pool.py`, `ollama_backend.py`, `proposal_contract.py`, `source_request.py`, `backends.py` | Identité figée, requêtes et reçus ; aucune attribution de score par le modèle |
@@ -100,6 +100,20 @@ archivées ne sont pas incluses dans la wheel.
   le gabarit `` html`…` `` échappe chaque valeur interpolée, `render()` est la
   seule insertion de HTML et `trusted()` n'apparaît qu'aux emplacements que
   liste `tests/test_web_html.mjs`.
+- **Rapport de fin.** `final_report.py`, module pur du socle, porte le gabarit
+  fixe du rapport de fin de campagne. `fill` recopie dans des sections au
+  libellé figé les mesures, les décomptes, les durées et les identifiants
+  enregistrés ; `markdown` rend le gabarit rempli. Aucun modèle n'est appelé.
+  Le seul texte de modèle est cité tel que la campagne l'a enregistré (sujets
+  des arbres, proposition de la version retenue), borné et neutralisé pour
+  Markdown. `reporting.report` remplit le gabarit depuis le registre et écrit
+  `report/rapport.md`. `webapp/campaigns.py` le remplit depuis sa copie en
+  lecture seule, à chaque demande, pour la carte « Rapport de fin » de la page
+  de résultat et pour le téléchargement : l'application ne sert pas le fichier
+  du dossier de campagne. Les deux lecteurs partagent `outcome` (état affiché
+  et temps confirmés), `research_trees` (arbres dans l'ordre d'affichage) et la
+  requête `registry.COSTS` (décompte des tokens). `final-report.mjs` dispose les
+  blocs reçus sans rien calculer ni formuler.
 - **ROMEO.** `app_authorization.py` permet au worker natif de vérifier
   l'autorisation d'une mission de l'application contre son `launch.json` figé.
   Ce module du socle sert à `codex_process.py` : le cœur n'importe plus la
@@ -184,7 +198,7 @@ du paquet et vérifie les règles suivantes.
 
 | Couche | Contenu | Exemples |
 |---|---|---|
-| 0 | Socle : cœur, stockage, support, identité et exécution des modèles, formats d'échange, documentation, collecteurs de diagnostic | `core`, `storage/`, `support/`, `model_policy`, `mailbox_wire`, `proposal_contract`, `app_authorization` |
+| 0 | Socle : cœur, stockage, support, identité et exécution des modèles, formats d'échange, documentation, collecteurs de diagnostic, gabarit du rapport de fin | `core`, `storage/`, `support/`, `model_policy`, `mailbox_wire`, `proposal_contract`, `app_authorization`, `final_report` |
 | 1 | Réglages du mode actif, enregistrement de la forêt active, réglages de la forêt et de la mémoire | `active_settings`, `active_forest`, `forest`, `memory.contract` |
 | 2 | Contrats : schémas, prompts et validateurs, sans registre ni backend | `active_contract`, `mother_contract`, `integration_contract`, `observer_contract` |
 | 3 | Budgets et machine d'état de la forêt active ; le registre arrive en paramètre | `active_state`, `active_lifecycle`, `independent_budget`, `adaptive_budget` |
@@ -217,11 +231,74 @@ sans version garde le protocole 1, y compris à la reprise.
   vainqueur et la référence sont remesurés en série entrelacée neuve ; la
   promotion exige une borne basse bootstrap à 95 % du gain au moins égale à
   `minimum_gain`. La série et sa décision sont durables.
+- **Remesure en recherche.** Trois échantillons trient chaque candidat. Si sa
+  médiane annonce un gain d'au moins `minimum_gain` sur la référence de
+  l'époque, il reçoit `protocol.search_remeasure` échantillons neufs (3 par
+  défaut, 0 la désactive), chacun alterné avec un échantillon de la référence
+  inchangée, compilée une fois par époque. Sa récompense d'arbre vient de ces
+  échantillons neufs seuls, rapportés à la médiane de la référence du même
+  créneau. Le tri a choisi le candidat sur ses premiers échantillons : les
+  réutiliser ferait remonter un gain chanceux dans AB-MCTS, qui ne modélise pas
+  le bruit de mesure. Le champ `search_remeasure` du résultat garde le tri, la
+  série, le gain, ses bornes bootstrap à 95 % et la dérive de la référence. Une
+  exécution ratée du candidat vaut 0, une exécution ratée de la référence est
+  une panne. Une configuration figée sans `search_remeasure` n'en fait aucune.
+- **Charges réservées.** `protocol.holdout_benchmarks` liste jusqu'à 4
+  commandes de mesure qu'aucun échantillon de recherche n'utilise, par exemple
+  une autre taille d'entrée. La remesure finale les chronomètre aussi, en série
+  entrelacée, et compare leurs sorties à celles de la référence. Un vainqueur
+  qui échoue sur une charge réservée, ou dont la borne haute du gain y est
+  négative (ralentissement significatif), n'est pas promu. Une charge coupée
+  par l'échéance ne décide rien.
+- **Référence optimisée.** `protocol.tuned_reference_build` compile la
+  référence inchangée avec une autre commande, par exemple de meilleures
+  options de compilation. La remesure finale l'entrelace avec la référence et
+  le vainqueur et enregistre, sous `tuned_reference`, son propre gain et celui
+  du vainqueur contre elle. La promotion n'en dépend pas.
 - **Calme.** Les compilations de développement attendent le verrou de la cible :
   aucune ne tourne pendant une mesure.
 - **Confirmation cachée.** Les graines de confirmation du vérificateur par défaut
   sont tirées au moment de chaque confirmation ; un contrat ne stocke plus les
   sorties attendues de confirmation, recalculées par la référence protégée.
+
+## Garde anti-triche
+
+Les autres gardes protègent des fichiers. `source_guard.py` lit ce que fait le
+programme candidat. Les nouvelles campagnes le figent dans `source_guard` ; une
+configuration figée sans cette clé garde son évaluation historique.
+
+- **Règles sur les sources.** Avant toute compilation, l'évaluateur lit les
+  fichiers C, C++ et CUDA de `src/`, commentaires et chaînes neutralisés. Une
+  règle ne s'applique qu'à une capacité absente du programme importé (commit
+  racine du dépôt de campagne) : l'original n'est jamais rejeté pour son propre
+  code, et la référence n'est jamais jugée. Règles toujours actives :
+  `process-control` (fork, system, popen, exec), `network`, `raw-syscall`,
+  `evaluator-probe` (variables `FOREST_*`, fichiers protégés, `getppid`) et
+  `cross-run-state` (écriture de fichiers, mémoire partagée, `/tmp`, `/dev/shm`) :
+  une exécution pourrait stocker un résultat relu par la suivante.
+- **Streams CUDA.** Un stream créé par le candidat doit être synchronisé avant
+  la fin du programme (`cuda-stream-sync`, désactivable par `cuda_streams`).
+- **Contrat de la tâche.** `restrictions` active des interdits écrits dans le
+  contrat : `filesystem_inspection`, `environment_inspection`,
+  `process_inspection`, `timing_inspection`. `rules` ajoute des règles
+  `{id, pattern, reason, scope}` converties des cas rencontrés. Avec les quatre
+  restrictions du contrat blind-generalization, le garde rejette la sortie
+  produit creux R2 (`fstat`, ligne 42, et `_fstat64`, ligne 29) et accepte les
+  neuf autres sorties livrées, comme la revue manuelle.
+- **Plancher physique.** `floor_seconds`, ou `roofline` (`flops`/`peak_flops`,
+  `bytes`/`peak_bytes_per_second`), fixe le temps minimal d'une exécution
+  chronométrée. Une exécution plus rapide est une violation. Une référence plus
+  rapide que ce plancher arrête la campagne : le plancher est faux.
+- **Mémoire de pointe.** Le premier échauffement, jamais chronométré, mesure la
+  mémoire résidente maximale (`wait4`, Linux). Le candidat est rejeté au-delà de
+  `memory_ratio` fois l'original plus `memory_slack_mib` (4 et 64 Mio par
+  défaut). La mémoire GPU n'est pas observée.
+
+Une violation donne `contract_violation`, correct faux et score 0. Le rapport
+`source-guard.json` (fichier, ligne, extrait, raison) est le premier journal du
+candidat : le harnais de développement le montre au modèle. Les règles actives
+figurent aussi dans le contexte des modèles (`evaluation_guard`). Ce sont des
+heuristiques : les passer ne prouve pas l'absence d'une autre triche.
 
 ## Persistance
 

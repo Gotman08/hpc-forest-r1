@@ -15,10 +15,15 @@ from pathlib import Path
 from hpc_forest.search.policy import settings as search_settings
 
 from ..compatibility import RETIRED_SETTINGS, RETIREMENT_MESSAGE, require_current, without_retired
+from ..config import DEFAULT as CONFIG_DEFAULT
+from ..config import MAX_SEED
 from ..core import ForestError, InfrastructureError
 from ..evolution_archive import settings as evolution_settings
 from ..execution_validation import requirements
+from ..forest import BEST_GRAFT
+from ..memory.contract import POLICY as MEMORY_GUIDED
 from ..model_policy import EFFORT, MODEL, generator_pool, require_identity
+from ..remeasure import MAX_SEARCH_REMEASURE
 from ..storage.files import atomic_bytes
 from .paths import (
     MAX_EXPANDED,
@@ -40,8 +45,16 @@ CONTRACT_FIELDS = {
     "build_command", "test_command", "benchmark_command", "expected_result",
     "editable_paths", "target", "duration_minutes", "statement",
     "model", "reasoning_effort", "search", "generator_pool", "evolution",
-    "execution_validation", "target_description",
+    "execution_validation", "target_description", "seed", "search_remeasure",
+    "holdout_benchmark_command", "tuned_build_command",
 }
+# A contract without a seed keeps the historical campaign seed.
+DEFAULT_SEED = CONFIG_DEFAULT["seed"]
+# Present only for a non-default final integration: the default contract stays unchanged.
+OPTIONAL_CONTRACT_FIELDS = {"forest_integration"}
+FOREST_INTEGRATIONS = (MEMORY_GUIDED, BEST_GRAFT)  # The first is the application default.
+# Fresh pairs for a search candidate that claims the minimum gain; 0 turns the remeasure off.
+DEFAULT_SEARCH_REMEASURE = CONFIG_DEFAULT["protocol"]["search_remeasure"]
 
 
 def unpack(files: list[tuple[str, bytes]]) -> tuple[list[tuple[str, bytes]], int]:
@@ -137,6 +150,8 @@ def infer_contract(files: list[tuple[str, bytes]]) -> dict:
         "model": MODEL, "reasoning_effort": EFFORT,
         "search": search_settings({}), "generator_pool": [],
         "evolution": evolution_settings({"evolution": {"enabled": True}}),
+        "seed": DEFAULT_SEED, "search_remeasure": DEFAULT_SEARCH_REMEASURE,
+        "holdout_benchmark_command": "", "tuned_build_command": "",
     }
 
 
@@ -147,9 +162,17 @@ def validate_contract(value: dict) -> dict:
         except ForestError as exc:
             raise AppError(str(exc)) from exc
         value = {"model": MODEL, "reasoning_effort": EFFORT, "search": {}, "generator_pool": [], "evolution": {},
-                 "execution_validation": None, "target_description": "", **value}
-    if not isinstance(value, dict) or set(value) != CONTRACT_FIELDS:
+                 "execution_validation": None, "target_description": "", "seed": DEFAULT_SEED,
+                 "search_remeasure": DEFAULT_SEARCH_REMEASURE,
+                 "holdout_benchmark_command": "", "tuned_build_command": "", **value}
+    if (not isinstance(value, dict)
+            or not CONTRACT_FIELDS <= set(value) <= CONTRACT_FIELDS | OPTIONAL_CONTRACT_FIELDS):
         raise AppError("Le contrat contient des champs manquants ou non reconnus.")
+    if "forest_integration" in value:
+        if not isinstance(value["forest_integration"], str) or value["forest_integration"] not in FOREST_INTEGRATIONS:
+            raise AppError("Politique d'intégration finale inconnue.")
+        if value["forest_integration"] == FOREST_INTEGRATIONS[0]:
+            value = {key: val for key, val in value.items() if key != "forest_integration"}
     try:
         value["execution_validation"] = requirements(value["execution_validation"])
         require_identity(value)
@@ -161,16 +184,26 @@ def validate_contract(value: dict) -> dict:
         raise AppError("Choisissez un modèle et un effort compatibles.") from exc
     except ForestError as exc:
         raise AppError("Paramètres de recherche invalides : " + str(exc)) from exc
-    for key in ("build_command", "test_command", "benchmark_command", "expected_result", "statement", "target_description"):
+    for key in ("build_command", "test_command", "benchmark_command", "expected_result", "statement",
+                "target_description", "holdout_benchmark_command", "tuned_build_command"):
         if not isinstance(value[key], str) or len(value[key]) > (30000 if key == "statement" else 6000):
             raise AppError("Un champ du contrat est invalide ou trop long.")
-    for key in ("build_command", "test_command", "benchmark_command"):
+    for key in ("build_command", "test_command", "benchmark_command", "holdout_benchmark_command",
+                "tuned_build_command"):
         try:
             for line in value[key].splitlines():
                 if line.strip():
                     shlex.split(line)
         except ValueError as exc:
             raise AppError("Une commande contient des guillemets non fermés.") from exc
+    holdout = value["holdout_benchmark_command"]
+    if holdout.strip() and shlex.split(holdout)[:1] != shlex.split(value["benchmark_command"])[:1]:
+        raise AppError("La charge réservée doit lancer le même exécutable que la commande à mesurer.")
+    if type(value["seed"]) is not int or not 0 <= value["seed"] <= MAX_SEED:
+        raise AppError("La graine doit être un entier entre 0 et 1 000 000 000.")
+    pairs = value["search_remeasure"]
+    if type(pairs) is not int or not 0 <= pairs <= MAX_SEARCH_REMEASURE:
+        raise AppError(f"La remesure doit être un entier entre 0 et {MAX_SEARCH_REMEASURE}.")
     minutes = value["duration_minutes"]
     if type(minutes) is not int or not 1 <= minutes <= 1440:
         raise AppError("La durée doit être comprise entre 1 et 1 440 minutes.")
@@ -215,7 +248,10 @@ def missing_fields(contract: dict, inventory: list[dict]) -> list[dict]:
 def project_view(record: dict) -> dict:
     record = {**record, "contract": {"model": MODEL, "reasoning_effort": EFFORT,
                                     "search": search_settings({}), "generator_pool": [],
-                                    "evolution": evolution_settings({}), **record["contract"]}}
+                                    "evolution": evolution_settings({}), "seed": DEFAULT_SEED,
+                                    "search_remeasure": DEFAULT_SEARCH_REMEASURE,
+                                    "holdout_benchmark_command": "", "tuned_build_command": "",
+                                    **record["contract"]}}
     missing = missing_fields(record["contract"], record["files"])
     if RETIRED_SETTINGS.intersection(record["contract"]):
         missing.append({"field": "migration", "label": RETIREMENT_MESSAGE})
@@ -265,9 +301,15 @@ class Projects:
         return project_view(record)
 
     def update(self, identifier: str, contract: dict) -> dict:
+        # A body without forest_integration keeps the chosen policy; the default value removes it.
+        keeps_integration = isinstance(contract, dict) and "forest_integration" not in contract
         contract = validate_contract(contract)
-        return project_view(self.store.mutate(identifier, lambda payload: {**payload, "contract": contract},
-                                              kind="project"))
+
+        def save(payload):
+            kept = payload["contract"].get("forest_integration") if keeps_integration else None
+            return {**payload, "contract": {**contract, "forest_integration": kept} if kept else contract}
+
+        return project_view(self.store.mutate(identifier, save, kind="project"))
 
     def attach(self, identifier: str, role: str, filename: str, data: bytes) -> dict:
         if role not in {"statement", "test_data"} or not data or len(data) > MAX_FILE:

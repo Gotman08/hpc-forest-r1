@@ -121,7 +121,7 @@ def connection(path: Path) -> dict | None:
 def freeze_bundle(store: Store, mission: dict, settings: dict) -> tuple[Path, dict]:
     prepared = store.get(mission["prepared_id"], "prepared")
     selected = prepared["contract"]
-    validate_contract(selected["contract"])
+    seed = validate_contract(selected["contract"])["seed"]
     require_identity(selected)
     editable_files(selected)
     executable(selected["contract"])
@@ -146,6 +146,7 @@ def freeze_bundle(store: Store, mission: dict, settings: dict) -> tuple[Path, di
         "operator_control": "drain_then_confirm-v1",
         "model": selected["model"], "effort": selected["reasoning_effort"],
         "search": search, "generator_pool": pool, "evolution": evolution_settings(selected["contract"]),
+        "seed": seed,
         "target": prepared["target"], "input_sha256": file_digest(source),
         "architecture": profile["architecture"], "codex": profile["codex"],
         "duration_minutes": selected["contract"]["duration_minutes"],
@@ -155,6 +156,8 @@ def freeze_bundle(store: Store, mission: dict, settings: dict) -> tuple[Path, di
     }
     if selected["contract"].get("execution_validation"):
         manifest["execution_validation"] = selected["contract"]["execution_validation"]
+    if "forest_integration" in selected["contract"]:
+        manifest["forest_integration"] = selected["contract"]["forest_integration"]
     folder = contained(store.root, "missions/" + mission["id"])
     folder.mkdir(parents=True, exist_ok=True)
     atomic_json(folder / "launch.json", manifest)

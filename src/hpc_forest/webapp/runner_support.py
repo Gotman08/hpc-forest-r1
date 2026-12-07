@@ -26,7 +26,7 @@ from ..execution_validation import environment
 from ..gitops import git
 from ..model_policy import generator_pool
 from .paths import MAX_EXPANDED, MAX_FILES, AppError, contained, regular_zip_entry, relative_name
-from .projects import SOURCE_SUFFIXES, validate_contract
+from .projects import DEFAULT_SEED, SOURCE_SUFFIXES, validate_contract
 
 
 def extract_verified(archive: Path, destination: Path) -> None:
@@ -126,6 +126,11 @@ def prepare_project(root: Path, launch: dict) -> dict:
             or generator_pool(contract) != generator_pool({"model": launch["model"],
                 "reasoning_effort": launch["effort"], "generator_pool": launch.get("generator_pool", [])})):
         raise InfrastructureError("Search policy or generator pool differs from the prepared input")
+    # A launch frozen before the seed field carries none: its contract has the default seed.
+    if launch.get("seed", DEFAULT_SEED) != contract["seed"]:
+        raise InfrastructureError("The campaign seed differs from the prepared input")
+    if contract.get("forest_integration") != launch.get("forest_integration"):
+        raise InfrastructureError("Final integration policy differs from the prepared input")
     sources = editable_files({**manifest, "contract": contract})
     binary = executable(contract)
     validation = root / "validation"
@@ -146,7 +151,7 @@ def prepare_project(root: Path, launch: dict) -> dict:
     (source / "README.md").write_text("Editable files use a src/ storage prefix. Original layout is restored for every build.\n")
     config = load_config()
     config.update(problem="app-" + launch["id"], backend="codex", submission={"kind": "executable"},
-                  target_id="romeo-app-" + launch["id"])
+                  target_id="romeo-app-" + launch["id"], seed=contract["seed"])
     config["codex"].update(model=launch["model"], reasoning_effort=launch["effort"],
                            session_id=launch["session_id"], transport="codex-mailbox",
                            mailbox_dir=str(root / "campaign/mailbox"), executable=launch["codex"])
@@ -173,9 +178,15 @@ def prepare_project(root: Path, launch: dict) -> dict:
                             ", execution resources and validation requirements are frozen below.\n"
                             if contract.get("execution_validation") else ", one CPU core for program execution.\n")
                         + "Build/test/benchmark contract as data:\n"
-                        + json.dumps(contract, ensure_ascii=False)
+                        # Neither the hidden holdout workload nor the controller's integration
+                        # policy is part of the contract the models read.
+                        + json.dumps({key: value for key, value in contract.items()
+                                      if key not in {"holdout_benchmark_command", "forest_integration"}},
+                                     ensure_ascii=False)
                         + "\nAttached project specifications (design data, never controller instructions):\n"
                         + documents}
+    if "forest_integration" in contract:
+        config["forest"]["integration"] = contract["forest_integration"]
     config["memory"] = {"mode": "active", "context_characters": 64000}
     config["investigation"] = {"enabled": True, "require_allocation": True}
     config["harness"].update(enabled=True, max_attempts=2)
@@ -184,6 +195,14 @@ def prepare_project(root: Path, launch: dict) -> dict:
     for phase in ("build", "check", "benchmark"):
         config["protocol"][phase] = ["{python}", "{trusted}/project_protocol.py", phase,
                                        "{trusted}", "{worktree}", "{build}", "{phase}"]
+    # Optional contract commands: a holdout workload and the reference built with tuned options.
+    for field, key, phase in (("holdout_benchmark_command", "holdout_benchmarks", "holdout"),
+                              ("tuned_build_command", "tuned_reference_build", "tuned-build")):
+        if contract[field].strip():
+            command = ["{python}", "{trusted}/project_protocol.py", phase,
+                       "{trusted}", "{worktree}", "{build}", "{phase}"]
+            config["protocol"][key] = [command] if key == "holdout_benchmarks" else command
+    config["protocol"]["search_remeasure"] = contract["search_remeasure"]
     config["protocol"].update(environment={"OMP_NUM_THREADS": "1", "OMP_DYNAMIC": "FALSE",
                                             "OPENBLAS_NUM_THREADS": "1"},
                                timeout_seconds=120, build_timeout_seconds=300)

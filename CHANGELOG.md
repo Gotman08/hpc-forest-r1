@@ -2,6 +2,71 @@
 
 ## À venir
 
+- Rapport de fin : une section « Fiabilité des mesures » rapporte la remesure
+  des essais qui annoncent le gain minimal pendant la recherche (réglage,
+  nombre d'essais remesurés, gain gardé, gain moyen au tri puis après
+  remesure), le candidat de la remesure finale, ses charges réservées et sa
+  référence optimisée. « Conditions de mesure » gagne la graine de la
+  campagne. Les deux lecteurs du registre transmettent l'enregistrement
+  `confirmation_remeasure` de l'époque et le `search_remeasure` de chaque
+  essai. Une campagne sans ces mesures garde les mêmes libellés, avec
+  « absente de cette campagne », « aucune » ou « non demandée ».
+- Diagnostics : MAQAO rejoint les collecteurs que chaque modèle de recherche,
+  Mother et les analystes appellent par `diagnostic_collect`.
+  `maqao-lprof` donne les fonctions et boucles chaudes avec leurs
+  identifiants, `maqao-cqa` analyse statiquement ces boucles (ou celles d'une
+  fonction) dans le binaire de diagnostic, `maqao-oneview` produit le rapport
+  ONE View de niveau 1 en texte. `diagnostic_survey` inclut `maqao-oneview`.
+  Les options sont typées, aucune commande libre. Un lanceur MPI et, pour
+  ONE View, un protocole enveloppé sont refusés explicitement. MAQAO doit
+  figurer dans `spack_packages` du profil ROMEO : `maqao@2026.1.1` existe sur
+  `x64cpu` et `armgpu`.
+- Rapport de fin de campagne : `report/rapport.md` suit un gabarit fixe que le
+  contrôleur remplit depuis les preuves enregistrées, sans appel à un modèle :
+  verdict, résultat, ce qui a changé, déroulement, conditions de mesure,
+  arbres, coûts par phase, limites de lecture, puis les essais en annexe.
+  L'ancien rapport recopiait des enregistrements JSON entiers, chemins des
+  journaux compris. Le seul texte de modèle est cité tel que la campagne l'a
+  enregistré (sujets des arbres, proposition de la version retenue), borné et
+  neutralisé pour Markdown. Application : la page de résultat affiche ce
+  rapport dans une carte « Rapport de fin » et le lien du même nom le
+  télécharge en Markdown. Les deux sont remplis à chaque demande depuis la
+  copie en lecture seule du registre, y compris pour une campagne terminée
+  avant ce changement ; le fichier `rapport.md` de son dossier reste tel quel
+  et n'est plus servi par l'application. Une campagne sans confirmation ou
+  encore en cours reçoit un rapport qui n'annonce aucun résultat.
+  `hpc_forest.final_report` porte le gabarit ; l'état affiché et les temps
+  confirmés suivent une seule règle, commune à l'application et au rapport.
+- Mesures fiables (protocole 2, nouvelles campagnes) : un candidat dont les
+  trois échantillons de tri annoncent au moins `minimum_gain` est remesuré en
+  série neuve entrelacée avec la référence (`protocol.search_remeasure`, 3 paires
+  par défaut), et sa récompense d'arbre vient de cette série. Un gain chanceux
+  n'attire donc plus l'expansion d'AB-MCTS. `protocol.holdout_benchmarks` ajoute
+  des charges réservées à la remesure finale : un ralentissement significatif
+  ou un échec sur l'une d'elles refuse la promotion.
+  `protocol.tuned_reference_build` rapporte aussi le gain contre la référence
+  compilée avec de meilleures options. L'application expose ces réglages par
+  quatre champs de contrat, visibles dans le formulaire de préparation : `seed`
+  (0 à 1 000 000 000, 23 par défaut, gelé dans le lancement), `search_remeasure`
+  (0 à 20, 3 par défaut), `holdout_benchmark_command` et `tuned_build_command`.
+- Assemblage final `best-graft-v1` (facultatif, `forest.integration`) : greffes
+  ciblées sur le meilleur programme correct mesuré, une idée par étape, reprises
+  de la branche `exp/best-graft-integration-v1`. Chaque greffe plus rapide sur ses
+  échantillons de recherche est remesurée contre la base en série neuve et
+  entrelacée, et n'est gardée que si la borne basse bootstrap à 95 % de son gain
+  atteint le gain minimal, comme une promotion finale. Le rapport compte les gains
+  de recherche rejetés par cette remesure. Le G final est la base finale : la
+  dernière greffe gardée, sinon la base initiale ; une tentative rejetée ne part
+  plus en confirmation obligatoire, ni dans le plan de confirmation. Voir
+  [la variante](docs/variantes/best-graft-integration-v1.md).
+- Prévision d'admission : sans échantillon de G final, un tour G est estimé sur
+  la médiane des intégrations intermédiaires de la recherche (`Gm`), sinon sur
+  celle des générations de recherche quand elle dépasse l'estimation initiale
+  (`initial_model_seconds`, 120 s). Sur quatre missions ROMEO de 30 minutes
+  (DeepSeek), l'estimation initiale prévoyait 124 s par tour G pour des tours
+  réels de 100 à 1160 s, et les campagnes dépassaient leur cible de 10 à 18
+  minutes. La recherche ferme donc plus tôt, pour toutes les politiques
+  d'assemblage, et la cible de durée est mieux tenue.
 - Exemple CUDA : `pilot.py` remplaçait `Evaluator` dans `hpc_forest.controller`,
   que le contrôleur n'utilise plus depuis le 25 octobre 2026. Une campagne
   préparée depuis classait donc ses candidats sur la durée totale du processus
@@ -124,6 +189,16 @@
   définition ; grandes fonctions découpées ; `integrate_memory` déplacé de
   `integration_policy` vers `completion`. Voir
   [l'architecture](docs/ARCHITECTURE.md#dépendances-internes).
+- Garde anti-triche pour les nouvelles campagnes (`source_guard`). Avant la
+  compilation, l'évaluateur rejette un candidat qui ajoute un processus, un
+  accès réseau, un appel système brut, une lecture des variables `FOREST_*`, une
+  écriture de fichier ou de mémoire partagée, ou un stream CUDA jamais
+  synchronisé. Les interdits d'un contrat (inspection du système de fichiers, de
+  l'environnement, du processus, de l'horloge) et des règles propres s'activent
+  par configuration. Un plancher physique facultatif et une limite de mémoire de
+  pointe, mesurée sur l'échauffement, complètent le garde. Le cas `fstat` de
+  blind-generalization est rejeté automatiquement. Voir
+  [l'architecture](docs/ARCHITECTURE.md#garde-anti-triche).
 
 ## 0.2.0 — 28 octobre 2026
 

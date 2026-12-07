@@ -24,6 +24,8 @@ from .core import ForestError
 from .forest import persistent_mother, validate_forest
 from .model_policy import EFFORT, MODEL, generator_pool, require_identity
 from .model_skills import validate_settings as validate_skills
+from .source_guard import DEFAULT_SETTINGS as SOURCE_GUARD
+from .source_guard import settings as validate_source_guard
 from .submission import validate_submission
 from .support.budgets import (
     FINISH_STARTED,
@@ -34,6 +36,9 @@ from .support.budgets import (
 )
 from .support.protocol import CURRENT as PROTOCOL_VERSION
 from .support.validation import require_integer
+
+# Every campaign seed stays far below 2**31: the code adds small epoch and tree offsets.
+MAX_SEED = 1_000_000_000
 
 DEFAULT = {
     "problem": "matmul",
@@ -69,6 +74,8 @@ DEFAULT = {
         "benchmark": ["{binary}", "256", "17", "4"],
         "repetitions": 3,
         "confirmation_repetitions": 5,
+        # Protocol 2: fresh interleaved pairs for a search candidate claiming minimum_gain.
+        "search_remeasure": 3,
         "warmups": 1,
         "timeout_seconds": 30,
         "build_timeout_seconds": 120,
@@ -87,6 +94,9 @@ DEFAULT = {
     "harness": {"enabled": False, "max_attempts": 2, "call_token_ceiling": None,
                 "research": {"enabled": False, "corpus": None, "corpus_sha256": None,
                              "allowed_hosts": []}},
+    # New campaigns read candidate code, time and memory; a frozen configuration
+    # without this key keeps its historical semantics (source_guard.settings).
+    "source_guard": copy.deepcopy(SOURCE_GUARD),
 }
 
 
@@ -154,6 +164,7 @@ def validate(c: dict) -> None:
 
     validate_active(c)
     _harness(c)
+    validate_source_guard(c)
     check(c, "problem", "method", "backend")
     _ollama(c)
     check(c, "roles", "budget")
@@ -163,6 +174,7 @@ def validate(c: dict) -> None:
     check(c, "protocol", "schedule")
     _integrations(c)
     check(c, "commands", "minimum_gain")
+    require_integer(c.get("seed"), "seed", maximum=MAX_SEED)
 
 
 def _generators(c: dict) -> None:

@@ -1,5 +1,5 @@
 // View corpus for the escaping tests: corpus(text,{ids,empty}) -> [[name, m => view, hasText]],
-// with m = {helpers, icons, views, graph, search, validation, models, charts} (module namespaces).
+// with m = {helpers, icons, views, graph, search, validation, models, charts, report} (module namespaces).
 // text fills every display field; ids:true also puts it into identifiers and server counts.
 // The name before ":" is the function that produced the view.
 export const BENIGN = "Projet A";
@@ -28,7 +28,8 @@ export function corpus(t, {ids=false, empty=false}={}) {
   const contract = (over={}) => ({build_command:t, test_command:t + "\nmake test", benchmark_command:t,
     expected_result:t, editable_paths:[t, "src/kernel.c"], target:"cpu", duration_minutes:60, model:"gpt-6-luna",
     reasoning_effort:"max", statement:t, target_description:t, execution_validation:null,
-    search:{algorithm:"ab-mcts-a", distribution:"gaussian"}, generator_pool:[], evolution:{enabled:false}, ...over});
+    search:{algorithm:"ab-mcts-a", distribution:"gaussian"}, generator_pool:[], evolution:{enabled:false},
+    seed:n(29), search_remeasure:n(5), holdout_benchmark_command:t, tuned_build_command:t, ...over});
   const node = (key, over={}) => ({id:id(key), trial_id:id("t" + key), parent:null, state:"valid", correct:true,
     seconds:.05, ...over});
   const trees = () => [
@@ -51,13 +52,25 @@ export function corpus(t, {ids=false, empty=false}={}) {
   const diagnostics = () => ({policy:t, trees:[{root_trials:n(1), refinements:n(2), max_depth:n(3)}, {max_depth:1}],
     models:[{model:t, effort:t, admitted:n(2), correct:n(1), unscored:n(1), best_seconds:.2},
       {model:t, admitted:n(4), correct:n(0), unscored:n(4), best_seconds:null}]});
+  // The server sends the end report as display text; "later" stands for a block kind this page does not know.
+  const finalReport = (over={}) => ({schema:"hpc-forest-final-report-v1", title:t, name:t, state:"confirmed",
+    verdict:t, summary:t, sections:[
+      {title:t, wide:false, blocks:[{kind:"fields", rows:[{label:t, value:t, code:false},
+        {label:t + " 2", value:t, code:true}]}, {kind:"note", text:t}]},
+      {title:t + " 2", wide:false, blocks:[{kind:"list", title:t, items:[t, t + " 2"]},
+        {kind:"list", title:"", items:[t]}, {kind:"quote", title:t, text:t}, {kind:"quote", title:"", text:t},
+        {kind:"later", text:t}]},
+      {title:t + " 3", wide:true, blocks:[{kind:"table", columns:[t, t + " 2"], numeric:[1],
+        rows:[[t, n("12")], [t, "—"]]}, {kind:"table", columns:[t], rows:[]}]},
+    ], ...over});
   const campaign = (over={}) => ({id:id("c1"), name:t, state:"running", trial_count:n(9), host:t, started:time,
     mission_id:id("m1"), truncated:false, trees:trees(), integrations:integrations(), execution_validation:{required,
       allocation, evidence}, best_confirmed:null, final_g_status:t, search_diagnostics:diagnostics(),
     advisor:{enabled:true, scope:"treequest_parent_proposals", calls:2, reorders:1, seconds:1.2, last_status:t},
     analyses:[{role:t, created:time}], decisions:[], events:[{kind:t, created:time}], closure_history:[],
     search_stop_reason:null, model:t, effort:t, machine:t, compiler:t, confirmation_repetitions:t, protocol_id:t,
-    reference_seconds:.2, seconds:.1, speedup:2, downloads:{code:true, report:true, csv:true}, ...over});
+    reference_seconds:.2, seconds:.1, speedup:2, downloads:{code:true, report:true, csv:true},
+    final_report:finalReport(), ...over});
   const trial = (over={}) => ({id:id("a"), state:"valid", correct:true, reason:t, phase:t, commit:t,
     files:[t + ".c", "src/b.c"], seconds:.05, times:[.05, .049], evaluations:[{note:t}], hypothesis:t,
     execution_validation:{allocation, parallelism:evidence.parallelism}, generator:{model:t, reasoning_effort:t},
@@ -134,7 +147,9 @@ export function corpus(t, {ids=false, empty=false}={}) {
       speedup:.6, trial_count:n(40), host:undefined, machine:undefined, compiler:undefined,
       confirmation_repetitions:undefined, protocol_id:undefined, execution_validation:undefined})), true],
     ["resultsView:unconfirmed", m => m.views.resultsView(campaign({state:"unconfirmed", trees:[], integrations:[],
-      downloads:{code:false, report:false, csv:true}})), true],
+      downloads:{code:false, report:false, csv:true}, final_report:finalReport({state:"unconfirmed"})})), true],
+    ["resultsView:no-report", m => m.views.resultsView(campaign({state:"confirmed", best_confirmed:{},
+      final_report:undefined})), true],
     ["historyView:rows", m => m.views.historyView(records(8), "", t), true],
     ["historyView:first-page", m => m.views.historyView(records(53), "", "", 1, 25), true],
     ["historyView:middle-page", m => m.views.historyView(records(53), "", "", 3), true],
@@ -204,6 +219,9 @@ export function corpus(t, {ids=false, empty=false}={}) {
     ["outcomeChart:complete", m => m.charts.outcomeChart({trees:[{nodes:[{id:"a", correct:true}]}]}), false],
     ["outcomeChart:empty", m => m.charts.outcomeChart({}), false],
     ["outcomeChart:no-nodes", m => m.charts.outcomeChart({trees:[{}], integrations:integrations()}), false],
+    ["finalReport:blocks", m => m.report.finalReport(finalReport()), true],
+    ["finalReport:unknown-state", m => m.report.finalReport(finalReport({state:t, sections:[]})), true],
+    ["finalReport:absent", m => m.report.finalReport(null), false],
     ["badge:label", m => m.helpers.badge("valid", t), true],
     ["badge:unknown", m => m.helpers.badge(t), true],
     ["badge:none", m => m.helpers.badge(), false],

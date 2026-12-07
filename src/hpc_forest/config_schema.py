@@ -19,6 +19,7 @@ from __future__ import annotations
 import functools
 
 from .core import ForestError
+from .remeasure import MAX_HOLDOUT_BENCHMARKS, MAX_SEARCH_REMEASURE
 from .support.budgets import FINISH_STARTED
 from .support.protocol import SUPPORTED
 from .support.validation import finite_number
@@ -132,6 +133,12 @@ PARTS = {
             ("repetitions", 1), ("confirmation_repetitions", 1), ("warmups", 0))},
         "version": _field("protocol.version must be 1 or 2", type="integer", enum=list(SUPPORTED)),
         "benchmark_verify": _arguments("protocol.benchmark_verify", null=True),
+        "search_remeasure": _integer("protocol.search_remeasure", 0, MAX_SEARCH_REMEASURE),
+        "holdout_benchmarks": _field(
+            "protocol.holdout_benchmarks must be a list of at most 4 argument arrays",
+            type="array", maxItems=MAX_HOLDOUT_BENCHMARKS,
+            items=_arguments("protocol.holdout_benchmarks entry")),
+        "tuned_reference_build": _arguments("protocol.tuned_reference_build", null=True),
     }, required=["timeout_seconds", "build_timeout_seconds", "repetitions",
                  "confirmation_repetitions", "warmups"])),
     "schedule": {**_required("schedule", _object(

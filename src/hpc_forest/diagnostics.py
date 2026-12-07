@@ -353,7 +353,8 @@ class Diagnostics:
                      "build": str(build), "binary": str(binary), "phase": "search"}
         run, records = self._executor(directory, deadline, worktree)
         mode = collector if collector in {"compiler", "scorep", "scalasca"} else (
-            "symbols" if collector in {"perf-record", "hpctoolkit", "nsys", "ncu", "disassembly"} else "capture")
+            "symbols" if collector in {"perf-record", "hpctoolkit", "nsys", "ncu", "disassembly",
+                                     "maqao-lprof", "maqao-cqa", "maqao-oneview"} else "capture")
         environment, coverage = diagnostic_compiler.prepare(directory / "compiler", self.config, mode, run)
         cuda_environment = (diagnostic_cuda.prepare(directory / "cuda-capture", run)
                             if diagnostic_cuda.applicable(self.config, collector) else {})
@@ -499,6 +500,8 @@ class Diagnostics:
                     "perf-record": ("perf.data",), "hpctoolkit": ("hpctoolkit-measurements/*", "hpctoolkit-database/*"),
                     "nsys": ("*.nsys-rep", "*.sqlite"), "ncu": ("kernels.ncu-rep",),
                     "scorep": ("scorep-measurement/*.cubex",), "scalasca": ("scorep-measurement/*.cubex",),
+                    "maqao-lprof": ("maqao-lprof/**/*",), "maqao-cqa": ("maqao-cqa.log",),
+                    "maqao-oneview": ("maqao-oneview/**/*",),
                 }.get(collector, ())
                 for pattern in expected:
                     if not any(p.is_file() and p.stat().st_size for p in directory.glob(pattern)):
@@ -556,7 +559,7 @@ class Diagnostics:
         rows = []
         # Dynamic GPU trace first; then compiler/code evidence and counters.
         order = ("nsys", "compiler", "disassembly", "ncu", "runtime", "perf-stat",
-                 "perf-record", "hpctoolkit", "scorep", "scalasca")
+                 "perf-record", "hpctoolkit", "maqao-oneview", "scorep", "scalasca")
         for collector in order:
             reused = collector in previous
             try:

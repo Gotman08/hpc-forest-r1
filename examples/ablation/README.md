@@ -30,12 +30,16 @@ ne les avait comparés à AB-MCTS-A.
   Une panne garde un score absent. Une analyse de sensibilité compte une recherche absente
   comme une recherche sans gain.
 
-## Deux études
+## Études
 
-| Fichier | Modèle | Durée de recherche | Missions simultanées |
-|---|---|---:|---:|
-| `spec.json` | GPT-6 Luna, effort max | 30 min | 6 |
-| `spec-deepseek.json` | DeepSeek V4.1 Flash via dsh-romeo, effort max | 60 min | 15 |
+| Fichier | Modèle | Tâches | Durée de recherche | Missions simultanées |
+|---|---|---|---:|---:|
+| `spec.json` | GPT-6 Luna, effort max | `cases/` | 30 min | 6 |
+| `spec-deepseek.json` | DeepSeek V4.1 Flash via dsh-romeo, effort max | `cases/` | 60 min | 15 |
+| `spec-v5-deepseek.json` | DeepSeek V4.1 Flash via dsh-romeo, effort max | `cases-v5/` | 90 min | 15 |
+
+Les études ne se mélangent pas : tâches, budget ou moteur diffèrent. La v5 remplace les tâches
+de la v4, dont les entrées étaient trop petites (section suivante).
 
 Le 7 décembre 2026, la connexion ChatGPT de Codex sur ROMEO avait expiré. L'étude DeepSeek
 tourne sur une gateway RomeoLLM déjà allouée et mesure la même question avec un autre modèle.
@@ -53,6 +57,47 @@ partir du deuxième essai d'un arbre. À 60 min, il reste environ 40 min de rech
 plusieurs essais par arbre avec 3 essais simultanés par mission. Le rapport mesure, mission par mission, le temps de la Mère et le
 budget minimal d'un deuxième essai. L'étude Luna à 30 min peut tomber dans le même cas : lire
 le tableau « Les politiques ont-elles agi ? » avant le verdict.
+
+## Étude v5 : des tâches au-dessus du plancher
+
+Un programme optimisé sur les entrées v4 passait l'essentiel de son temps à lancer son
+processus. Toutes les politiques butaient alors sur le même plafond, qui venait de la tâche.
+La commande `hpc-forest-r1 plancher` mesure ce plancher : un programme vide lancé par la même
+commande de mesure. Une tâche utile laisse une grande marge entre sa référence et ce plancher,
+et encore une marge nette entre un bon programme et ce plancher.
+
+Ce qui change dans `cases-v5/` :
+
+- `byte_distance` et `graph_distances` : contrat, programme et tests publics identiques à la
+  v4. Seule l'entrée de mesure grandit, jusqu'aux limites du contrat : 64 cas, chaînes de
+  3 584 à 4 096 octets, graphes de 2 048 sommets et 6 144 à 10 240 arcs.
+  `tools/make_inputs_v5.py` les écrit, graine 20261207, sans dépendance. Les modèles ne voient
+  pas ce générateur. Empreintes SHA-256 :
+  `byte_distance/data/benchmark.bin` 83e0cb02…545d8c (493 479 octets),
+  `graph_distances/data/benchmark.bin` f10f1520…a01a38 (6 225 544 octets).
+- `matmul` : nouveau contrat. Les matrices v4 étaient périodiques et la somme de contrôle
+  linéaire, donc un programme pouvait la calculer en O(n²) sans faire le produit. En v5, A et B
+  viennent d'un hachage 32 bits de l'indice et la somme de contrôle porte sur C², qui exige le
+  produit entier. Mesure : `./solution 1200 12345`.
+
+Plancher vérifié sur ROMEO (job 852284, nœud x64cpu, médiane de 11 tours) :
+
+| Tâche | Référence | Plancher | Plafond si le calcul devenait gratuit |
+|---|---:|---:|---:|
+| `byte_distance` | 2,94 s | 2,53 ms | x1 163 |
+| `graph_distances` | 0,32 s | 2,39 ms | x134,5 |
+| `matmul` | 1,44 s | 2,74 ms | x526 |
+
+Un produit par blocs AVX2 sur un cœur (`tools/floor-candidates/matmul_blocked.c`) descend à
+0,22 s et reste 80 fois au-dessus du plancher.
+
+Budget de 90 min. Un arbre ne reçoit un deuxième essai que si le temps restant couvre la Mère,
+la réserve d'assemblage et de confirmation, puis l'essai estimé. À 60 min, ce seuil dépassait
+le budget pour certaines missions : elles ne pouvaient que s'élargir. À 90 min, la profondeur
+reste possible même avec une Mère lente.
+
+Skills de projet : aucun, pour les trois politiques. Une mission lancée par l'application ne
+pose pas `config.skills`, comme en v4. Le moteur est le commit épinglé par `remote-pipeline`.
 
 ## Commandes
 
@@ -82,6 +127,8 @@ python -m hpc_forest.webapp.ablation remote-pipeline examples/ablation/spec-deep
     --connection romeo-public.json --commit <SHA complet> --output pipeline.json
 ```
 
+La v5 se lance de la même façon avec `examples/ablation/spec-v5-deepseek.json`.
+
 Il a trois étapes. `freeze` télécharge le commit épinglé depuis GitHub, gèle les missions
 sur place (`freeze --in-place`) et écrit `runs/<mission>.sh`. `missions` démarre seulement si
 ce gel réussit. `analyse` attend la fin de toutes les tâches, quel que soit leur résultat.
@@ -105,6 +152,10 @@ Les recherches de 20 min de blind-generalization ont occupé leur job de 14 à 1
   135 cœur·h réservés, environ 110 cœur·h consommés. Trois vagues de 15 missions d'environ
   75 min : durée murale d'environ 4 h. Les GPU de la gateway sont partagés avec les autres
   travaux et doivent tenir toute l'étude.
+- Étude v5 : 45 jobs de 2 cœurs, limite 2 h chacun (partition `short`). Au plus 180 cœur·h
+  réservés, environ 150 cœur·h consommés. Trois vagues de 15 missions d'environ 100 min :
+  durée murale d'environ 5 h. Deux instances DeepSeek derrière la même gateway, soit 16 GPU
+  pendant l'étude.
 
 ## Limites
 
@@ -112,4 +163,5 @@ Les recherches de 20 min de blind-generalization ont occupé leur job de 14 à 1
   de paires. Le test exact ne suppose aucune loi.
 - La graine TreeQuest change entre répétitions. La variation dominante vient du modèle.
 - Le résultat vaut pour ces trois tâches, ce modèle, cet effort et cette durée.
+- Les missions tournent sans skill de projet. Le résultat ne dit rien des skills.
 - N-Body CUDA est exclu : le parcours GPU de l'application n'est pas validé.

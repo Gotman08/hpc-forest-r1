@@ -1,9 +1,9 @@
 """Écrit les entrées de mesure agrandies de l'étude v5 (byte_distance, graph_distances).
 
 Les contrats ne changent pas : seules les données de mesure grandissent, jusqu'aux limites
-des contrats. En v4, les programmes livrés passaient de 41 à 76 % de leur temps à lancer un
-processus : aucune politique ne pouvait plus rien y gagner. Les tailles visent une référence
-de plusieurs centaines de millisecondes et un meilleur programme connu loin du plancher.
+des contrats. Les entrées v4 étaient trop petites : le lancement du processus dominait le
+temps d'un programme optimisé. Les tailles visent une référence de plusieurs centaines de
+millisecondes et un bon programme loin du plancher de lancement.
 
 Usage : python make_inputs_v5.py <dossier cases-v5>
 Le générateur reste hors des dossiers de tâche : les modèles ne le voient pas.

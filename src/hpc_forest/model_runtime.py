@@ -29,15 +29,60 @@ def structured_output_args(model: str, schema_path: Path, *, tools_enabled: bool
     return [] if model == DSH_MODEL and tools_enabled else ["--output-schema", str(schema_path)]
 
 
-def validate_structured_output(model: str, data, schema: dict) -> None:
-    if model == DSH_MODEL:
-        from jsonschema import Draft202012Validator, ValidationError
+def _schema_types(schema: dict) -> set:
+    kind = schema.get("type")
+    return {kind} if isinstance(kind, str) else set(kind) if isinstance(kind, list) else set()
 
-        try:
-            Draft202012Validator(schema).validate(data)
-        except ValidationError as exc:
-            raise ValueError("Response violates the requested JSON schema at "
-                             + exc.json_path[:200] + " (" + str(exc.validator) + ")") from None
+
+def _drop_undeclared_keys(data, schema, path: str, dropped: list[str]) -> None:
+    """Remove, in place, the keys that a closed object schema does not declare.
+
+    Only plain properties and array items are walked: inside anyOf, oneOf or
+    allOf every key stays and the schema decides alone.
+    """
+    if not isinstance(schema, dict):
+        return
+    types = _schema_types(schema)
+    if isinstance(data, dict) and "object" in types:
+        properties = schema.get("properties")
+        if not isinstance(properties, dict):
+            return
+        if schema.get("additionalProperties") is False:
+            for key in [key for key in data if key not in properties]:
+                dropped.append(f"{path}.{key}"[:200])
+                del data[key]
+        for key, child in properties.items():
+            if key in data:
+                _drop_undeclared_keys(data[key], child, f"{path}.{key}", dropped)
+    elif isinstance(data, list) and "array" in types:
+        for index, item in enumerate(data):
+            _drop_undeclared_keys(item, schema.get("items"), f"{path}[{index}]", dropped)
+
+
+def validate_structured_output(model: str, data, schema: dict, *, grammar: bool = True) -> list[str]:
+    """Check a DeepSeek answer against its schema; return the undeclared keys dropped.
+
+    With tools enabled, DeepSeek answers without a decoding grammar (no
+    --output-schema). On ROMEO (2026-12-07) such turns added filler keys to complete
+    answers: "extra": null, "objective_note": null, "hypotheses_extra": "",
+    "missing_information_extra_note": "not used", "missing_information_duplicate_guard":
+    "n/a". No consumer reads an undeclared key, and strict schemas require every declared
+    one, so for those turns such keys are dropped before validation. Every declared
+    field keeps its full check. A turn decoded under the grammar stays fully strict.
+    """
+    if model != DSH_MODEL:
+        return []
+    from jsonschema import Draft202012Validator, ValidationError
+
+    dropped: list[str] = []
+    if not grammar:
+        _drop_undeclared_keys(data, schema, "$", dropped)
+    try:
+        Draft202012Validator(schema).validate(data)
+    except ValidationError as exc:
+        raise ValueError("Response violates the requested JSON schema at "
+                         + exc.json_path[:200] + " (" + str(exc.validator) + ")") from None
+    return dropped
 
 
 def overrides(model: str, settings: dict | None = None) -> dict:

@@ -43,6 +43,10 @@ def recoverable_output_limit(request, response, events):
             and terminal[0]["error"].get("message") == OUTPUT_LIMIT)
 
 
+# Mother's assembly code turns and her selection turns between them share one native thread.
+ASSEMBLY_META_ROLES = frozenset({"mother-final-assembly", "mother-memory-selection"})
+
+
 def recoverable_structured_rejection(request, response, events):
     """Keep a completed native turn even when its decision fails local validation."""
     terminal = [e for e in events if e.get("type") in {"turn.failed", "turn.completed"}]
@@ -52,7 +56,7 @@ def recoverable_structured_rejection(request, response, events):
                 and turn["phase"] == "steering") or (
                     request.get("meta_role") == "mother-preparation"
                     and turn["phase"] == "planning" and turn["turn"] == 0) or (
-                        request.get("meta_role") == "mother-final-assembly"
+                        request.get("meta_role") in ASSEMBLY_META_ROLES
                         and turn["phase"] == "assembly")
     return (eligible
             and response.get("error") is not None and not response.get("infrastructure_error")

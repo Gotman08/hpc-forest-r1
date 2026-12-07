@@ -181,17 +181,25 @@ def authorized_discovery(item: dict, *, romeo: bool, documentation: bool, diagno
     Earlier Codex CLIs report these built-in calls under the "codex" server.
     Codex 0.164 (ROMEO, 2026-12-07) reports them under the server they inspect,
     with that same server as argument: only that exact form is accepted.
+    DeepSeek can also name the server with the text "null": Codex then fails the
+    lookup of an unknown server "null" and reads nothing. That failed form is
+    accepted too, never one that returned a result.
     """
     servers = (({"romeo"} if romeo else set()) | ({"hpc_docs"} if documentation else set())
                | ({"hpc_diagnostics"} if diagnostics else set()))
     owner = item.get("server")
-    if (not servers or not isinstance(owner, str) or (owner != "codex" and owner not in servers)
+    if (not servers or not isinstance(owner, str)
             or item.get("tool") not in {"list_mcp_resources", "list_mcp_resource_templates"}):
         return False
     arguments = item.get("arguments")
     if not isinstance(arguments, dict) or set(arguments) - {"server", "cursor"}:
         return False
     server, cursor = arguments.get("server"), arguments.get("cursor")
+    if owner == server == "null" and owner not in servers:
+        return (item.get("status") in {"in_progress", "failed"} and item.get("result") is None
+                and (cursor is None or isinstance(cursor, str)))
+    if owner != "codex" and owner not in servers:
+        return False
     if owner != "codex" and server != owner:
         return False
     return ((server is None or isinstance(server, str) and server in servers)

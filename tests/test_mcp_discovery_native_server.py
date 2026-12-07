@@ -87,3 +87,57 @@ def test_unhashable_server_is_refused_without_crashing(tmp_path):
     item = {"id": "call", "type": "mcp_tool_call", "server": ["hpc_docs"],
             "tool": "list_mcp_resources", "arguments": {"server": "hpc_docs"}}
     assert _usage(tmp_path, [item])[1]
+
+
+# Ablation v4 mission 0867b325 (2026-12-07): a DeepSeek Mother sent the text "null" as
+# server and cursor. Codex 0.164 failed the lookup of an unknown server "null". These
+# are the exact observed events; the guard ended the investigation for them.
+NULL_SERVER = [
+    {"type": "item.started", "item": {"id": "item_30", "type": "mcp_tool_call", "server": "null",
+     "tool": "list_mcp_resources", "arguments": {"cursor": "null", "server": "null"},
+     "result": None, "error": None, "status": "in_progress"}},
+    {"type": "item.completed", "item": {"id": "item_30", "type": "mcp_tool_call", "server": "null",
+     "tool": "list_mcp_resources", "arguments": {"cursor": "null", "server": "null"}, "result": None,
+     "error": {"message": "resources/list failed: unknown MCP server 'null'"}, "status": "failed"}},
+    {"type": "item.started", "item": {"id": "item_31", "type": "mcp_tool_call", "server": "null",
+     "tool": "list_mcp_resource_templates", "arguments": {"cursor": "null", "server": "null"},
+     "result": None, "error": None, "status": "in_progress"}},
+    {"type": "item.completed", "item": {"id": "item_31", "type": "mcp_tool_call", "server": "null",
+     "tool": "list_mcp_resource_templates", "arguments": {"cursor": "null", "server": "null"}, "result": None,
+     "error": {"message": "resources/templates/list failed: unknown MCP server 'null'"}, "status": "failed"}},
+]
+
+
+def _replay(tmp_path, events, *, documentation=True, diagnostics=True):
+    log = tmp_path / "observed.jsonl"
+    events = [*events, {"type": "turn.completed", "usage": {"input_tokens": 12, "output_tokens": 3}}]
+    log.write_text("\n".join(json.dumps(event) for event in events), encoding="utf-8")
+    return usage_from_events(log, allow_documentation=documentation,
+                             diagnostic_tools=DIAGNOSTIC_TOOLS if diagnostics else ())
+
+
+def test_observed_failed_lookup_of_a_null_server_is_allowed(tmp_path):
+    usage, forbidden = _replay(tmp_path, NULL_SERVER)
+    assert not forbidden and usage["forbidden_tool_events"] == []
+    assert [call["allowed"] for call in usage["mcp_tool_calls"]] == [True, True]
+
+
+@pytest.mark.parametrize("change", [
+    {"status": "completed", "result": {"content": []}},
+    {"result": {"content": [{"type": "text", "text": "resources"}]}},
+    {"status": "completed"},
+    {"arguments": {"server": "null", "uri": "file:///private"}},
+    {"arguments": {"server": "null", "cursor": 3}},
+    {"arguments": {"server": "hpc_docs"}},
+    {"arguments": {}},
+    {"server": "hpc_docs"},
+    {"tool": "read_mcp_resource"},
+    {"type": "command_execution"},
+])
+def test_the_null_server_form_stays_narrow(tmp_path, change):
+    item = {**NULL_SERVER[1]["item"], **change}
+    assert _replay(tmp_path, [{"type": "item.completed", "item": item}])[1]
+
+
+def test_the_null_server_form_needs_a_bound_mcp_server(tmp_path):
+    assert _replay(tmp_path, NULL_SERVER, documentation=False, diagnostics=False)[1]

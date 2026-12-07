@@ -223,6 +223,45 @@ sans version garde le protocole 1, y compris à la reprise.
   sont tirées au moment de chaque confirmation ; un contrat ne stocke plus les
   sorties attendues de confirmation, recalculées par la référence protégée.
 
+## Garde anti-triche
+
+Les autres gardes protègent des fichiers. `source_guard.py` lit ce que fait le
+programme candidat. Les nouvelles campagnes le figent dans `source_guard` ; une
+configuration figée sans cette clé garde son évaluation historique.
+
+- **Règles sur les sources.** Avant toute compilation, l'évaluateur lit les
+  fichiers C, C++ et CUDA de `src/`, commentaires et chaînes neutralisés. Une
+  règle ne s'applique qu'à une capacité absente du programme importé (commit
+  racine du dépôt de campagne) : l'original n'est jamais rejeté pour son propre
+  code, et la référence n'est jamais jugée. Règles toujours actives :
+  `process-control` (fork, system, popen, exec), `network`, `raw-syscall`,
+  `evaluator-probe` (variables `FOREST_*`, fichiers protégés, `getppid`) et
+  `cross-run-state` (écriture de fichiers, mémoire partagée, `/tmp`, `/dev/shm`) :
+  une exécution pourrait stocker un résultat relu par la suivante.
+- **Streams CUDA.** Un stream créé par le candidat doit être synchronisé avant
+  la fin du programme (`cuda-stream-sync`, désactivable par `cuda_streams`).
+- **Contrat de la tâche.** `restrictions` active des interdits écrits dans le
+  contrat : `filesystem_inspection`, `environment_inspection`,
+  `process_inspection`, `timing_inspection`. `rules` ajoute des règles
+  `{id, pattern, reason, scope}` converties des cas rencontrés. Avec les quatre
+  restrictions du contrat blind-generalization, le garde rejette la sortie
+  produit creux R2 (`fstat`, ligne 42, et `_fstat64`, ligne 29) et accepte les
+  neuf autres sorties livrées, comme la revue manuelle.
+- **Plancher physique.** `floor_seconds`, ou `roofline` (`flops`/`peak_flops`,
+  `bytes`/`peak_bytes_per_second`), fixe le temps minimal d'une exécution
+  chronométrée. Une exécution plus rapide est une violation. Une référence plus
+  rapide que ce plancher arrête la campagne : le plancher est faux.
+- **Mémoire de pointe.** Le premier échauffement, jamais chronométré, mesure la
+  mémoire résidente maximale (`wait4`, Linux). Le candidat est rejeté au-delà de
+  `memory_ratio` fois l'original plus `memory_slack_mib` (4 et 64 Mio par
+  défaut). La mémoire GPU n'est pas observée.
+
+Une violation donne `contract_violation`, correct faux et score 0. Le rapport
+`source-guard.json` (fichier, ligne, extrait, raison) est le premier journal du
+candidat : le harnais de développement le montre au modèle. Les règles actives
+figurent aussi dans le contexte des modèles (`evaluation_guard`). Ce sont des
+heuristiques : les passer ne prouve pas l'absence d'une autre triche.
+
 ## Persistance
 
 `staging → planned → submitting → queued → running → confirming → completed`.

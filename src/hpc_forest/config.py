@@ -24,6 +24,8 @@ from .core import ForestError
 from .forest import persistent_mother, validate_forest
 from .model_policy import EFFORT, MODEL, generator_pool, require_identity
 from .model_skills import validate_settings as validate_skills
+from .source_guard import DEFAULT_SETTINGS as SOURCE_GUARD
+from .source_guard import settings as validate_source_guard
 from .submission import validate_submission
 from .support.budgets import (
     FINISH_STARTED,
@@ -87,6 +89,9 @@ DEFAULT = {
     "harness": {"enabled": False, "max_attempts": 2, "call_token_ceiling": None,
                 "research": {"enabled": False, "corpus": None, "corpus_sha256": None,
                              "allowed_hosts": []}},
+    # New campaigns read candidate code, time and memory; a frozen configuration
+    # without this key keeps its historical semantics (source_guard.settings).
+    "source_guard": copy.deepcopy(SOURCE_GUARD),
 }
 
 
@@ -163,6 +168,7 @@ def validate(c: dict) -> None:
     check(c, "protocol", "schedule")
     _integrations(c)
     check(c, "commands", "minimum_gain")
+    validate_source_guard(c)
 
 
 def _generators(c: dict) -> None:

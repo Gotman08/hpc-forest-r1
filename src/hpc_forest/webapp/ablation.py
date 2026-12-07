@@ -474,6 +474,29 @@ def _tree_shape(registry: Path, epoch: int) -> dict:
     return shape
 
 
+def _costs(registry: Path, control_model: str | None) -> dict:
+    """Tokens of a campaign, by model and by part: research trees or everything else.
+
+    A slot charged to a research trial (role not G*) belongs to the trial's generator, or to
+    the control model when the trial names none. Every other slot (Mother, her critique, the
+    analysts, the assembly, confirmation) belongs to the control model."""
+    connection = sqlite3.connect(Path(registry).resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        slots = connection.execute("SELECT id, tokens_used, usage_known FROM slots").fetchall()
+        trials = dict(connection.execute("SELECT slot_id, mission FROM trials WHERE role NOT LIKE 'G%'"))
+    finally:
+        connection.close()
+    costs = {"tokens_used": 0, "tree_tokens": 0, "control_tokens": 0, "unknown_usage_calls": 0, "by_model": {}}
+    for slot, used, known in slots:
+        mission = json.loads(trials[slot]) if slot in trials else None
+        model = ((mission or {}).get("generator") or {}).get("model") or control_model or "unknown"
+        costs["tokens_used"] += used
+        costs["tree_tokens" if mission is not None else "control_tokens"] += used
+        costs["unknown_usage_calls"] += known == 0
+        costs["by_model"][model] = costs["by_model"].get(model, 0) + used
+    return costs
+
+
 def collect(plan_path: Path, output: Path, runs_root: Path | None = None) -> Path:
     plan_path = Path(plan_path).resolve(strict=True)
     plan = json.loads(plan_path.read_text(encoding="utf8"))
@@ -516,6 +539,10 @@ def collect(plan_path: Path, output: Path, runs_root: Path | None = None) -> Pat
             row["shape"] = _tree_shape(registry, campaign["epoch"])
         except (sqlite3.Error, ValueError, TypeError):
             row["shape"] = None
+        try:
+            row["costs"] = _costs(registry, campaign.get("model"))
+        except (sqlite3.Error, ValueError, TypeError):
+            row["costs"] = None
         rows.append(row)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -652,6 +679,7 @@ def analyse(document: dict) -> dict:
             trials = [r["research"]["trials"] for r in group if r.get("research")]
             shapes = [r["shape"] for r in group if (r.get("shape") or {}).get("trees")]
             elapsed = [r["elapsed_seconds"] for r in group if r.get("elapsed_seconds") is not None]
+            costs = [r["costs"] for r in group if r.get("costs")]
             cells.append({"case": case, "arm": arm, "planned": len(group), "measured": len(values),
                           "geometric_mean": _geomean(values),
                           "interval": [math.exp(v) for v in interval] if interval else None,
@@ -666,7 +694,14 @@ def analyse(document: dict) -> dict:
                           "median_trials_per_tree": statistics.median(
                               sum(x["trials_per_tree"]) / x["trees"] for x in shapes) if shapes else None,
                           "median_max_depth": statistics.median(x["max_depth"] for x in shapes) if shapes else None,
-                          "policy_decisions": sum(x["policy_decisions"] for x in shapes)})
+                          "policy_decisions": sum(x["policy_decisions"] for x in shapes),
+                          "median_tokens": statistics.median(c["tokens_used"] for c in costs) if costs else None,
+                          "median_control_tokens": statistics.median(
+                              c["control_tokens"] for c in costs) if costs else None,
+                          "median_tree_tokens": statistics.median(c["tree_tokens"] for c in costs) if costs else None,
+                          "median_mother_seconds": statistics.median(
+                              x["mother_seconds"] for x in shapes if type(x.get("mother_seconds")) in (int, float))
+                          if any(type(x.get("mother_seconds")) in (int, float) for x in shapes) else None})
     shapes = [r["shape"] for r in runs if (r.get("shape") or {}).get("trees")]
     timing = {}
     for key in ("mother_seconds", "second_trial_budget_seconds"):
@@ -703,6 +738,10 @@ def _minutes(seconds):
     return _number(round(seconds / 60, 1)) + " min"
 
 
+def _millions(value):
+    return "—" if value is None else f"{value / 1e6:.2f}".replace(".", ",") + " M"
+
+
 def _number(value):
     return "—" if value is None else f"{value:g}".replace(".", ",")
 
@@ -728,7 +767,9 @@ STATUS = {"measured": "mesurée", "unconfirmed": "sans reçu de confirmation", "
 
 def render(analysis: dict) -> str:
     level = round(100 * analysis["confidence"])
-    lines = [f"# Ablation {analysis['study']} : AB-MCTS face aux témoins", ""]
+    mixes = len({json.dumps(m, sort_keys=True) for m in (analysis.get("arm_models") or {}).values()}) > 1
+    lines = [f"# Étude {analysis['study']} : modèles de Mother et des arbres" if mixes
+             else f"# Ablation {analysis['study']} : AB-MCTS face aux témoins", ""]
     engine = analysis.get("engine") or {}
     lines += [f"Moteur : commit `{engine.get('commit') or 'inconnu'}`"
               + ("" if engine.get("clean") else " (copie non propre ou inconnue)")
@@ -789,6 +830,16 @@ def render(analysis: dict) -> str:
                       f"{_minutes(second[1])} en médiane (de {_minutes(second[0])} à {_minutes(second[2])}, "
                       f"{second[3]} missions). En dessous, chaque idée reçoit un seul essai et les politiques "
                       "ne décident rien."]
+    if any(cell.get("median_tokens") is not None for cell in analysis["cells"]):
+        lines += ["", "## Coût en tokens et temps de la Mère", "",
+                  "| Tâche | Bras | Tokens (médiane) | Mother et contrôle | Arbres | Mère avant le 1er essai |",
+                  "|---|---|---:|---:|---:|---:|"]
+        for cell in analysis["cells"]:
+            lines.append(f"| {cell['case']} | {cell['arm']} | {_millions(cell.get('median_tokens'))} "
+                         f"| {_millions(cell.get('median_control_tokens'))} | {_millions(cell.get('median_tree_tokens'))} "
+                         f"| {'—' if cell.get('median_mother_seconds') is None else _minutes(cell['median_mother_seconds'])} |")
+        lines += ["", "Tokens comptés par le registre de chaque mission : les essais d'arbre au modèle qui "
+                  "les a générés, tout le reste au modèle principal. En millions."]
     for mode, title in (("complete_pairs", "Comparaisons appariées, paires complètes"),
                         ("absent_as_no_gain", "Sensibilité : recherche absente comptée sans gain (1,00×)")):
         lines += ["", f"## {title}", "",

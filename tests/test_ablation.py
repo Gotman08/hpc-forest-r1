@@ -257,6 +257,8 @@ def test_collect_reads_a_confirmed_campaign_and_checks_its_identity(config, tmp_
     assert sum(shape["trials_per_tree"]) == rows[0]["research"]["trials"]
     assert shape["policy_decisions"] == rows[0]["research"]["trials"] - shape["trees"]
     assert shape["mother_seconds"] >= 0
+    costs = rows[0]["costs"]
+    assert costs["tokens_used"] == costs["tree_tokens"] + costs["control_tokens"] >= 0
     # The same registry read as another arm's run: refused, never scored for that arm.
     assert rows[1]["status"] == "protocol_mismatch" and rows[1]["speedup"] is None
     assert len(rows[1]["identity_problems"]) == 2
@@ -465,3 +467,22 @@ def test_freeze_gives_each_arm_its_mother_and_tree_models(tmp_path):
         {**r, "status": "absent", "speedup": None} for r in plan["runs"]]})})
     assert "## Modèles des bras" in report and "| mere-ergo-arbres-ds | dsh-ergo-1m (max) | " \
         "dsh-deepseek-v4.1-flash-1017-1m (max) |" in report
+
+
+def test_costs_charge_tree_trials_to_their_generator_and_the_rest_to_mother(tmp_path):
+    registry = tmp_path / "registry.sqlite3"
+    connection = sqlite3.connect(registry)
+    connection.executescript(
+        "CREATE TABLE slots(id TEXT, tokens_used INTEGER, usage_known INTEGER);"
+        "CREATE TABLE trials(slot_id TEXT, role TEXT, mission TEXT);")
+    deepseek = {"model": "dsh-deepseek-v4.1-flash-1017-1m", "reasoning_effort": "max"}
+    connection.executemany("INSERT INTO slots VALUES (?,?,?)", [
+        ("mother", 1000, 1), ("t1", 200, 1), ("t2", 300, 0), ("t3", 50, 1), ("g", 400, 1)])
+    connection.executemany("INSERT INTO trials VALUES (?,?,?)", [
+        ("t1", "A", json.dumps({"generator": deepseek})), ("t2", "B", json.dumps({"generator": deepseek})),
+        ("t3", "C", json.dumps({"generator": {}})), ("g", "G", json.dumps({"generator": {}}))])
+    connection.commit()
+    connection.close()
+    costs = ablation._costs(registry, "dsh-ergo-1m")
+    assert costs == {"tokens_used": 1950, "tree_tokens": 550, "control_tokens": 1400, "unknown_usage_calls": 1,
+                     "by_model": {"dsh-ergo-1m": 1450, deepseek["model"]: 500}}

@@ -28,6 +28,17 @@
   encore en cours reçoit un rapport qui n'annonce aucun résultat.
   `hpc_forest.final_report` porte le gabarit ; l'état affiché et les temps
   confirmés suivent une seule règle, commune à l'application et au rapport.
+- Mesures fiables (protocole 2, nouvelles campagnes) : un candidat dont les
+  trois échantillons de tri annoncent au moins `minimum_gain` est remesuré en
+  série neuve entrelacée avec la référence (`protocol.search_remeasure`, 3 paires
+  par défaut), et sa récompense d'arbre vient de cette série. Un gain chanceux
+  n'attire donc plus l'expansion d'AB-MCTS. `protocol.holdout_benchmarks` ajoute
+  des charges réservées à la remesure finale : un ralentissement significatif
+  ou un échec sur l'une d'elles refuse la promotion.
+  `protocol.tuned_reference_build` rapporte aussi le gain contre la référence
+  compilée avec de meilleures options. L'application expose ces réglages par
+  trois champs de contrat : `seed` (0 à 1 000 000 000, 23 par défaut, gelé dans
+  le lancement), `holdout_benchmark_command` et `tuned_build_command`.
 - Exemple CUDA : `pilot.py` remplaçait `Evaluator` dans `hpc_forest.controller`,
   que le contrôleur n'utilise plus depuis le 25 octobre 2026. Une campagne
   préparée depuis classait donc ses candidats sur la durée totale du processus

@@ -15,7 +15,7 @@ from hpc_forest.memory.store import sync_memory
 from hpc_forest.search import Search
 from hpc_forest.search.binary import SearchExhausted, enabled
 
-from . import active_forest, forest_scheduler
+from . import active_forest, forest_scheduler, source_guard
 from .active_reporting import summary as active_summary
 from .active_settings import enabled as active_enabled
 from .active_state import context as active_context
@@ -469,6 +469,10 @@ class Controller:
                 if mission.budget_phase == "postprocess" else
                 self.config["budget"]["tokens"] - self.db.costs("search")["tokens_used"]),
         }
+        guard = source_guard.settings(self.config)
+        if guard is not None:
+            # The controller enforces these rules; models learn them before proposing code.
+            context["evaluation_guard"] = source_guard.describe(guard)
         target_description = self.config.get("forest", {}).get("target_description")
         if target_description:
             context["optimization_target_as_data"] = target_description

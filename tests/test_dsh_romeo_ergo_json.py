@@ -142,3 +142,42 @@ def test_valid_brackets_before_names_are_untouched(tmp_path, raw, expected):
 def test_other_missing_separators_stay_refused(tmp_path, raw):
     with pytest.raises(json.JSONDecodeError):
         _read(tmp_path, raw)
+
+
+# ROMEO, job 852912_18 (Mother investigation): a whole answer, a Markdown rule,
+# then a rewritten copy of the same object. The mission ended on "Extra data".
+REWRITTEN = {"observations": "Baseline 1.754 s, k loop 99.5 %.", "hypotheses": "H1 latency bound.",
+             "missing_information": "L3 size.", "next_measurements": "Runtime of each variant."}
+REPEATED = json.dumps(FIELDS, indent=2) + "\n\n---\n\n" + json.dumps(REWRITTEN)
+
+
+def test_observed_repeated_answer_has_the_reported_fault():
+    with pytest.raises(json.JSONDecodeError, match="Extra data: line 8 column 1"):
+        json.loads(REPEATED, strict=False)
+
+
+@pytest.mark.parametrize("raw,expected", [
+    (REPEATED, FIELDS),
+    ('{"a": "x"}\n***\n{"a": "y"}', {"a": "x"}),
+    ('{"a": "x", "b": [1]}\r\n\r\n_____\r\n\r\n{"b": [2], "a": "y"}\n', {"a": "x", "b": [1]}),
+    ('{"a": "x"}\n---\n{"a": "y"}</｜DSML｜ parameter>', {"a": "x"}),
+    ('{"a": "x","\n  "b": "y"}\n---\n{"a": "z", "b": "w"}', {"a": "x", "b": "y"}),
+])
+def test_repeated_answer_after_a_rule_keeps_the_first(tmp_path, raw, expected):
+    assert _read(tmp_path, raw) == expected
+
+
+@pytest.mark.parametrize("raw", [
+    '{"a": "x"}\n---\n{"b": 1}',
+    '{"a": "x"}\n---\n{"a": "y", "b": 1}',
+    '{"a": "x"}\n---\n{"a": "y"}\nmore',
+    '{"a": "x"}\n---\n{"a": "y"',
+    '{"a": "x"}\n---\nThe answer above is final.',
+    '{"a": "x"}\n-- \n{"a": "y"}',
+    '{"a": "x"} --- {"a": "y"}',
+    '{"a": "x"}\nNote ---\n{"a": "y"}',
+    '{"a": "x"}\n---\n["a"]',
+])
+def test_other_repeated_content_stays_refused(tmp_path, raw):
+    with pytest.raises(json.JSONDecodeError):
+        _read(tmp_path, raw)

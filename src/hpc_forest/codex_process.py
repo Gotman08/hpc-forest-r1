@@ -184,10 +184,19 @@ def authorized_discovery(item: dict, *, romeo: bool, documentation: bool, diagno
     DeepSeek can also name the server with the text "null": Codex then fails the
     lookup of an unknown server "null" and reads nothing. That failed form is
     accepted too, never one that returned a result.
+    Amazon Ergo can try read_mcp_resource on a bound server (ROMEO, job 852277:
+    `hpc-docs://catalog`). Forest's servers publish no resource, Codex fails the
+    read and nothing is read. Only that failed read, without a result, is accepted.
     """
     servers = (({"romeo"} if romeo else set()) | ({"hpc_docs"} if documentation else set())
                | ({"hpc_diagnostics"} if diagnostics else set()))
     owner = item.get("server")
+    if item.get("tool") == "read_mcp_resource":
+        arguments = item.get("arguments")
+        return (isinstance(owner, str) and owner in servers and isinstance(arguments, dict)
+                and set(arguments) == {"server", "uri"} and arguments["server"] == owner
+                and isinstance(arguments["uri"], str)
+                and item.get("status") in {"in_progress", "failed"} and item.get("result") is None)
     if (not servers or not isinstance(owner, str)
             or item.get("tool") not in {"list_mcp_resources", "list_mcp_resource_templates"}):
         return False

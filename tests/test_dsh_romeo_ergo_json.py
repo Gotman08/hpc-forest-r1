@@ -63,3 +63,82 @@ def test_valid_documents_are_untouched(tmp_path, raw, expected):
 def test_other_faults_stay_refused(tmp_path, raw):
     with pytest.raises(json.JSONDecodeError):
         _read(tmp_path, raw)
+
+
+# ROMEO, job 852277: a complete Ergo code proposal closed once too often, `}]}}`.
+SURPLUS = json.dumps({"hypothesis": "MR=4 x NR=2.", "files": [{"path": "src/kernel.c", "content": "int x;\n"}],
+                      "memory_lessons": [{"claim": "B reuse.", "evidence_ids": ["baseline-e1"]}]}) + "}"
+
+
+def test_observed_surplus_closer_has_the_reported_fault():
+    with pytest.raises(json.JSONDecodeError, match="Extra data"):
+        json.loads(SURPLUS, strict=False)
+    assert SURPLUS.endswith("}]}}")
+
+
+@pytest.mark.parametrize("raw,expected", [
+    (SURPLUS, json.loads(SURPLUS[:-1])),
+    ('{"a": [1]}]', {"a": [1]}),
+    ('{"a": "x"}\n}\n', {"a": "x"}),
+    ('{"a": "x"}}' + "</｜DSML｜ parameter>", {"a": "x"}),
+    ('{"a": "x","\n  "b": "y"}}', {"a": "x", "b": "y"}),
+])
+def test_surplus_closers_are_dropped(tmp_path, raw, expected):
+    assert _read(tmp_path, raw) == expected
+
+
+@pytest.mark.parametrize("raw", [
+    '{"a": "x"}{"b": 1}',
+    '{"a": "x"}} trailing',
+    '{"a": "x"}},',
+    '["a"]]',
+    '{"a": "x"}{',
+])
+def test_other_trailing_content_stays_refused(tmp_path, raw):
+    with pytest.raises(json.JSONDecodeError):
+        _read(tmp_path, raw)
+
+
+# ROMEO, job 852277 (final assembly): `,"` lost between a closed array and the next
+# name, and the object closed once too often.
+MISSING = ('{"hypothesis": "Integration.", "files": [{"path": "src/kernel.c", "content": '
+           '"    matmul_scalaire(n, a, b, c);\\n}\\n"}]notes": "This is a controlled integration.", '
+           '"memory_lessons": [{"claim": "T1 tile.", "evidence_ids": ["e4d0cce922ab4c99"]}]}}')
+
+
+def test_observed_missing_separator_has_the_reported_fault():
+    with pytest.raises(json.JSONDecodeError, match="Expecting ',' delimiter"):
+        json.loads(MISSING, strict=False)
+
+
+@pytest.mark.parametrize("raw,expected", [
+    (MISSING, {"hypothesis": "Integration.",
+               "files": [{"path": "src/kernel.c", "content": "    matmul_scalaire(n, a, b, c);\n}\n"}],
+               "notes": "This is a controlled integration.",
+               "memory_lessons": [{"claim": "T1 tile.", "evidence_ids": ["e4d0cce922ab4c99"]}]}),
+    ('{"a": {"b": 1}c": 2}', {"a": {"b": 1}, "c": 2}),
+    ('{"a": [1]\n  c": 2}', {"a": [1], "c": 2}),
+    ('{"code": "v[i]n\\":", "a": [1]c": 2}', {"code": 'v[i]n":', "a": [1], "c": 2}),
+])
+def test_missing_member_separator_is_restored(tmp_path, raw, expected):
+    assert _read(tmp_path, raw) == expected
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ('{"a]b": 1}', {"a]b": 1}),
+    ('{"a": "x]y\\": 1"}', {"a": 'x]y": 1'}),
+    ('{"code": "v[i]n\\":"}', {"code": 'v[i]n":'}),
+])
+def test_valid_brackets_before_names_are_untouched(tmp_path, raw, expected):
+    assert _read(tmp_path, raw) == expected
+
+
+@pytest.mark.parametrize("raw", [
+    '{"a": [1]c: 2}',
+    '{"a": [1]"c" 2}',
+    '{"a": "x"c": 2}',
+    '{"a": [1]1c": 2}',
+])
+def test_other_missing_separators_stay_refused(tmp_path, raw):
+    with pytest.raises(json.JSONDecodeError):
+        _read(tmp_path, raw)

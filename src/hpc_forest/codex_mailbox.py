@@ -45,6 +45,28 @@ _FILE_READ_RETRY_DELAYS = (0.02, 0.05, 0.1, 0.2) if os.name == "nt" else ()
 # Historical budgeted campaigns used this accounting reservation. New requests
 # have no application ceiling and never present this estimate as a real bound.
 TOKEN_CEILING = NATIVE_TOKEN_CEILING
+# DeepSeek can end its final message with the closing tags of its own tool-call
+# template (observed on ROMEO: "</｜DSML｜ parameter>", "</｜DSML｜ invoke>",
+# "</｜DSML｜ calls>"). They are template residue, not content.
+_DSML_CLOSERS = re.compile(
+    r"(?:\s*</[｜|]DSML[｜|]\s*(?:parameter|invoke|function_calls|tool_calls|calls)\s*>)+\s*\Z")
+# DeepSeek can also abandon a last member: a comma and a lone opening quote just
+# before the final brace (ROMEO, job 852120: a complete Mother investigation that
+# ended in `decision.","}`). A member without a name holds no content.
+_ABANDONED_MEMBER = re.compile(r',\s*"\s*\}\s*\Z')
+
+
+def _without_end_residue(text: str) -> list[str]:
+    """DeepSeek's answer without its end residue, least changed first; empty when there is none."""
+    closers = _DSML_CLOSERS.search(text)
+    body = text[:closers.start()] if closers is not None else text
+    if not body.strip():
+        return []
+    candidates = [body] if body != text else []
+    abandoned = _ABANDONED_MEMBER.search(body)
+    if abandoned is not None:
+        candidates.append(body[:abandoned.start()] + "}")
+    return candidates
 
 
 def unavailable_usage(request: dict) -> dict:
@@ -98,10 +120,31 @@ def bounded_json(path: Path, maximum: int = MAX_RESPONSE_BYTES, *, allow_json_fe
             raise
         # Keep the complete response and its original bytes as evidence. Accept
         # only a single enclosing JSON block, never prose or extracted fragments.
-        fenced = re.fullmatch(r"```json[ \t]*\r?\n([\s\S]*)\r?\n```", raw.decode("utf-8").strip())
-        if fenced is None:
-            raise
-        data = json.loads(fenced.group(1))
+        text = raw.decode("utf-8").strip()
+        # DeepSeek can leave raw newlines inside JSON strings (ROMEO, job 852103:
+        # "remarks.<LF><LF>DERIVED COSTS"). strict=False admits control characters
+        # inside strings only; the structure stays fully checked.
+        try:
+            data = json.loads(text, strict=False)
+        except json.JSONDecodeError:
+            fenced = re.fullmatch(r"```json[ \t]*\r?\n([\s\S]*)\r?\n```", text)
+            if fenced is not None:
+                data = json.loads(fenced.group(1), strict=False)
+            else:
+                # Only residue at the very end is dropped: tool-template closers,
+                # then an abandoned last member. What remains must still be one
+                # whole JSON document.
+                candidates = _without_end_residue(text)
+                if not candidates:
+                    raise
+                for candidate in candidates[:-1]:
+                    try:
+                        data = json.loads(candidate, strict=False)
+                        break
+                    except json.JSONDecodeError:
+                        continue
+                else:
+                    data = json.loads(candidates[-1], strict=False)
     if not isinstance(data, dict):
         raise InfrastructureError("Mailbox JSON must be an object")
     return data

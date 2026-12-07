@@ -691,7 +691,7 @@ LEVELS = (
         mother_plan_repair mother_review research_nodes"""),
     ("composition root", "controller"),
     ("interfaces", """
-        __main__ cli maintenance pilot reliability reporting webapp.__main__ webapp.api
+        __main__ cli maintenance pilot reliability reporting webapp.__main__ webapp.ablation webapp.api
         webapp.campaigns webapp.execution webapp.paths webapp.projects webapp.remote_runner
         webapp.routes webapp.routes.campaigns webapp.routes.history webapp.routes.info
         webapp.routes.missions webapp.routes.projects webapp.runner_support webapp.store"""),

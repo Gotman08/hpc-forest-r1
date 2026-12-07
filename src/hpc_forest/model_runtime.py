@@ -35,11 +35,31 @@ def _schema_types(schema: dict) -> set:
     return {kind} if isinstance(kind, str) else set(kind) if isinstance(kind, list) else set()
 
 
-def _drop_undeclared_keys(data, schema, path: str, dropped: list[str]) -> None:
-    """Remove, in place, the keys that a closed object schema does not declare.
+# Every free-text field of a Forest schema allows at least this many characters.
+# Identifiers, memory queries and paths have smaller limits, and URLs or IDs are
+# array items, which are never cut.
+PROSE_MINIMUM_CHARACTERS = 500
+_EXACT_STRING_KEYWORDS = ("enum", "const", "pattern", "format", "contentEncoding", "contentMediaType")
+
+
+def _prose_limit(schema) -> int | None:
+    """The maxLength of a free-text property schema, else None."""
+    if not isinstance(schema, dict) or "string" not in _schema_types(schema):
+        return None
+    limit = schema.get("maxLength")
+    if type(limit) is not int or limit < PROSE_MINIMUM_CHARACTERS:
+        return None
+    if any(keyword in schema for keyword in _EXACT_STRING_KEYWORDS):
+        return None
+    return limit
+
+
+def _normalize(data, schema, path: str, notes: dict[str, list[str]]) -> None:
+    """Drop undeclared keys and shorten over-long free text, in place.
 
     Only plain properties and array items are walked: inside anyOf, oneOf or
-    allOf every key stays and the schema decides alone.
+    allOf nothing changes and the schema decides alone. Only an object property
+    is shortened, never an array item.
     """
     if not isinstance(schema, dict):
         return
@@ -50,40 +70,53 @@ def _drop_undeclared_keys(data, schema, path: str, dropped: list[str]) -> None:
             return
         if schema.get("additionalProperties") is False:
             for key in [key for key in data if key not in properties]:
-                dropped.append(f"{path}.{key}"[:200])
+                notes["undeclared_output_keys"].append(f"{path}.{key}"[:200])
                 del data[key]
         for key, child in properties.items():
-            if key in data:
-                _drop_undeclared_keys(data[key], child, f"{path}.{key}", dropped)
+            if key not in data:
+                continue
+            value, limit = data[key], _prose_limit(child)
+            if limit is not None and isinstance(value, str) and len(value) > limit:
+                notes["shortened_output_strings"].append(
+                    f"{f'{path}.{key}'[:200]}: {len(value)} > {limit}")
+                data[key] = value[:limit - 1] + "\u2026"
+            else:
+                _normalize(value, child, f"{path}.{key}", notes)
     elif isinstance(data, list) and "array" in types:
         for index, item in enumerate(data):
-            _drop_undeclared_keys(item, schema.get("items"), f"{path}[{index}]", dropped)
+            _normalize(item, schema.get("items"), f"{path}[{index}]", notes)
 
 
-def validate_structured_output(model: str, data, schema: dict, *, grammar: bool = True) -> list[str]:
-    """Check a DeepSeek answer against its schema; return the undeclared keys dropped.
+def validate_structured_output(model: str, data, schema: dict, *,
+                               grammar: bool = True) -> dict[str, list[str]]:
+    """Check a DeepSeek answer against its schema; return what was normalized, for usage.
 
     With tools enabled, DeepSeek answers without a decoding grammar (no
-    --output-schema). On ROMEO (2026-12-07) such turns added filler keys to complete
-    answers: "extra": null, "objective_note": null, "hypotheses_extra": "",
-    "missing_information_extra_note": "not used", "missing_information_duplicate_guard":
-    "n/a". No consumer reads an undeclared key, and strict schemas require every declared
-    one, so for those turns such keys are dropped before validation. Every declared
-    field keeps its full check. A turn decoded under the grammar stays fully strict.
+    --output-schema), so nothing constrains its final JSON. On ROMEO (2026-12-07)
+    such turns added filler keys to complete answers: "extra": null,
+    "objective_note": null, "hypotheses_extra": "", "missing_information_extra_note":
+    "not used", "missing_information_duplicate_guard": "n/a". No consumer reads an
+    undeclared key, and strict schemas require every declared one, so those keys are
+    dropped. Nothing enforces maxLength either: in job 852181 Mother's assembly
+    decision was valid, but its rationale had 2,049 characters for a limit of 2,000
+    and the mission lost its final assembly. Free text over its limit is shortened to
+    the limit and ends with an ellipsis. Every other check stays: identifiers, paths,
+    queries, constrained strings and array items are never shortened. A turn decoded
+    under the grammar stays fully strict. The original bytes stay in agent-result.json.
     """
     if model != DSH_MODEL:
-        return []
+        return {}
     from jsonschema import Draft202012Validator, ValidationError
 
-    dropped: list[str] = []
+    notes: dict[str, list[str]] = {"undeclared_output_keys": [], "shortened_output_strings": []}
     if not grammar:
-        _drop_undeclared_keys(data, schema, "$", dropped)
+        _normalize(data, schema, "$", notes)
     try:
         Draft202012Validator(schema).validate(data)
     except ValidationError as exc:
         raise ValueError("Response violates the requested JSON schema at "
                          + exc.json_path[:200] + " (" + str(exc.validator) + ")") from None
-    return dropped
+    return {key: values[:20] for key, values in notes.items() if values}
 
 
 def overrides(model: str, settings: dict | None = None) -> dict:

@@ -5,8 +5,9 @@ without a decoding grammar and added filler keys to otherwise valid answers. Two
 Mother investigations died on "hypotheses_extra" and "missing_information_extra_note";
 two initial plans needed a repair turn for "extra" and "children[].objective_note".
 Those turns had tools enabled, so no decoding grammar. There, undeclared keys are
-dropped and every declared field keeps its full check. A turn decoded under
---output-schema stays fully strict.
+dropped and every declared field keeps its full check (free text over its limit is
+shortened: see test_deepseek_long_prose.py). A turn decoded under --output-schema
+stays fully strict.
 """
 import copy
 import json
@@ -43,13 +44,14 @@ DRAFT = {"analysis": "a", "G": "g", "children": [{"subject": "s1", "objective": 
      DRAFT, ["$.children[0].objective_note", "$.children[1].objective_note"]),
 ])
 def test_observed_filler_keys_are_dropped(schema, answer, expected, dropped):
-    assert validate_structured_output(DSH_MODEL, answer, schema, grammar=False) == dropped
+    assert validate_structured_output(DSH_MODEL, answer, schema, grammar=False) == {
+        "undeclared_output_keys": dropped}
     assert answer == expected
 
 
 def test_a_conforming_answer_is_untouched():
     answer = copy.deepcopy(DRAFT)
-    assert validate_structured_output(DSH_MODEL, answer, PLAN, grammar=False) == []
+    assert validate_structured_output(DSH_MODEL, answer, PLAN, grammar=False) == {}
     assert answer == DRAFT
 
 
@@ -57,7 +59,6 @@ def test_a_conforming_answer_is_untouched():
     # A misspelled required key is not rescued by dropping it.
     {key if key != "hypotheses" else "hypothesis": value for key, value in REPORT.items()},
     {**REPORT, "observations": 3, "notes": "x"},
-    {**REPORT, "next_measurements": "x" * 20001, "notes": "x"},
     {"notes": "only filler"},
 ])
 def test_declared_fields_keep_their_full_check(answer):
@@ -79,7 +80,7 @@ def test_open_objects_and_combinators_are_left_to_the_schema():
     schema = closed({"decisions": {"type": "array", "items": variants},
                      "meta": {"type": "object", "properties": {"note": TEXT}}})
     kept = {"decisions": [{"kind": "a", "value": "v"}], "meta": {"note": "n", "free": 1}}
-    assert validate_structured_output(DSH_MODEL, kept, schema, grammar=False) == []
+    assert validate_structured_output(DSH_MODEL, kept, schema, grammar=False) == {}
     assert kept["meta"] == {"note": "n", "free": 1}
     inside_any_of = {"decisions": [{"kind": "a", "value": "v", "extra": None}], "meta": {"note": "n"}}
     with pytest.raises(ValueError, match="JSON schema"):
@@ -91,9 +92,10 @@ def test_nullable_object_types_are_walked():
     schema = closed({"detail": {"type": ["object", "null"], "additionalProperties": False,
                                 "required": ["value"], "properties": {"value": TEXT}}})
     answer = {"detail": {"value": "v", "aside": ""}}
-    assert validate_structured_output(DSH_MODEL, answer, schema, grammar=False) == ["$.detail.aside"]
+    assert validate_structured_output(DSH_MODEL, answer, schema, grammar=False) == {
+        "undeclared_output_keys": ["$.detail.aside"]}
     assert answer == {"detail": {"value": "v"}}
-    assert validate_structured_output(DSH_MODEL, {"detail": None}, schema, grammar=False) == []
+    assert validate_structured_output(DSH_MODEL, {"detail": None}, schema, grammar=False) == {}
 
 
 def test_a_turn_decoded_under_the_grammar_stays_strict():
@@ -106,7 +108,7 @@ def test_a_turn_decoded_under_the_grammar_stays_strict():
 def test_hosted_models_are_not_rewritten():
     # Hosted models decode under the schema itself; their output is never edited here.
     answer = {**REPORT, "hypotheses_extra": ""}
-    assert validate_structured_output(MODEL, answer, INVESTIGATION, grammar=False) == []
+    assert validate_structured_output(MODEL, answer, INVESTIGATION, grammar=False) == {}
     assert "hypotheses_extra" in answer
 
 

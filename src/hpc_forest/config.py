@@ -35,6 +35,9 @@ from .support.budgets import (
 from .support.protocol import CURRENT as PROTOCOL_VERSION
 from .support.validation import require_integer
 
+# Every campaign seed stays far below 2**31: the code adds small epoch and tree offsets.
+MAX_SEED = 1_000_000_000
+
 DEFAULT = {
     "problem": "matmul",
     "method": "H",
@@ -163,6 +166,7 @@ def validate(c: dict) -> None:
     check(c, "protocol", "schedule")
     _integrations(c)
     check(c, "commands", "minimum_gain")
+    require_integer(c.get("seed"), "seed", maximum=MAX_SEED)
 
 
 def _generators(c: dict) -> None:

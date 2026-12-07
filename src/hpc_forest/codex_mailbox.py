@@ -98,6 +98,29 @@ def settle_unavailable(db, slot: str, request: dict) -> dict:
     return missing
 
 
+# DeepSeek can also leave a comma before its final brace, then add one line of
+# prose after the object (ROMEO, ablation v5 mission 852306_3: a complete Mother
+# investigation ending in `yet.",<LF>}<LF>No shell, compiler, target, protocol
+# or source was changed; no official score or correctness decision is claimed.`).
+# Only one line without brackets or braces, on its own line after the object, is
+# dropped. A comma right before the final brace holds no content.
+_CLOSING_REMARK = re.compile(r"\}[ \t]*\r?\n\s*[^\s{}\[\]][^\r\n{}\[\]]*\s*\Z")
+_DANGLING_COMMA = re.compile(r",(\s*\}\s*)\Z")
+
+
+def _without_closing_remark(text: str) -> list[str]:
+    """DeepSeek's object without its closing remark line, then without a comma before its final brace."""
+    if not text.startswith("{"):
+        return []
+    remark = _CLOSING_REMARK.search(text)
+    body = text if remark is None else text[:remark.start() + 1]
+    candidates = [] if remark is None else [body]
+    dangling = _DANGLING_COMMA.search(body)
+    if dangling is not None:
+        candidates.append(body[:dangling.start()] + dangling.group(1))
+    return candidates
+
+
 def bounded_json(path: Path, maximum: int = MAX_RESPONSE_BYTES, *, allow_json_fence: bool = False) -> dict:
     """Read a bounded object; only native model output may opt into one JSON fence."""
     for attempt in range(len(_FILE_READ_RETRY_DELAYS) + 1):
@@ -119,7 +142,8 @@ def bounded_json(path: Path, maximum: int = MAX_RESPONSE_BYTES, *, allow_json_fe
         if not allow_json_fence:
             raise
         # Keep the complete response and its original bytes as evidence. Accept
-        # only a single enclosing JSON block, never prose or extracted fragments.
+        # only a single enclosing JSON block, never extracted fragments. The only
+        # prose dropped is one closing remark line after the object.
         text = raw.decode("utf-8").strip()
         # DeepSeek can leave raw newlines inside JSON strings (ROMEO, job 852103:
         # "remarks.<LF><LF>DERIVED COSTS"). strict=False admits control characters
@@ -135,6 +159,8 @@ def bounded_json(path: Path, maximum: int = MAX_RESPONSE_BYTES, *, allow_json_fe
                 # then an abandoned last member. What remains must still be one
                 # whole JSON document.
                 candidates = _without_end_residue(text)
+                # Then a closing remark line and a comma before the final brace.
+                candidates += _without_closing_remark(text)
                 if not candidates:
                     raise
                 for candidate in candidates[:-1]:

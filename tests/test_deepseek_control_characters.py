@@ -33,11 +33,11 @@ def test_raw_control_characters_inside_strings_are_kept(tmp_path, raw, expected)
 
 
 @pytest.mark.parametrize("raw", [
-    '{"a": "line\nbreak",}',
+    '{"a": "line\nbreak",,}',
     '{"a": "line\nbreak"',
     '{"a": "x"}\n{"b": "y"}',
     'Answer: {"a": "line\nbreak"}',
-    '{"a": "x"}\nTrailing prose',
+    '{"a": "x"}\nTrailing\nprose',
     '{"a":\n "unterminated}',
 ])
 def test_structure_stays_strict(tmp_path, raw):

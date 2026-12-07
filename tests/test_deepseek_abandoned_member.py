@@ -56,7 +56,6 @@ def test_a_value_ending_in_comma_and_quote_is_content(tmp_path, raw, expected):
 
 
 @pytest.mark.parametrize("raw", [
-    '{"a": "x",}',
     '{"a": "x","b}',
     '{"a": "x",""}',
     '{"a": "x","b":"}',

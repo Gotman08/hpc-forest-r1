@@ -116,13 +116,18 @@ cellules tronquées sont signalées, et le fichier brut demeure accessible.
 | `disassembly` | `objdump -d -S -l -C` ; pour CUDA, `cuobjdump` sur le CUBIN capturé et ressources statiques | Le lanceur JSON ne représente pas le code GPU ; association ligne/instruction dépendant des informations de debug |
 | `scorep` | Rebuild séparé préfixant les compilations/liens interceptés par Score-P ; CUBE/OTF2 | Compilateur et adaptateurs MPI/OpenMP compatibles requis ; aucun remplacement de compilateur |
 | `scalasca` | Build Score-P puis `scalasca -analyze -t`, archive dédiée | Gros volumes et perturbations possibles ; outils supplémentaires requis |
-| `maqao-lprof` | `maqao lprof -xp=…` sur la charge, puis `-df` (fonctions) et `-dl` (boucles avec identifiants) en texte ; expérience native conservée | Échantillonnage ; attribution limitée par les symboles ; lanceur MPI refusé (adaptateur `--mpi-command` non écrit) |
+| `maqao-lprof` | `maqao lprof -xp=… --sampling-rate=…` sur la charge, puis `-df` (fonctions) et `-dl` (boucles avec identifiants) en texte ; expérience native conservée. Option `sampling_rate` : `lowest`, `low`, `medium`, `high` ou `highest` (10, 50, 200, 1000 ou 2000 échantillons par seconde), `high` par défaut | Échantillonnage de l'espace utilisateur seul si `perf_event_paranoid` dépasse 1 (2 sur ROMEO) ; pertes possibles à `high` si `perf_event_mlock_kb` est petit ; attribution limitée par les symboles ; identifiants de boucles valables pour le même commit ; lanceur MPI refusé (adaptateur `--mpi-command` non écrit) |
 | `maqao-cqa` | Analyse statique `maqao cqa` du binaire de diagnostic : boucles d'une fonction (`function`, regex) ou identifiants LProf (`loops`) ; par défaut toutes les boucles | Aucune exécution ; estimations du modèle de processeur, données supposées en L1 ; ce n'est pas un temps |
-| `maqao-oneview` | `maqao oneview -R1 --output-format=text -xp=…` : profil LProf, CQA des boucles chaudes et métriques globales | Exige le binaire de diagnostic comme commande directe ; un protocole enveloppé (`python protocol.py …`) passe par `maqao-lprof` ; lanceur MPI refusé |
+| `maqao-oneview` | `maqao oneview -R1 --output-format=text -xp=… --lprof-params=sampling-rate=…` : profil LProf, CQA des boucles chaudes et métriques globales. Rapport dans `maqao-oneview.log`, sortie du programme dans `maqao-oneview/logs/run_0/lprof.log`. Option `sampling_rate` comme `maqao-lprof` | Exige le binaire de diagnostic comme commande directe ; un protocole enveloppé (`python protocol.py …`) passe par `maqao-lprof` ; la redirection de sortie de la commande à mesurer ne s'applique pas, car ONE View écrit son rapport sur la sortie standard ; lanceur MPI refusé |
 
-Les trois collecteurs MAQAO partagent l'exécutable `maqao`. La campagne ne le
-charge pas elle-même : le profil ROMEO doit l'ajouter à `spack_packages`
-(voir ci-dessous). Seul `maqao-oneview` entre dans `diagnostic_survey`, car il
+Les trois collecteurs MAQAO partagent l'exécutable `maqao`. Le job d'une
+mission le charge avant de lancer Forest, hors de `spack_packages` :
+`spack load` de l'empreinte de son architecture (`x64cpu` ou `armgpu`, voir
+ci-dessous). Un échec n'arrête pas la mission. Le journal du job porte
+`[forest] outil de diagnostic non chargé` et les collecteurs MAQAO restent
+indisponibles, avec leur raison. Le profil ROMEO remplace cette liste par
+`diagnostic_spack_packages` : huit paquets Spack au plus, liste vide pour ne
+rien charger. Un job écrit à la main doit charger MAQAO lui-même. Seul `maqao-oneview` entre dans `diagnostic_survey`, car il
 contient déjà LProf et CQA et un relevé reste sous le plafond de douze
 collectes. `maqao-lprof` puis `maqao-cqa` servent aux questions ciblées : les
 identifiants de boucles de LProf se passent à `maqao-cqa` sur le même commit.
@@ -205,9 +210,21 @@ Catalogue Spack consulté le 6 décembre 2026 pour MAQAO, sans calcul :
 | `x64cpu` / Zen 4 | `maqao@2.21.1`, `maqao@2025.1.4`, `maqao@2026.1.1`, `maqao@2026.1.1_arm-lprof` | `/inu4pfxxynd7yw3gqabj5xsa27nfv6qk` (`maqao@2026.1.1`) |
 | `armgpu` / Neoverse V2 | `maqao@2025.1.4`, `maqao@2026.1.1` | `/ogu2xf5y5p4jpnkb2qyw22wtbum2lqnu` (`maqao@2026.1.1`) |
 
-Aucun module Environment Modules MAQAO. Le chargement par `spack load` et le
-fonctionnement de LProf sur un nœud de calcul restent à vérifier par
-`diagnostic_capabilities(probe=true)` dans une mission réelle.
+Aucun module Environment Modules MAQAO. Vérifié le 7 décembre 2026 sur des
+nœuds de calcul : jobs 852535 et 852546 sur `romeo-c040` (`x64cpu`), 852545
+sur `romeo-a057` (`armgpu`). `spack load` de ces empreintes ne change que
+`PATH`, `MANPATH` et `CMAKE_PREFIX_PATH` : `maqao` 2026.1.1 est un exécutable
+statique, sans `LD_LIBRARY_PATH`. Sur `x64cpu`, `Diagnostics.collect` a produit
+`maqao-lprof`, `maqao-cqa` et `maqao-oneview` sur la copie d'une tâche de
+l'ablation v5 qui lit son entrée standard. Sur `armgpu`, LProf et CQA
+fonctionnent sur un programme C. `perf_event_paranoid` vaut 2 sur les deux
+architectures : MAQAO n'échantillonne que l'espace utilisateur. Une exécution
+de 0,3 s donnait 57 échantillons à 200 par seconde, 287 à `high`, d'où ce
+défaut. Les identifiants de boucles de LProf restent valables pour
+`maqao-cqa` sur un autre build de diagnostic du même commit : même code
+machine, empreintes différentes à cause des chemins de debug.
+`lstopo-no-graphics` manque sur les nœuds : ONE View le signale sans
+s'arrêter.
 
 Un catalogue ne prouve ni qu'un paquet est chargé dans le profil de la mission,
 ni que ses compteurs ou adaptateurs fonctionnent. `perf` peut venir du système,

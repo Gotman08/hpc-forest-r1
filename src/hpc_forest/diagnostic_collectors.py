@@ -67,7 +67,10 @@ COLLECTORS = {
     "maqao-lprof": Collector(("maqao",), ("Linux",),
         "Sampled functions and loops of the local process tree, with MAQAO loop IDs",
         "Native LProf units: sample counts, time percentages and seconds as printed by MAQAO",
-        "Sampling resolution and debug symbols limit attribution. Loop IDs feed maqao-cqa on the same binary. MPI launchers are not adapted.",
+        "Sampling at sampling_rate (default high, 1000 Hz): a sub-second run still gives few samples; "
+        "MAQAO warns when it collected too few. Kernel samples need perf_event_paranoid <= 1 (ROMEO nodes "
+        "report 2): MAQAO then warns and samples user code only. Debug symbols limit attribution. "
+        "Loop IDs feed maqao-cqa on the same commit. MPI launchers are not adapted.",
         "https://www.maqao.org/documentation.html"),
     "maqao-cqa": Collector(("maqao",), ("Linux",),
         "Static code quality analysis of loops or function bodies in the diagnostic binary",
@@ -77,7 +80,9 @@ COLLECTORS = {
     "maqao-oneview": Collector(("maqao",), ("Linux",),
         "ONE View level 1 report: LProf profile, CQA of hot loops and global metrics",
         "Native ONE View text report units; percentages use MAQAO's denominators",
-        "Runs the workload under LProf; requires a direct executable workload. CQA estimates are static. MPI launchers are not adapted.",
+        "Runs the workload under LProf at sampling_rate (default high); requires a direct executable workload. "
+        "The text report is maqao-oneview.log; the program's own output is in maqao-oneview/logs/run_0/lprof.log. "
+        "CQA estimates are static. MPI launchers are not adapted.",
         "https://www.maqao.org/documentation.html"),
 }
 
@@ -95,6 +100,13 @@ DETAIL_PROBES = {
 }
 
 
+# LProf rates (samples per second): lowest 10, low 50, medium 200 (MAQAO's
+# default), high 1000, highest 2000. Forest workloads run for seconds, where
+# medium gave 57 samples on a 0.3 s ROMEO run and high 287 (2026-12-07).
+MAQAO_SAMPLING_RATES = ("lowest", "low", "medium", "high", "highest")
+MAQAO_DEFAULT_SAMPLING_RATE = "high"
+
+
 def options_for(collector, options):
     if collector not in COLLECTORS:
         raise ValueError("Unknown collector")
@@ -103,7 +115,7 @@ def options_for(collector, options):
             "hpctoolkit": {"events", "trace"}, "nsys": {"trace"},
             "ncu": {"kernel", "metrics", "launch_count", "launch_skip"},
             "scorep": {"trace"}, "scalasca": set(), "maqao-cqa": {"function", "loops"},
-            "maqao-lprof": set(), "maqao-oneview": set()}.get(collector, set())
+            "maqao-lprof": {"sampling_rate"}, "maqao-oneview": {"sampling_rate"}}.get(collector, set())
     if not isinstance(options, dict) or set(options) - keys:
         raise ValueError("Unknown collector options")
     for key in {"events", "metrics"} & options.keys():
@@ -124,6 +136,8 @@ def options_for(collector, options):
         raise ValueError("Invalid MAQAO loop IDs")
     if {"function", "loops"} <= options.keys():
         raise ValueError("Choose MAQAO loops or a function pattern, not both")
+    if "sampling_rate" in options and options["sampling_rate"] not in MAQAO_SAMPLING_RATES:
+        raise ValueError("Invalid MAQAO sampling_rate: " + "/".join(MAQAO_SAMPLING_RATES))
     for key, lo, hi in (("frequency", 1, 1000), ("launch_count", 1, 20), ("launch_skip", 0, 100000)):
         if key in options and (type(options[key]) is not int or not lo <= options[key] <= hi):
             raise ValueError("Invalid collector limit")
@@ -330,8 +344,11 @@ def collect(collector, options, workload, binary, output, run, tools, streams=No
     # Instrument the whole wrapper, or each rank after a recognized MPI launcher.
     launcher, rank = launch_parts(app) if collector in {"hpctoolkit", "nsys", "ncu"} else ([], app)
     redirections = {key: value for key, value in (streams or {}).items() if value}
-    def command(name, args, *, env=None, workload=False):
+    def command(name, args, *, env=None, workload=False, stdout=True):
         extra = redirections if workload else {}
+        if not stdout:
+            # The profiler writes the program's output elsewhere and its report on stdout.
+            extra = {key: value for key, value in extra.items() if key not in {"stdout", "append"}}
         return run([tools.get(args[0], args[0]), *map(str, args[1:])], name, env=env, **extra)
     def per_rank(prefix):
         return [*launcher, *prefix, *rank]
@@ -415,9 +432,11 @@ def maqao(collector, options, app, binary, output, command):
         launcher, _ = launch_parts(app)
         if launcher:
             raise ValueError("MAQAO MPI profiling requires an explicit workload adapter")
+    rate = options.get("sampling_rate", MAQAO_DEFAULT_SAMPLING_RATE)
     if collector == "maqao-lprof":
         experiment = output / "maqao-lprof"
-        command("maqao-lprof", ["maqao", "lprof", "-xp=" + str(experiment), "--", *app], workload=True)
+        command("maqao-lprof", ["maqao", "lprof", "-xp=" + str(experiment), "--sampling-rate=" + rate,
+                                "--", *app], workload=True)
         command("maqao-lprof-functions", ["maqao", "lprof", "-xp=" + str(experiment), "-df"])
         command("maqao-lprof-loops", ["maqao", "lprof", "-xp=" + str(experiment), "-dl"])
     elif collector == "maqao-cqa":
@@ -430,8 +449,12 @@ def maqao(collector, options, app, binary, output, command):
         # ONE View analyses the first command word: a wrapper would profile the wrong binary.
         if Path(app[0]).resolve() != Path(binary).resolve():
             raise ValueError("MAQAO ONE View requires the diagnostic binary as the direct workload; use maqao-lprof")
+        # ONE View sends the program's output to <xp>/logs/run_0/lprof.log and prints
+        # its text report on stdout. The benchmark's stdout target (often /dev/null)
+        # would discard that report: only stdin is given to it (ROMEO, 2026-12-07).
         command("maqao-oneview", ["maqao", "oneview", "-R1", "--output-format=text",
-                                  "-xp=" + str(output / "maqao-oneview"), "--", *app], workload=True)
+                                  "-xp=" + str(output / "maqao-oneview"), "--lprof-params=sampling-rate=" + rate,
+                                  "--", *app], workload=True, stdout=False)
 
 
 def perf_counters(path):

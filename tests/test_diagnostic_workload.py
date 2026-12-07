@@ -65,10 +65,11 @@ def test_only_commands_that_run_the_workload_receive_its_streams():
     record = capture("perf-record", streams)
     assert record["perf-record"] == {"env": None, **expected}
     assert record["perf-report"] == record["perf-annotate"] == {"env": None}
-    for collector in ("runtime", "perf-stat", "maqao-oneview", "hpctoolkit", "ncu"):
-        name = {"runtime": "runtime", "perf-stat": "perf-stat", "maqao-oneview": "maqao-oneview",
-                "hpctoolkit": "hpcrun", "ncu": "ncu-profile"}[collector]
+    for collector in ("runtime", "perf-stat", "hpctoolkit", "ncu"):
+        name = {"runtime": "runtime", "perf-stat": "perf-stat", "hpctoolkit": "hpcrun", "ncu": "ncu-profile"}[collector]
         assert capture(collector, streams)[name] == {"env": None, **expected}
+    # ONE View keeps the program's output in its own log and prints its report on stdout.
+    assert capture("maqao-oneview", streams)["maqao-oneview"] == {"env": None, "stdin": "/w/data.bin"}
     assert capture("maqao-cqa", streams)["maqao-cqa"] == {"env": None}
     assert capture("disassembly", streams)["disassembly"] == {"env": None}
     # Without redirections the executor keeps its historical call.

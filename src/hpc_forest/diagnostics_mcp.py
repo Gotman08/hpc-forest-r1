@@ -34,8 +34,8 @@ programs to answer a specific question; use a unique request_key per question
 and reuse it only for an identical transport retry. Unmeasured drafts and arbitrary
 paths are not executable through this access. MAQAO is available as maqao-oneview (global report), maqao-lprof (hot
 functions and loops with loop IDs) and maqao-cqa (static loop quality on those
-IDs or a function pattern): use them to locate hot loops and their vectorization
-or dependency bottlenecks on CPU code.
+IDs, valid for the same source_id, or a function pattern): use them to locate
+hot loops and their vectorization or dependency bottlenecks on CPU code.
 Use diagnostic_survey to account
 for ALL registered collectors on a measured optimized variant within the grant;
 it reuses successful evidence for that exact commit and records unavailable tools.
@@ -135,8 +135,9 @@ def create_server(service):
 
             Collectors: runtime, perf-stat(events), perf-record(event,frequency,symbol),
             hpctoolkit(events,trace), nsys(trace domains), ncu(kernel,metrics,launch_count,
-            launch_skip), compiler, disassembly, scorep(trace), scalasca, maqao-lprof,
-            maqao-cqa(function regex or loops IDs from maqao-lprof), maqao-oneview. Discover first.
+            launch_skip), compiler, disassembly, scorep(trace), scalasca, maqao-lprof(sampling_rate),
+            maqao-cqa(function regex or loops IDs from maqao-lprof), maqao-oneview(sampling_rate).
+            Discover first.
             A null value is missing evidence. Errors and interrupted calls are preserved.
             """
             return service.audit("collect", {"source_id": source_id, "collector": collector,

@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+import os
 import shlex
 import shutil
 import sqlite3
@@ -112,6 +113,11 @@ def test_bundle_restores_layout_and_protected_contract(application, tmp_path):
     assert arguments["arch"] == "x64cpu" and arguments["cpus_per_task"] == 2
     assert arguments["time_limit"] == "00:40:00"
     assert "PYTHONPATH=" in arguments["command"] and "sha256sum -c" in arguments["command"]
+    # MAQAO reaches the models' diagnostics without stopping the job when absent.
+    assert arguments["spack_packages"] == ["/gcc-hash"]
+    load = "spack load --sh /inu4pfxxynd7yw3gqabj5xsa27nfv6qk"
+    assert load in arguments["command"]
+    assert arguments["command"].index(load) < arguments["command"].index("remote_runner")
 
 
 def test_prepared_target_description_reaches_controller_without_rewriting_resources(application, tmp_path):
@@ -728,3 +734,44 @@ def test_protected_project_samples_keep_the_reported_time(tmp_path, monkeypatch)
     assert protected_sample(tmp_path, monkeypatch, None, timed=False) == []
     with pytest.raises(OverflowError):  # math.isfinite overflows; never read as invalid.
         protected_sample(tmp_path, monkeypatch, 10**400)
+
+
+def test_diagnostic_profilers_follow_the_architecture_and_the_profile(application, tmp_path):
+    store, settings, projects, prepared, missions = application
+    mission = missions.launch(prepared["id"])
+    bundle, launch = freeze_bundle(store, mission, settings)
+    digest = file_digest(bundle)
+    gpu = {**settings, "profiles": {"gpu": {**settings["profiles"]["cpu"], "architecture": "aarch64"}}}
+    command = job_arguments(mission, gpu, {**launch, "target": "gpu"}, digest)["command"]
+    assert "spack load --sh /ogu2xf5y5p4jpnkb2qyw22wtbum2lqnu" in command and "inu4pfx" not in command
+    chosen = {**settings, "profiles": {"cpu": {**settings["profiles"]["cpu"],
+                                               "diagnostic_spack_packages": ["maqao@=2026.1.1"]}}}
+    command = job_arguments(mission, chosen, launch, digest)["command"]
+    assert "spack load --sh maqao@=2026.1.1" in command and "inu4pfx" not in command
+    none = {**settings, "profiles": {"cpu": {**settings["profiles"]["cpu"], "diagnostic_spack_packages": []}}}
+    assert "spack load" not in job_arguments(mission, none, launch, digest)["command"]
+    for wrong in ("/hash; rm -rf ~", ["a b"], [7], ["$(id)"], ["--only=dependencies"], ["/h"] * 9):
+        bad = {**settings, "profiles": {"cpu": {**settings["profiles"]["cpu"], "diagnostic_spack_packages": wrong}}}
+        atomic_json(store.root / "romeo.json", bad)
+        with pytest.raises(AppError, match="diagnostic_spack_packages"):
+            missions.settings()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="The mission job runs under bash on a Linux node")
+def test_a_missing_profiler_never_stops_the_job(tmp_path):
+    """The load lines run under the job's `set -eu`: success, refusal and no spack."""
+    import subprocess
+
+    from hpc_forest.webapp.execution import diagnostic_loads
+
+    loads = "\n".join(diagnostic_loads(["/inu4pfxxynd7yw3gqabj5xsa27nfv6qk"]))
+    fakes = {"loaded": 'spack() { echo "export FOREST_FAKE_TOOL=1;"; }',
+             "refused": 'spack() { echo "Error: unknown hash" >&2; return 1; }',
+             "garbled": 'spack() { echo "not ( shell"; }', "absent": ""}
+    for case, fake in fakes.items():
+        script = "\n".join(["set -euo pipefail", "unset -f spack 2>/dev/null || true", "PATH=/nonexistent", fake,
+                            loads, 'echo "continued ${FOREST_FAKE_TOOL:-0}"'])
+        result = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, (case, result.stderr)
+        assert result.stdout.strip() == ("continued 1" if case == "loaded" else "continued 0"), case
+        assert ("non chargé" in result.stderr) is (case != "loaded"), case

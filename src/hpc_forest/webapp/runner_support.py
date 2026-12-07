@@ -202,6 +202,7 @@ def prepare_project(root: Path, launch: dict) -> dict:
             command = ["{python}", "{trusted}/project_protocol.py", phase,
                        "{trusted}", "{worktree}", "{build}", "{phase}"]
             config["protocol"][key] = [command] if key == "holdout_benchmarks" else command
+    config["protocol"]["search_remeasure"] = contract["search_remeasure"]
     config["protocol"].update(environment={"OMP_NUM_THREADS": "1", "OMP_DYNAMIC": "FALSE",
                                             "OPENBLAS_NUM_THREADS": "1"},
                                timeout_seconds=120, build_timeout_seconds=300)

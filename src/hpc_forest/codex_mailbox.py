@@ -67,6 +67,15 @@ _MISSING_SEPARATOR = re.compile(r'([\]}])(\s*)([A-Za-z_][A-Za-z0-9_]{0,63})"(?=\
 # complete code proposal ending in `}]}}`). Only closing brackets and braces
 # with no opener after a whole document are dropped.
 _SURPLUS_CLOSERS = re.compile(r"[\s\]}]+\Z")
+# Amazon Ergo can also answer twice: a whole object, a Markdown rule on its own
+# line, then a rewritten copy of the same object, left without its closing brace
+# and followed by another rule (ROMEO, job 852912_18: a complete Mother
+# investigation, then `<LF><LF>---<LF><LF>{"observations": ..., "next_measurements":
+# "..."<LF>---`). The copy is dropped only after a lone `---`, `***` or `___`
+# line, and only when it holds the same member names, closed or with just its
+# final brace missing. The first answer is kept.
+_ANSWER_RULE = re.compile(r"[ \t]*\r?\n\s*(?:-{3,}|\*{3,}|_{3,})[ \t]*\r?\n\s*")
+_FINAL_RULE = re.compile(r"\s*\r?\n[ \t]*(?:-{3,}|\*{3,}|_{3,})\s*\Z")
 
 
 def _without_end_residue(text: str) -> list[str]:
@@ -88,9 +97,9 @@ def _without_end_residue(text: str) -> list[str]:
         if candidate != text and candidate not in candidates:
             candidates.append(candidate)
     for candidate in [body, *candidates]:
-        whole = _without_surplus_closers(candidate)
-        if whole is not None and whole not in candidates:
-            candidates.append(whole)
+        for whole in (_without_surplus_closers(candidate), _without_repeated_answer(candidate)):
+            if whole is not None and whole not in candidates:
+                candidates.append(whole)
     return candidates
 
 
@@ -104,6 +113,30 @@ def _without_surplus_closers(text: str) -> str | None:
     if not isinstance(value, dict) or not rest.strip() or _SURPLUS_CLOSERS.fullmatch(rest) is None:
         return None
     return text[:end]
+
+
+def _without_repeated_answer(text: str) -> str | None:
+    """The first of two whole objects with the same member names split by a Markdown rule."""
+    decoder = json.JSONDecoder(strict=False)
+    try:
+        first, end = decoder.raw_decode(text)
+    except json.JSONDecodeError:
+        return None
+    rule = _ANSWER_RULE.match(text, end)
+    if not isinstance(first, dict) or rule is None:
+        return None
+    copy = text[rule.end():]
+    final = _FINAL_RULE.search(copy)
+    if final is not None:
+        copy = copy[:final.start()]
+    for closed in (copy, copy + "}"):
+        try:
+            second, after = decoder.raw_decode(closed)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(second, dict) and set(second) == set(first) and not closed[after:].strip():
+            return text[:end]
+    return None
 
 
 def unavailable_usage(request: dict) -> dict:
@@ -194,7 +227,8 @@ def bounded_json(path: Path, maximum: int = MAX_RESPONSE_BYTES, *, allow_json_fe
             else:
                 # Only template residue is repaired: tool-template closers at
                 # the end, an abandoned last member or member start, a missing
-                # member separator, surplus closers. What remains must still be
+                # member separator, surplus closers, a repeated answer after a
+                # Markdown rule. What remains must still be
                 # one whole JSON object, checked against its schema afterwards.
                 candidates = _without_end_residue(text)
                 # Then a closing remark line and a comma before the final brace.

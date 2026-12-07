@@ -222,7 +222,10 @@ def test_remote_pipeline_freezes_a_pinned_commit_before_wave_zero():
     spec = ablation.load_spec(deepseek)
     runs = ablation.design(spec)
     stages = pipeline["stages"]
-    assert [s["name"] for s in stages] == ["freeze", *[r["stage"] for r in runs], "analyse"]
+    expected = ["freeze"]
+    for wave in range(4):
+        expected += ([f"wave-{wave}"] if wave else []) + [r["stage"] for r in runs if r["wave"] == wave]
+    assert [s["name"] for s in stages] == [*expected, "analyse"]
     freeze = stages[0]["command"]
     assert "codeload.github.com/" in freeze and commit in freeze
     assert "--in-place --engine-commit " + commit in freeze
@@ -232,13 +235,17 @@ def test_remote_pipeline_freezes_a_pinned_commit_before_wave_zero():
     for run in runs:
         stage = by_name[run["stage"]]
         assert stage["time_limit"] == "00:50:00" and stage["cpus_per_task"] == 2
-        assert f"/scratch/test/{spec['name']}/runs/{run['stage']}.sh" in stage["command"]
+        assert stage["command"] == f"bash /scratch/test/{spec['name']}/runs/{run['stage']}.sh"
+        assert stage["condition"] == "afterok"
         if run["wave"] == 0:
-            assert stage["depends_on"] == ["freeze"] and stage["condition"] == "afterok"
+            assert stage["depends_on"] == ["freeze"]
         else:
-            assert stage["depends_on"] == [r["stage"] for r in runs if r["wave"] == run["wave"] - 1]
-            assert stage["condition"] == "afterany"
-    assert by_name["analyse"]["depends_on"] == [r["stage"] for r in runs]
+            gate = by_name[stage["depends_on"][0]]
+            assert stage["depends_on"] == [f"wave-{run['wave']}"] and gate["command"] == "true"
+            assert gate["depends_on"] == [r["stage"] for r in runs if r["wave"] == run["wave"] - 1]
+            assert gate["condition"] == "afterany"
+    assert by_name["analyse"]["depends_on"] == [r["stage"] for r in runs if r["wave"] == 3]
+    assert by_name["analyse"]["condition"] == "afterany"
     with pytest.raises(ForestError, match="full commit"):
         ablation.remote_pipeline(deepseek, connection, "main")
 

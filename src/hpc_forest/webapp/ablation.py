@@ -302,8 +302,8 @@ def remote_pipeline(spec_path: Path, connection: dict, commit: str, *,
     """The whole study as one pipeline: download and freeze on ROMEO, waves, analysis.
 
     The first stage fetches the pinned commit from GitHub, then freezes every mission in
-    place. Wave 0 runs only if that freeze succeeded; each later wave waits for the previous
-    one, whatever its outcome. Stage names and resources come from the design alone.
+    place. Wave 0 runs only if that freeze succeeded; each later wave waits, through a gate,
+    for the previous one, whatever its outcome. Names and resources come from the design.
     """
     _require(bool(re.fullmatch(r"[0-9a-f]{40}", commit)), "Pin the engine with a full commit SHA")
     spec_path = Path(spec_path).resolve(strict=True)
@@ -329,15 +329,21 @@ def remote_pipeline(spec_path: Path, connection: dict, commit: str, *,
                "time_limit": "00:20:00"}]
     runs = design(spec)
     seconds = spec["duration_minutes"] * 60 + 1800  # As freeze_bundle's allocation_seconds.
-    previous = ["freeze"]
+    previous = []
     for wave in range(max(run["wave"] for run in runs) + 1):
+        # A one-line gate waits for the whole previous wave, whatever its outcome; the runs
+        # of a wave then wait for their gate only.
+        gate = "freeze"
+        if wave:
+            gate = f"wave-{wave}"
+            stages.append({"name": gate, "command": "true", "cpus_per_task": 1, "mem_gb": 1,
+                           "time_limit": "00:05:00", "depends_on": previous, "condition": "afterany"})
         names = []
         for run in (r for r in runs if r["wave"] == wave):
-            script = study + "/runs/" + run["stage"] + ".sh"
             stages.append({"name": run["stage"],
-                           "command": f"set -eu\ntest -f {quote(script)}\nbash {quote(script)}",
+                           "command": "bash " + quote(study + "/runs/" + run["stage"] + ".sh"),
                            "cpus_per_task": 2, "mem_gb": 8, "time_limit": _time_limit(seconds),
-                           "depends_on": previous, "condition": "afterok" if wave == 0 else "afterany"})
+                           "depends_on": [gate], "condition": "afterok"})
             names.append(run["stage"])
         previous = names
     analysis = "\n".join([
@@ -346,9 +352,9 @@ def remote_pipeline(spec_path: Path, connection: dict, commit: str, *,
         f"{python} -u -m hpc_forest.webapp.ablation collect plan.json --output results",
         f"{python} -u -m hpc_forest.webapp.ablation report results/runs.json --output results",
     ])
+    # Waves run one after another: the last wave ending means every run has ended.
     stages.append({"name": "analyse", "command": analysis, "cpus_per_task": 1, "mem_gb": 4,
-                   "time_limit": "00:20:00", "depends_on": [run["stage"] for run in runs],
-                   "condition": "afterany"})
+                   "time_limit": "00:20:00", "depends_on": previous, "condition": "afterany"})
     return {"name": spec["name"], "arch": "x64cpu",
             "spack_packages": profile.get("spack_packages", []), "stages": stages}
 

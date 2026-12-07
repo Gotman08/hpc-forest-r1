@@ -625,12 +625,13 @@ def test_greedy_grafts_keep_only_measured_gains_and_confirm_the_last_g(tmp_path,
             base_files = committed_source_snapshot(root / "repo", commits[step["base_id"]])
             assert base_files["src/params.h"] in item["source"]
             assert "greedy improvement" in item["system"] and "pairwise reduction" not in item["system"]
-        assert post["mission_id"] == third["mission_id"]
+        # The mandatory confirmation goes to the kept graft, not to the later rejected attempts.
+        assert post["mission_id"] == first["mission_id"] and post["outcome"]["commit"] == commits[first["mission_id"]]
         with pytest.raises(BudgetExhausted, match="slot limit"):
             db.reserve("postprocess", "postprocess:e1:graft:4")
         controller.confirm()
         final = controller.status()["final_g_confirmation"]
-        assert final["status"] == "confirmed" and final["experiment_id"] == third["mission_id"]
+        assert final["status"] == "confirmed" and final["experiment_id"] == first["mission_id"]
         assert first["mission_id"] in [candidate["id"] for candidate in db.get("confirmation_plan:1")]
         valid = [row for row in db.evaluations("confirmation", 1) if row["outcome"]["correct"] is True]
         _, winner, _ = select_confirmed_program(valid, baseline_experiment(1), controller.config)
@@ -675,10 +676,37 @@ def test_one_graft_without_candidate_or_time_then_the_final_g_is_confirmed(
             assert step["candidate"]["category"] == "tree_best" and len(step["input_ids"]) == 2
             assert post["stop_decision"]["reason"] == "No remaining candidate outside the current base"
         assert mission["base_source_id"] == post["initial_base_id"] and mission["parent_id"] is None
-        assert post["mission_id"] == step["mission_id"]
+        # The final G is the final base: the graft when kept, else the initial measured base,
+        # never a rejected attempt.
+        kept = step["verdict"]["decision"] == "kept"
+        assert post["mission_id"] == post["base_id"] == (step["mission_id"] if kept else post["initial_base_id"])
+        assert post["outcome"]["correct"] is True
         controller.confirm()
         final = controller.status()["final_g_confirmation"]
-        assert final["status"] == "confirmed" and final["experiment_id"] == step["mission_id"]
+        assert final["status"] == "confirmed" and final["experiment_id"] == post["mission_id"]
+        assert final["outcome"]["commit"] == post["outcome"]["commit"]
+
+
+def test_without_a_kept_graft_the_initial_base_is_the_confirmed_final_g(tmp_path, monkeypatch, need_compiler):
+    # ROMEO job 852125: no graft was faster, and the mandatory confirmation went to the last
+    # rejected attempt instead of the base that the assembly delivered.
+    _, controller, _ = graft_campaign(tmp_path, monkeypatch, 3)
+    timed(controller, monkeypatch, {"T1": [0.8], "T2": [0.6], "T3": [0.9],
+                                    "G-graft-1": [0.7], "G-graft-2": [0.65], "G-graft-3": [0.75]})
+    with controller:
+        post = controller.run()["postprocess"]
+        assert post["status"] == "complete" and len(post["steps"]) >= 2
+        assert {step["verdict"]["reason"] for step in post["steps"]} == {"not_faster"}
+        assert post["mission_id"] == post["base_id"] == post["initial_base_id"]
+        assert post["outcome"]["correct"] is True
+        controller.confirm()
+        epoch = controller.epoch()["id"]
+        plan = controller.db.get(f"confirmation_plan:{epoch}")
+        assert post["initial_base_id"] in {candidate["id"] for candidate in plan}
+        assert not any(candidate.get("mandatory_final_g") for candidate in plan)
+        final = controller.status()["final_g_confirmation"]
+        assert final["status"] == "confirmed" and final["experiment_id"] == post["initial_base_id"]
+        assert final["eligible_for_promotion"] is True
 
 
 def test_infrastructure_failure_keeps_the_score_absent_and_the_last_completed_final_g(
@@ -705,7 +733,7 @@ def test_infrastructure_failure_keeps_the_score_absent_and_the_last_completed_fi
         assert final["status"] == "confirmed" and final["experiment_id"] == first["mission_id"]
 
 
-def test_infrastructure_failure_at_the_last_allowed_step_leaves_that_attempt_as_final_g(
+def test_infrastructure_failure_at_the_last_allowed_step_keeps_the_kept_graft_as_final_g(
     tmp_path, monkeypatch, need_compiler,
 ):
     _, controller, fixture = graft_campaign(tmp_path, monkeypatch, 4)
@@ -716,8 +744,9 @@ def test_infrastructure_failure_at_the_last_allowed_step_leaves_that_attempt_as_
         assert post["status"] == "failed" and len(post["steps"]) == post["limits"]["limit"] == 3
         _, kept, failed = post["steps"]
         assert kept["verdict"]["decision"] == "kept" and failed["status"] == "failed" and "verdict" not in failed
-        # As for memory-guided-v1: the final G is the last attempt, the base the last measured gain.
-        assert post["mission_id"] == failed["mission_id"] and post["base_id"] == kept["mission_id"]
+        # The failed last attempt never replaces the kept graft as the confirmed final G.
+        assert post["mission_id"] == post["base_id"] == kept["mission_id"]
+        assert post["outcome"]["correct"] is True
         row = controller.db.one("SELECT state,result FROM trials WHERE id=?", (failed["mission_id"],))
         assert row["state"] == "infrastructure_error" and json.loads(row["result"])["score"] is None
         assert rewards(controller.db, "e1:G-graft-3") == {}
@@ -725,7 +754,36 @@ def test_infrastructure_failure_at_the_last_allowed_step_leaves_that_attempt_as_
         controller.run()
         assert len(fixture.calls) == calls
         controller.confirm()
-        assert controller.status()["final_g_confirmation"]["experiment_id"] == failed["mission_id"]
+        assert controller.status()["final_g_confirmation"]["experiment_id"] == kept["mission_id"]
+
+
+def test_an_interruption_at_the_last_allowed_step_keeps_the_kept_graft_as_final_g(
+    tmp_path, monkeypatch, need_compiler,
+):
+    _, controller, _ = graft_campaign(tmp_path, monkeypatch, 4)
+    timed(controller, monkeypatch, {"T1": [0.8], "T2": [0.6], "T3": [0.9], "T4": [0.95],
+                                    "G-graft-1": [0.4], "G-graft-2": [0.3]})
+    mission = completion._mission
+
+    def killed(controller, epoch, baseline, state, **kwargs):
+        made = mission(controller, epoch, baseline, state, **kwargs)
+        if kwargs["merge"]["step"] == kwargs["merge"]["max_steps"]:
+            raise KeyboardInterrupt("job killed during the last Mother turn")
+        return made
+
+    monkeypatch.setattr(completion, "_mission", killed)
+    with controller:
+        with pytest.raises(KeyboardInterrupt):
+            controller.run()
+        post = finalize(controller, controller.epoch(), controller._baseline(controller.epoch()))
+        assert post["status"] == "interrupted" and len(post["steps"]) == post["limits"]["limit"] == 3
+        _, kept, last = post["steps"]
+        assert kept["verdict"]["decision"] == "kept" and last["status"] == "interrupted"
+        # The attempt was persisted before the kill, but never in place of the kept graft.
+        assert last["final"] is False
+        assert post["mission_id"] == post["base_id"] == kept["mission_id"]
+        controller.confirm()
+        assert controller.status()["final_g_confirmation"]["experiment_id"] == kept["mission_id"]
 
 
 def test_interrupted_graft_loop_is_never_replayed(tmp_path, monkeypatch, need_compiler):
@@ -744,7 +802,7 @@ def test_interrupted_graft_loop_is_never_replayed(tmp_path, monkeypatch, need_co
         before, costs = len(fixture.calls), controller.db.costs()
         post = finalize(controller, controller.epoch(), controller._baseline(controller.epoch()))
         assert post["status"] == "interrupted" and len(post["steps"]) == 1
-        assert post["mission_id"] == post["steps"][0]["mission_id"]
+        assert post["mission_id"] == post["base_id"]
         assert len(fixture.calls) == before and controller.db.costs() == costs
         controller.run()
         assert len(fixture.calls) == before
@@ -795,6 +853,6 @@ def test_reserved_steps_run_even_late_and_only_optional_steps_need_an_admission(
         # Both reserved steps ran past the deadline; the optional third needed time it lacked.
         assert len(post["steps"]) == 2 and all(step.get("verdict") for step in post["steps"])
         assert post["stop_decision"]["controller_budget_stop"] is True
-        assert post["mission_id"] == post["steps"][-1]["mission_id"]
+        assert post["mission_id"] == post["steps"][0]["mission_id"] == post["base_id"]
         controller.confirm()
         assert controller.status()["final_g_confirmation"]["experiment_id"] == post["mission_id"]

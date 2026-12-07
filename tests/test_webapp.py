@@ -237,8 +237,8 @@ def test_results_carry_the_end_report_filled_from_the_evidence(tmp_path, campaig
     assert report["summary"].startswith("Le programme retenu est 2 fois plus rapide que le programme initial")
     # The page keeps the fixed sections; the list of trials stays in the downloaded file.
     assert [section["title"] for section in report["sections"]] == [
-        "Résultat", "Ce qui a changé", "Déroulement", "Conditions de mesure", "Arbres de recherche",
-        "Coûts", "Limites de lecture"]
+        "Résultat", "Ce qui a changé", "Déroulement", "Conditions de mesure", "Fiabilité des mesures",
+        "Arbres de recherche", "Coûts", "Limites de lecture"]
     result = report_fields(report, "Résultat")
     assert (result["Temps du programme initial"], result["Temps de la version retenue"]) == ("200 ms", "100 ms")
     progress = report_fields(report, "Déroulement")
@@ -550,3 +550,26 @@ def test_api_malformed_contract_and_paths_are_errors_not_crashes(client):
     assert response.status_code == 400
     response = client.put(f'/api/projects/{project["id"]}/contract', headers=headers, content="not-json")
     assert response.status_code == 400
+
+
+def test_end_report_reads_the_fresh_series_of_the_search_and_of_the_final_confirmation(tmp_path, campaign):
+    holdout = {"status": "measured", "reference_times": [0.2, 0.2, 0.2], "winner_times": [0.1, 0.1, 0.1],
+               "gain": 0.5, "lower_bound": 0.4, "upper_bound": 0.6}
+    with sqlite3.connect(campaign / "registry.sqlite3") as db:
+        db.execute("UPDATE metadata SET value=? WHERE key='config'", (json.dumps({
+            "codex": {"model": "gpt-6-luna", "reasoning_effort": "max"}, "seed": 29, "minimum_gain": 0.03,
+            "protocol": {"version": 2, "search_remeasure": 3}}),))
+        db.execute("INSERT INTO metadata VALUES(?,?)", ("confirmation_remeasure:1", json.dumps(
+            {"winner": "a", "holdouts": [holdout]})))
+        db.execute("UPDATE trials SET result=? WHERE id='a'", (json.dumps({
+            "status": "valid", "correct": True, "score": 2.0, "mean_seconds": 0.1, "times": [0.1],
+            "search_remeasure": {"status": "completed", "screening_gain": 0.2, "gain": 0.1}}),))
+    service = Campaigns(Store(tmp_path / "store"))
+    report = service.snapshot(service.register(campaign)["id"])["final_report"]
+    assert report_fields(report, "Conditions de mesure")["Graine"] == "29"
+    reliability = report_fields(report, "Fiabilité des mesures")
+    assert (reliability["Remesure en recherche"], reliability["Essais remesurés"],
+            reliability["Gain moyen au tri puis après remesure"]) == (
+        "3 paires neuves par gain annoncé", "1", "+20 % puis +10 %")
+    assert (reliability["Candidat de la remesure finale"], reliability["Charges réservées"]) == (
+        "a", "1 mesurée sur 1, aucun ralentissement significatif")

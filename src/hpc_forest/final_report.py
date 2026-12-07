@@ -9,8 +9,10 @@ the application renders the same structure, so the page and the file show the sa
 from __future__ import annotations
 
 import re
+import statistics
 import time
 
+from .support.protocol import v2
 from .support.protocol import version as protocol_version
 from .support.validation import finite_number, positive_number
 
@@ -36,6 +38,21 @@ STOPS = {"budget_exhausted": "budget de recherche atteint", "search_complete": "
          "search_closed": "recherche close", "infrastructure_error": "erreurs d'infrastructure"}
 ASSEMBLY = {"complete": "terminé, confirmation attendue", "started": "en cours",
             "interrupted": "interrompu"}
+HOLDOUT_STATES = {"measured": "mesurée", "cancelled_budget": "non mesurée (budget épuisé)",
+                  "incorrect": "sortie incorrecte", "runtime_failed": "échec à l'exécution",
+                  "contract_violation": "contrat enfreint"}
+TUNED_STATES = {"cancelled_budget": "non mesurée (budget épuisé)",
+                "build_failed": "échec de la compilation optimisée",
+                "incorrect": "référence optimisée incorrecte",
+                "runtime_failed": "échec à l'exécution de la référence optimisée",
+                "tuned_incorrect": "sortie incorrecte de la référence optimisée",
+                "tuned_runtime_failed": "échec à l'exécution de la référence optimisée",
+                "winner_incorrect": "sortie incorrecte de la version candidate",
+                "winner_runtime_failed": "échec à l'exécution de la version candidate"}
+RELIABILITY = ("Un essai dont les échantillons de tri annoncent le gain minimal est remesuré en paires "
+               "neuves, entrelacées avec la référence. Sa récompense de recherche vient de cette série. "
+               "Les charges réservées et la référence optimisée sont mesurées une fois, à la "
+               "confirmation finale. La référence optimisée ne change pas la décision.")
 MONTHS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre",
           "octobre", "novembre", "décembre")
 # Bounds of the quoted model text: a report stays a page, the records keep the full text.
@@ -110,6 +127,20 @@ def _percent(fraction) -> str:
 
 def _count(value) -> str:
     return _number(value, 0) if finite_number(value) else DASH
+
+
+def _signed(fraction) -> str:
+    """A relative gain with its sign: positive is faster, negative slower."""
+    if not finite_number(fraction):
+        return DASH
+    return ("+" if fraction > 0 else "\u2212" if fraction < 0 else "") + _percent(abs(fraction))
+
+
+def _median(times) -> float | None:
+    """The median of recorded times, or None when one of them is not a positive number."""
+    if not isinstance(times, list) or not times or not all(positive_number(value) for value in times):
+        return None
+    return statistics.median(times)
 
 
 def _plural(count: int, one: str, many: str) -> str:
@@ -417,8 +448,104 @@ def _conditions(facts: dict) -> dict:
         _row("Protocole", f"version {protocol_version(config)}"),
         _row("Identité du protocole", identifier[:16] if isinstance(identifier, str) and identifier
              else DASH, True),
+        _row("Graine", _count(config.get("seed"))),
         _row("Répétitions", ", ".join(runs) or DASH),
         _row("Gain minimal exigé", _percent(gain) if finite_number(gain) else DASH)))
+
+
+def _remeasure_pairs(config: dict) -> int | None:
+    """Fresh pairs per search candidate claiming the minimum gain; None when the protocol has none."""
+    pairs = (config.get("protocol") or {}).get("search_remeasure")
+    return pairs if v2(config) and type(pairs) is int and pairs >= 0 else None
+
+
+def _search_remeasure(config: dict, trials: list[dict]) -> list[dict]:
+    """The setting and the recorded fresh series of search candidates that claimed the minimum gain."""
+    pairs = _remeasure_pairs(config)
+    setting = ("absente de cette campagne" if pairs is None else "désactivée" if pairs == 0
+               else _plural(pairs, "paire neuve", "paires neuves") + " par gain annoncé")
+    records = [trial["search_remeasure"] for trial in trials if isinstance(trial.get("search_remeasure"), dict)]
+    completed = [record for record in records if record.get("status") == "completed"
+                 and finite_number(record.get("gain")) and finite_number(record.get("screening_gain"))]
+    faults = sum(record.get("status") == "candidate_fault" for record in records)
+    stopped = sum(record.get("status") == "interrupted_by_deadline" for record in records)
+    details = [text for text in (
+        faults and _plural(faults, "échec du candidat", "échecs du candidat"),
+        stopped and _plural(stopped, "interrompu par l'échéance", "interrompus par l'échéance")) if text]
+    minimum = config.get("minimum_gain")
+    kept = (f"{_count(sum(record['gain'] >= minimum for record in completed))} sur {_count(len(completed))}"
+            if completed and finite_number(minimum) else DASH)
+    means = (f"{_signed(statistics.mean(record['screening_gain'] for record in completed))} puis "
+             f"{_signed(statistics.mean(record['gain'] for record in completed))}" if completed else DASH)
+    return [_row("Remesure en recherche", setting),
+            _row("Essais remesurés", _count(len(records)) + (f" ({', '.join(details)})" if details else "")),
+            _row("Gain gardé après remesure", kept),
+            _row("Gain moyen au tri puis après remesure", means)]
+
+
+def _holdouts(protocol: dict, record: dict) -> tuple[str, dict | None]:
+    """The summary of the holdout workloads of the final fresh series, and their table."""
+    holdouts = [item for item in record.get("holdouts") or [] if isinstance(item, dict)]
+    if not holdouts:
+        return ("non mesurées" if protocol.get("holdout_benchmarks") else "aucune"), None
+    measured = [item for item in holdouts if item.get("status") == "measured"]
+    failed = [item for item in holdouts if item.get("status") not in {"measured", "cancelled_budget"}]
+    slower = [item for item in measured if finite_number(item.get("upper_bound")) and item["upper_bound"] < 0]
+    summary = f"{_plural(len(measured), 'mesurée', 'mesurées')} sur {_count(len(holdouts))}"
+    if failed:
+        summary += ", la version candidate échoue sur " + _plural(len(failed), "charge", "charges")
+    elif slower:
+        summary += (", la version candidate est significativement plus lente sur "
+                    + _plural(len(slower), "charge", "charges"))
+    elif measured:
+        summary += ", aucun ralentissement significatif"
+    rows = [[f"Charge {number}", HOLDOUT_STATES.get(str(item.get("status")), str(item.get("status")).replace("_", " ")),
+             seconds(_median(item.get("reference_times"))), seconds(_median(item.get("winner_times"))),
+             _signed(item.get("gain")), _signed(item.get("upper_bound"))]
+            for number, item in enumerate(holdouts, 1)]
+    return summary, _table(
+        ["Charge réservée", "État", "Programme initial", "Version candidate", "Gain", "Borne haute à 95 %"],
+        rows, (2, 3, 4, 5))
+
+
+def _tuned(protocol: dict, record: dict) -> tuple[str, dict | None]:
+    """The summary of the reference built with tuned options, and its table of median times."""
+    tuned = record.get("tuned_reference")
+    if not isinstance(tuned, dict):
+        return ("non mesurée" if protocol.get("tuned_reference_build") else "non demandée"), None
+    status = str(tuned.get("status"))
+    if status != "measured":
+        return TUNED_STATES.get(status, "échec : " + status.replace("_", " ")), None
+    summary = (f"gain de la version candidate {_signed(tuned.get('gain'))}, borne basse "
+               f"{_signed(tuned.get('lower_bound'))}, gain de la référence optimisée sur le programme "
+               f"initial {_signed(tuned.get('tuned_gain'))}")
+    if tuned.get("output_verification") == "mismatch":
+        summary += ", sortie différente du programme initial"
+    return summary, _table(["Programme", "Temps médian"], [
+        ["Programme initial", seconds(_median(tuned.get("reference_times")))],
+        ["Référence optimisée", seconds(_median(tuned.get("tuned_times")))],
+        ["Version candidate", seconds(_median(tuned.get("winner_times")))]], (1,))
+
+
+def _reliability(facts: dict, trials: list[dict]) -> dict:
+    """Fresh series during the search, holdout workloads and the tuned reference of the final series."""
+    config = facts.get("config") or {}
+    protocol = config.get("protocol") or {}
+    record = facts.get("remeasure") if isinstance(facts.get("remeasure"), dict) else {}
+    search = _search_remeasure(config, trials)
+    holdouts, holdout_table = _holdouts(protocol, record)
+    tuned, tuned_table = _tuned(protocol, record)
+    winner = record.get("winner")
+    explained = bool(record or _remeasure_pairs(config)
+                     or any(isinstance(trial.get("search_remeasure"), dict) for trial in trials))
+    return _section(
+        "Fiabilité des mesures",
+        _fields(*search,
+                _row("Candidat de la remesure finale", str(winner) if winner else DASH, bool(winner)),
+                _row("Charges réservées", holdouts),
+                _row("Référence optimisée", tuned)),
+        holdout_table, tuned_table,
+        explained and _note(RELIABILITY))
 
 
 def _limits(config: dict, policy) -> dict:
@@ -466,9 +593,10 @@ def fill(facts: dict, *, annex: bool = True) -> dict:
 
     facts holds recorded values only, each optional except trials' keys:
     name, status, epoch, protocol_id, config, identity, search_policy, best_confirmed, final_g,
-    postprocess; trees as [{"role", "subject"}] in display order; trials as [{"id", "role",
-    "phase", "kind", "state", "correct", "seconds", "commit", "hypothesis", "transformations",
-    "sources"}]; trial_count, larger than len(trials) when the reader truncated them; costs as
+    postprocess; remeasure, the fresh series of the final confirmation; trees as [{"role",
+    "subject"}] in display order; trials as [{"id", "role", "phase", "kind", "state", "correct",
+    "seconds", "commit", "hypothesis", "transformations", "sources"}], each optionally with its
+    "search_remeasure" record; trial_count, larger than len(trials) when the reader truncated them; costs as
     {"total", "phases"} of Registry.costs() records, or None; timing as {"started",
     "search_finished", "finished", "target_seconds"}; exports as the descriptions of the files
     written next to the report.
@@ -487,6 +615,7 @@ def fill(facts: dict, *, annex: bool = True) -> dict:
                                  for tree in trees}),
         _progress(facts, result, trials),
         _conditions(facts),
+        _reliability(facts, trials),
         _trees(trees, trials),
         _costs(facts.get("costs")),
         _limits(config, facts.get("search_policy")),

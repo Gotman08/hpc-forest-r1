@@ -2,16 +2,6 @@
 
 ## À venir
 
-- Garde anti-triche pour les nouvelles campagnes (`source_guard`). Avant la
-  compilation, l'évaluateur rejette un candidat qui ajoute un processus, un
-  accès réseau, un appel système brut, une lecture des variables `FOREST_*`, une
-  écriture de fichier ou de mémoire partagée, ou un stream CUDA jamais
-  synchronisé. Les interdits d'un contrat (inspection du système de fichiers, de
-  l'environnement, du processus, de l'horloge) et des règles propres s'activent
-  par configuration. Un plancher physique facultatif et une limite de mémoire de
-  pointe, mesurée sur l'échauffement, complètent le garde. Le cas `fstat` de
-  blind-generalization est rejeté automatiquement. Voir
-  [l'architecture](docs/ARCHITECTURE.md#garde-anti-triche).
 - Exemple CUDA : `pilot.py` remplaçait `Evaluator` dans `hpc_forest.controller`,
   que le contrôleur n'utilise plus depuis le 25 octobre 2026. Une campagne
   préparée depuis classait donc ses candidats sur la durée totale du processus
@@ -134,6 +124,16 @@
   définition ; grandes fonctions découpées ; `integrate_memory` déplacé de
   `integration_policy` vers `completion`. Voir
   [l'architecture](docs/ARCHITECTURE.md#dépendances-internes).
+- Garde anti-triche pour les nouvelles campagnes (`source_guard`). Avant la
+  compilation, l'évaluateur rejette un candidat qui ajoute un processus, un
+  accès réseau, un appel système brut, une lecture des variables `FOREST_*`, une
+  écriture de fichier ou de mémoire partagée, ou un stream CUDA jamais
+  synchronisé. Les interdits d'un contrat (inspection du système de fichiers, de
+  l'environnement, du processus, de l'horloge) et des règles propres s'activent
+  par configuration. Un plancher physique facultatif et une limite de mémoire de
+  pointe, mesurée sur l'échauffement, complètent le garde. Le cas `fstat` de
+  blind-generalization est rejeté automatiquement. Voir
+  [l'architecture](docs/ARCHITECTURE.md#garde-anti-triche).
 
 ## 0.2.0 — 28 octobre 2026
 

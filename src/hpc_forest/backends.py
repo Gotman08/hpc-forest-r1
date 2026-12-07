@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .core import InfrastructureError, Mission, atomic_json, run_process
 from .forest import ROLE_PURPOSE, role_goal
-from .model_policy import DSH_MODEL, mission_identity, provider
+from .model_policy import is_dsh, mission_identity, provider
 from .model_runtime import (
     environment,
     overrides,
@@ -99,7 +99,7 @@ class CodexBackend:
         logs.mkdir(parents=True, exist_ok=True)
         response = logs / "agent-result.json"
         schema_path = root / "trusted" / "result-schema.json"
-        schema = json.loads(schema_path.read_text(encoding="utf8")) if selected["model"] == DSH_MODEL else {}
+        schema = json.loads(schema_path.read_text(encoding="utf8")) if is_dsh(selected["model"]) else {}
         prompt = (
             f"You are a bounded HPC experiment worker for role {mission.role}.\n"
             f"Purpose: {role_goal(mission.role, context)}.\n"
@@ -132,7 +132,7 @@ class CodexBackend:
         ]
         args += ["--model", selected["model"], "--config",
                  "model_reasoning_effort=" + json.dumps(selected["reasoning_effort"])]
-        if selected["model"] == DSH_MODEL:
+        if is_dsh(selected["model"]):
             args += ["--ignore-user-config", "--strict-config"]
         for key, value in overrides(selected["model"], config["codex"].get("dsh_romeo")).items():
             args += ["--config", key + "=" + json.dumps(value)]

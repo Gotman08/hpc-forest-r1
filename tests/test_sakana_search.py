@@ -14,6 +14,7 @@ from hpc_forest.model_policy import (
     MODEL,
     generator_pool,
     mission_identity,
+    models_in_use,
     require_request_identity,
 )
 from hpc_forest.search import Search, unpack
@@ -151,9 +152,47 @@ def test_model_pool_is_opt_in_and_only_authorizes_research():
             require_request_identity({**request, **changed}, value)
     with pytest.raises(InfrastructureError):
         require_request_identity(request, primary)
-    for pool in [[POOL[1]], [POOL[0], POOL[0]], [POOL[1], POOL[2]], None]:
+    for pool in [[POOL[0]], [POOL[0], POOL[0]], [POOL[1], {**POOL[1], "reasoning_effort": "low"}], None]:
         with pytest.raises(InfrastructureError):
             generator_pool({**primary, "generator_pool": pool})
+
+
+def test_trees_can_use_models_that_mother_does_not_use():
+    """Mother on the control model, research trees only on the pool (2026-12-07)."""
+    primary = POOL[0]
+    trees = {**primary, "generator_pool": [POOL[2], POOL[1]]}
+    assert generator_pool(trees) == [POOL[2], POOL[1]]
+    assert models_in_use(trees) == [POOL[0], POOL[2], POOL[1]]
+    lighter = {**primary, "generator_pool": [{**primary, "reasoning_effort": "low"}]}
+    assert generator_pool(lighter) == [{**primary, "reasoning_effort": "low"}]
+    assert models_in_use(lighter) == [primary, {**primary, "reasoning_effort": "low"}]
+    research = {**POOL[1], "kind": "source-proposal", "budget_phase": "search",
+                "generator_selection": {"identity": POOL[1], "role": "T1", "action": "T1|gpt-6.1-sol|max"}}
+    require_request_identity(research, trees)
+    require_request_identity({**primary, "kind": "source-proposal", "meta_role": "mother"}, trees)
+    # The control model is not a generator of this pool: a routed request with it is refused.
+    routed = {**primary, "kind": "source-proposal", "budget_phase": "search",
+              "generator_selection": {"identity": primary, "role": "T1", "action": "T1|" + MODEL + "|" + EFFORT}}
+    with pytest.raises(InfrastructureError, match="outside the authorized generator pool"):
+        require_request_identity(routed, trees)
+    with pytest.raises(InfrastructureError, match="only for isolated research"):
+        require_request_identity({**research, "meta_role": "mother"}, trees)
+
+
+def test_trees_without_the_control_model_route_research_only(db):
+    search = setup_search(db, DEFAULT, [POOL[1], POOL[2]])
+    for i in range(6):
+        mission = ask(search, db, i + 1)
+        assert mission.generator in [POOL[1], POOL[2]]
+        assert mission_identity(db.get("config"), mission) == mission.generator
+        search.finish(mission, Outcome("valid", commit=str(i), correct=True, mean_seconds=i + 1, score=0.5))
+    search.initialize(1, "G", 4)
+    integration = ask(search, db, 1, "G")
+    assert integration.generator == {} and mission_identity(db.get("config"), integration) == POOL[0]
+    stray = ask(search, db, 7)
+    stray.generator = dict(POOL[0])
+    with pytest.raises(InfrastructureError, match="outside the frozen pool"):
+        mission_identity(db.get("config"), stray)
 
 
 def test_missing_optional_sampler_never_falls_back(monkeypatch):

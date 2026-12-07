@@ -53,6 +53,14 @@ L'option répétable `--campaign C:/campagnes/existante` inscrit un dossier cont
    de gain est affichée explicitement. Deux graphiques comparent les temps
    confirmés et présentent les essais corrects, incorrects et sans verdict.
    Une comparaison non confirmée reste vide et un aperçu tronqué est signalé.
+   La carte **Rapport de fin** suit un gabarit fixe : verdict, résultat, ce qui
+   a changé, déroulement, conditions de mesure, arbres, coûts par phase et
+   limites de lecture. Le contrôleur le remplit depuis les preuves
+   enregistrées, sans appel au modèle ; le texte cité de la version retenue est
+   celui que son générateur a enregistré avec sa proposition. Le lien
+   « Rapport de fin » télécharge le même rapport en Markdown, avec la liste des
+   essais en annexe. Une campagne en cours affiche un rapport provisoire qui
+   n'annonce aucun résultat.
 5. **Historique** : retrouver projets, dossiers préparés, missions et campagnes
    existantes, avec leurs états respectifs. La pagination propose 10, 25 ou
    50 entrées par page ; la recherche et les filtres reviennent à la première page.
@@ -167,6 +175,17 @@ Le profil validé est **CPU x86_64, GCC 14.2.0**, deux cœurs et 8 Gio : un cœu
 pour le contrôleur et les programmes, l'autre pour le client du modèle. Les
 mesures utilisent un cœur et une thread OpenMP/BLAS. Les attentes du modèle
 expliquent une faible utilisation CPU de l'allocation.
+
+Les fichiers temporaires du job (`TMPDIR`) vivent dans `/dev/shm/forest-<job>`.
+Sur les nœuds de ROMEO, `/tmp` partage un disque système avec le spool de Slurm
+(5 Go relevés sur un nœud CPU, 16 Go sur un nœud GPU), et le remplir retire le
+nœud du service pour tout le monde. Ces fichiers
+comptent dans la mémoire du job : un projet qui en écrit beaucoup doit demander
+plus de mémoire avec `mem_gb`. Le job les supprime en sortant, même annulé. Un
+arrêt par SIGKILL les laisse sur le nœud jusqu'à son redémarrage. Le verrou de
+mesure reste dans `/tmp/hpc-forest-locks`, car tous les jobs d'un même nœud doivent
+le partager. Une commande de projet qui écrit explicitement dans `/tmp` n'est pas
+couverte.
 
 Le GPU exige un profil ARM compatible, avec Python, Codex et CUDA.
 **Le parcours GPU n'a pas été validé par cette livraison.** Sans profil,

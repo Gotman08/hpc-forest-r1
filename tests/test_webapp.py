@@ -221,6 +221,72 @@ def test_evidence_is_read_only_and_preserves_outcomes(tmp_path, campaign):
     assert (campaign / "registry.sqlite3").read_bytes() == before
 
 
+def report_fields(report, title):
+    section = next(item for item in report["sections"] if item["title"] == title)
+    return {row["label"]: row["value"] for block in section["blocks"] if block["kind"] == "fields"
+            for row in block["rows"]}
+
+
+def test_results_carry_the_end_report_filled_from_the_evidence(tmp_path, campaign):
+    before = (campaign / "registry.sqlite3").read_bytes()
+    service = Campaigns(Store(tmp_path / "store"))
+    identifier = service.register(campaign, "Produit <x>")["id"]
+    value = service.snapshot(identifier)
+    report = value["final_report"]
+    assert (report["name"], report["state"], report["verdict"]) == ("Produit <x>", value["state"], "Gain confirmé")
+    assert report["summary"].startswith("Le programme retenu est 2 fois plus rapide que le programme initial")
+    # The page keeps the fixed sections; the list of trials stays in the downloaded file.
+    assert [section["title"] for section in report["sections"]] == [
+        "Résultat", "Ce qui a changé", "Déroulement", "Conditions de mesure", "Arbres de recherche",
+        "Coûts", "Limites de lecture"]
+    result = report_fields(report, "Résultat")
+    assert (result["Temps du programme initial"], result["Temps de la version retenue"]) == ("200 ms", "100 ms")
+    progress = report_fields(report, "Déroulement")
+    assert progress["Essais enregistrés"] == "4 (2 corrects, 1 incorrect, 1 sans verdict)"
+    assert progress["Arrêt de la recherche"] == "budget de recherche atteint"
+    conditions = report_fields(report, "Conditions de mesure")
+    assert (conditions["Machine"], conditions["Architecture"]) == ("romeo-c040", "x86_64")
+    trees = next(item for item in report["sections"] if item["title"] == "Arbres de recherche")
+    assert trees["blocks"][0]["rows"] == [
+        ["T1", "Vectoriser", "3", "1", "100 ms"],
+        ["Intégrations", "Programmes combinés, évalués séparément des arbres", "1", "1", "100 ms"]]
+    # This synthetic evidence has no slots table: its costs are stated as absent, not as zero.
+    costs = next(item for item in report["sections"] if item["title"] == "Coûts")
+    assert costs["blocks"] == [{"kind": "note", "text": "Les coûts ne figurent pas dans les preuves lues."}]
+    assert value["downloads"]["report"] is True
+    text = service.report(identifier)
+    assert text.startswith("# Rapport de fin de campagne\n\nCampagne : **Produit \\<x\\>**\n")
+    assert "\n## Annexe : essais enregistrés\n" in text
+    assert "\n| c | T1 | recherche | erreur d'infrastructure | — | — |\n" in text
+    assert "\n| g | G | assemblage final | correct | 100 ms | — |\n" in text
+    # The file kept in the campaign folder is not what the application serves.
+    assert (campaign / "report/rapport.md").read_text() == "Report"
+    with pytest.raises(AppError):
+        service.download(identifier, "report")
+    assert (campaign / "registry.sqlite3").read_bytes() == before
+
+
+def test_end_report_counts_tokens_by_phase_and_follows_the_displayed_state(tmp_path, campaign):
+    with sqlite3.connect(campaign / "registry.sqlite3") as db:
+        db.execute("CREATE TABLE slots(id TEXT,phase TEXT,purpose TEXT,tokens_reserved INTEGER,"
+                   "tokens_used INTEGER,usage_known INTEGER,created REAL)")
+        db.executemany("INSERT INTO slots VALUES(?,?,'p',0,?,?,1)", [
+            ("s1", "search", 1200, 1), ("s2", "search", 300, 0), ("s3", "postprocess", 500, 2),
+            ("s4", "confirmation", 0, 1), ("s5", "investigation", 7, 1)])
+        db.execute("UPDATE metadata SET value=? WHERE key='status'", (json.dumps("searching"),))
+    service = Campaigns(Store(tmp_path / "store"))
+    value = service.snapshot(service.register(campaign)["id"])
+    report = value["final_report"]
+    assert (value["state"], report["state"], report["verdict"]) == ("running", "running", "Recherche en cours")
+    assert "provisoire" in report["summary"] and "fois plus rapide" not in report["summary"]
+    costs = next(item for item in report["sections"] if item["title"] == "Coûts")["blocks"]
+    assert costs[0]["rows"] == [["Recherche", "1\u00a0500"], ["Assemblage final", "500"], ["Confirmation", "0"],
+                                ["Autres phases", "7"], ["Total", "2\u00a0007"]]
+    assert [block["text"] for block in costs[1:]] == [
+        "1 tâche n'a pas de relevé d'usage complet : le total est approché.",
+        "1 tâche est comptée à son plafond : le total peut être surestimé."]
+
+
 def test_intermediate_integration_is_not_a_research_tree(tmp_path, campaign):
     with sqlite3.connect(campaign / "registry.sqlite3") as db:
         db.execute("UPDATE trials SET role='Gm1',mission=? WHERE id='c'", (json.dumps({

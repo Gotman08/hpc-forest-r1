@@ -2,6 +2,19 @@
 
 ## À venir
 
+- Modèles : Mother et les arbres peuvent utiliser des modèles différents.
+  `codex.generator_pool` n'a plus à contenir le modèle principal, et une
+  liste d'un seul modèle suffit. Le modèle principal fait toujours Mother, sa
+  critique, les analystes et l'assemblage final ; les arbres de recherche
+  utilisent seulement les modèles de la liste. Exemple : Mother sur Amazon
+  Ergo, arbres sur DeepSeek V4.1 Flash. Le lancement vérifie la passerelle
+  pour le modèle principal et pour chaque générateur. Une liste réduite au
+  modèle principal avec son effort est refusée : c'est le réglage par défaut.
+  Le formulaire web laisse décocher le modèle principal.
+- Études : un bras d'une étude (`hpc_forest.webapp.ablation`) peut fixer son
+  modèle, son effort et ses générateurs. `spec-melanges-ergo-deepseek.json`
+  croise le modèle de Mother et celui des arbres (DeepSeek ou Ergo), sur les
+  tâches v5, 60 min, deux graines.
 - Modèles dsh-romeo : Kimi K3.1 Pro (`dsh-kimi-k3.1-pro-1m`) et Amazon Ergo
   (`dsh-ergo-1m`) rejoignent DeepSeek V4.1 Flash. Les trois passent par la
   même passerelle dsh-romeo sur ROMEO, avec Codex comme programme agent, sans

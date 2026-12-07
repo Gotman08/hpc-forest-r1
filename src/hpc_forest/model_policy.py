@@ -62,39 +62,56 @@ def identity(value: dict) -> dict:
 
 
 def generator_pool(settings: dict) -> list[dict]:
-    """Empty/absent means exactly the selected model; never enable mixing implicitly."""
+    """The research generators. Empty/absent means exactly the control model.
+
+    The control model (`model`, `reasoning_effort`) always runs Mother, her
+    critique, the analysts and the final assembly. A non-empty pool names the
+    models of the research trees. It may leave the control model out: Mother
+    on a strong model, trees on a lighter one. A pool of the control model
+    alone is the default, so it is refused rather than silently kept.
+    """
     primary = identity(settings)
     pool = settings.get("generator_pool", [])
-    if not isinstance(pool, list) or (pool and not 2 <= len(pool) <= len(MODELS)):
-        raise InfrastructureError(f"generator_pool must be empty or contain two to {len(MODELS)} model identities")
+    if not isinstance(pool, list) or len(pool) > len(MODELS):
+        raise InfrastructureError(f"generator_pool must be empty or contain one to {len(MODELS)} model identities")
     if any(not isinstance(p, dict) or set(p) != {"model", "reasoning_effort"} for p in pool):
         raise InfrastructureError("Invalid generator_pool identity")
     selected = [identity(p) for p in pool] if pool else [primary]
-    if primary not in selected or len({p["model"] for p in selected}) != len(selected):
-        raise InfrastructureError("generator_pool must contain the primary identity and distinct models")
+    if len({p["model"] for p in selected}) != len(selected):
+        raise InfrastructureError("generator_pool must name distinct models")
+    if pool and selected == [primary]:
+        raise InfrastructureError("A generator_pool of the control model alone is the default; leave it empty")
     # Stable action order is part of the checkpoint contract.
     return sorted(selected, key=lambda p: p["model"])
 
 
+def models_in_use(settings: dict) -> list[dict]:
+    """Every identity a mission may call: the control model first, then the other generators."""
+    primary = identity(settings)
+    return [primary] + [p for p in generator_pool(settings) if p != primary]
+
+
 def mission_identity(config: dict, mission) -> dict:
     settings = config["codex"]
-    selected = mission.generator or identity(settings)
-    if selected not in generator_pool(settings):
+    primary = identity(settings)
+    selected = identity(mission.generator) if mission.generator else primary
+    if mission.generator and selected not in generator_pool(settings):
         raise InfrastructureError("The mission selected a generator outside the frozen pool")
     if (mission.role == "G" or mission.budget_phase != "search"
-            or mission.kind != "research") and selected != identity(settings):
+            or mission.kind != "research") and selected != primary:
         raise InfrastructureError("Control and integration must retain the primary model")
-    return identity(selected)
+    return selected
 
 
 def require_request_identity(request: dict, settings: dict) -> None:
     """A pool permits research proposals only; persistent control keeps one model."""
     selected, primary = identity(request), identity(settings)
-    if selected not in generator_pool(settings):
-        raise InfrastructureError("Request model is outside the authorized generator pool")
+    generators = generator_pool(settings)
     selection = request.get("generator_selection")
     if selected == primary and selection is None:
         return
+    if selected not in generators:
+        raise InfrastructureError("Request model is outside the authorized generator pool")
     if (not isinstance(selection, dict) or selection.get("identity") != selected
             or not isinstance(selection.get("role"), str) or selection["role"] == "G"
             or selection.get("action") != selection["role"] + "|" + selected["model"] + "|" + selected["reasoning_effort"]

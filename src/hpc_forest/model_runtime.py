@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import dsh_romeo
 from .core import InfrastructureError
-from .model_policy import generator_pool, is_dsh
+from .model_policy import is_dsh, models_in_use
 
 
 def structured_output_instructions(model: str, schema: dict) -> str:
@@ -138,7 +138,7 @@ def environment(model: str, settings: dict | None = None) -> dict:
 
 def authenticate(executable: str, settings: dict, *, dsh_settings: dict | None = None,
                  check_catalog: bool = False) -> dict:
-    pool = generator_pool(settings)
+    pool = models_in_use(settings)
     hosted = [item for item in pool if not is_dsh(item["model"])]
     served = [item["model"] for item in pool if is_dsh(item["model"])]
     has_dsh = bool(served)
@@ -170,7 +170,7 @@ def verify_hosted_session(executable: str, settings: dict, *, timeout: int = 300
     login after the refresh token has expired; every model call of the mission
     then fails with HTTP 401. A short real turn detects that case at launch.
     """
-    hosted = [item for item in generator_pool(settings) if not is_dsh(item["model"])]
+    hosted = [item for item in models_in_use(settings) if not is_dsh(item["model"])]
     if not hosted:
         return {}
     model = hosted[0]["model"]

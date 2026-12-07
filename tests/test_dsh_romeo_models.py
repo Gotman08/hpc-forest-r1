@@ -131,3 +131,15 @@ def test_grammar_free_answers_of_every_dsh_romeo_model_are_normalized_then_valid
         with pytest.raises(ValueError):
             model_runtime.validate_structured_output(model, {"analysis": 3}, schema, grammar=False)
     assert model_runtime.validate_structured_output(MODEL, {"anything": 1}, schema) == {}
+
+
+def test_a_mother_model_outside_the_tree_pool_is_still_required(gateway):
+    """Mother on Ergo, trees on DeepSeek only: the gateway must serve both."""
+    settings = {"model": ERGO_MODEL, "reasoning_effort": "max",
+                "generator_pool": [{"model": DSH_MODEL, "reasoning_effort": "max"}]}
+    assert dsh_romeo.models(settings) == [ERGO_MODEL, DSH_MODEL]
+    gateway["models"] = [{"id": DSH_MODEL}]
+    with pytest.raises(InfrastructureError, match=ERGO_MODEL):
+        model_runtime.authenticate("codex", settings)
+    gateway["models"] = [{"id": DSH_MODEL}, {"id": ERGO_MODEL}]
+    assert model_runtime.authenticate("codex", settings)["authentication"] == "dsh-romeo API key"

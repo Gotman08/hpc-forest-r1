@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, build_opener
 
 from .core import InfrastructureError
-from .model_policy import DSH_MODEL, generator_pool, is_dsh
+from .model_policy import DSH_MODEL, is_dsh, models_in_use
 from .support.redirects import NoRedirect
 
 DEFAULT_URL = "http://127.0.0.1:11318/v1"
@@ -22,8 +22,8 @@ def required(settings: dict) -> bool:
 
 
 def models(settings: dict) -> list[str]:
-    """The dsh-romeo models of a mission's generator pool, in pool order."""
-    return [item["model"] for item in generator_pool(settings) if is_dsh(item["model"])]
+    """The dsh-romeo models a mission calls: its control model, then its other generators."""
+    return [item["model"] for item in models_in_use(settings) if is_dsh(item["model"])]
 
 
 def base_url(settings: dict | None = None) -> str:

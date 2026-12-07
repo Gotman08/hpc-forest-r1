@@ -88,10 +88,15 @@ La disponibilité réelle est vérifiée dans le profil distant lors du lancemen
 Les efforts dsh-romeo suivent son [lanceur](https://github.com/wolf75222/dsh-romeo/blob/main/bin/dsh-romeo) ;
 `none` désactive la réflexion de DeepSeek et de Kimi. Amazon Ergo raisonne
 toujours : son effort ne change rien. Les menus proposent les efforts propres au modèle.
-Le choix principal s'applique à Mother, aux analystes et aux intégrations.
-L'option de mélange permet aussi d'ajouter des générateurs OpenAI et dsh-romeo,
-chacun avec son effort. Ces choix restent figés dans la mission ; les modifier
-nécessite une nouvelle préparation. Les campagnes historiques gardent leur modèle réel.
+Le choix principal s'applique à Mother, à sa critique, aux analystes et aux
+intégrations. L'option « Modèles des arbres distincts de Mother » choisit les
+modèles des arbres de recherche, OpenAI ou dsh-romeo, chacun avec son effort.
+Le modèle principal peut en faire partie ou non : Mother sur Amazon Ergo et
+les arbres sur DeepSeek seul est un choix valide, comme le même modèle avec un
+effort plus bas pour les arbres. Avec plusieurs modèles cochés, la recherche
+choisit entre eux à chaque essai. Ces choix restent figés dans la mission ; les
+modifier nécessite une nouvelle préparation. Les campagnes historiques gardent
+leur modèle réel.
 
 ### dsh-romeo : DeepSeek, Kimi et Ergo sur ROMEO
 

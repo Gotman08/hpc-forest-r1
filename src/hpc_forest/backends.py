@@ -175,7 +175,10 @@ class CodexBackend:
             return generated
         try:
             data = json.loads(response.read_text(encoding="utf-8"))
-            validate_structured_output(selected["model"], data, schema)
+            dropped = validate_structured_output(selected["model"], data, schema,
+                                                 grammar="--output-schema" in args)
+            if dropped:
+                generated.usage["undeclared_output_keys"] = dropped[:20]
             mission.hypothesis = str(data["hypothesis"])[:3000]
             mission.transformations = {"retained": data["transformations"]}
             kept = data["sources_kept"]

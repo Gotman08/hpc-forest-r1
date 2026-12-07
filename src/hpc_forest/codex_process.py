@@ -403,7 +403,11 @@ def _invoke(request, request_sha, output, executable, timeout, observe_only,
         try:
             proposal = bounded_json(output / "agent-result.json", allow_json_fence=request["model"] == DSH_MODEL)
             if request["model"] == DSH_MODEL:
-                validate_structured_output(request["model"], proposal, request["schema"])
+                dropped = validate_structured_output(request["model"], proposal, request["schema"],
+                                                     grammar="--output-schema" in argv)
+                if dropped:
+                    # The original bytes stay in agent-result.json.
+                    usage["undeclared_output_keys"] = dropped[:20]
             data, reported = consume_report(proposal, request.get("model_skills"))
         except CandidateRejected as exc:
             report_error = str(exc)

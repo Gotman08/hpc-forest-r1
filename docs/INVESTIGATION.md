@@ -85,7 +85,7 @@ Une collecte réussie sur la référence n'est pas une mesure de la variante.
 | `diagnostic_sources(offset, limit)` | Sources admises, commits et état de correction officiel |
 | `diagnostic_source(source_id, path, offset, limit, byte_offset)` | Liste des fichiers puis lignes exactes ; octets base64 pour les lignes très longues |
 | `diagnostic_collect(source_id, collector, question, request_key, options)` | Collecte bornée sur une copie ; options typées, aucune commande arbitraire |
-| `diagnostic_survey(source_id, question, request_key)` | Passe les dix collecteurs sur une variante évaluée, réutilise les preuves du même commit et conserve les refus/absences |
+| `diagnostic_survey(source_id, question, request_key)` | Passe onze collecteurs sur une variante évaluée (MAQAO via `maqao-oneview`), réutilise les preuves du même commit et conserve les refus/absences |
 | `diagnostic_summaries(offset, limit)` | Collections, questions, statut et IDs |
 | `diagnostic_read(evidence_id, artifact, offset, limit, binary)` | Manifeste, texte paginé ou octets bruts ; contrôle du SHA-256 |
 | `diagnostic_table(evidence_id, artifact, table, columns, equals, order_by, descending, offset, limit)` | Tables SQLite natives, schéma et lignes filtrées ; accès en lecture seule sans SQL libre |
@@ -116,6 +116,16 @@ cellules tronquées sont signalées, et le fichier brut demeure accessible.
 | `disassembly` | `objdump -d -S -l -C` ; pour CUDA, `cuobjdump` sur le CUBIN capturé et ressources statiques | Le lanceur JSON ne représente pas le code GPU ; association ligne/instruction dépendant des informations de debug |
 | `scorep` | Rebuild séparé préfixant les compilations/liens interceptés par Score-P ; CUBE/OTF2 | Compilateur et adaptateurs MPI/OpenMP compatibles requis ; aucun remplacement de compilateur |
 | `scalasca` | Build Score-P puis `scalasca -analyze -t`, archive dédiée | Gros volumes et perturbations possibles ; outils supplémentaires requis |
+| `maqao-lprof` | `maqao lprof -xp=…` sur la charge, puis `-df` (fonctions) et `-dl` (boucles avec identifiants) en texte ; expérience native conservée | Échantillonnage ; attribution limitée par les symboles ; lanceur MPI refusé (adaptateur `--mpi-command` non écrit) |
+| `maqao-cqa` | Analyse statique `maqao cqa` du binaire de diagnostic : boucles d'une fonction (`function`, regex) ou identifiants LProf (`loops`) ; par défaut toutes les boucles | Aucune exécution ; estimations du modèle de processeur, données supposées en L1 ; ce n'est pas un temps |
+| `maqao-oneview` | `maqao oneview -R1 --output-format=text -xp=…` : profil LProf, CQA des boucles chaudes et métriques globales | Exige le binaire de diagnostic comme commande directe ; un protocole enveloppé (`python protocol.py …`) passe par `maqao-lprof` ; lanceur MPI refusé |
+
+Les trois collecteurs MAQAO partagent l'exécutable `maqao`. La campagne ne le
+charge pas elle-même : le profil ROMEO doit l'ajouter à `spack_packages`
+(voir ci-dessous). Seul `maqao-oneview` entre dans `diagnostic_survey`, car il
+contient déjà LProf et CQA et un relevé reste sous le plafond de douze
+collectes. `maqao-lprof` puis `maqao-cqa` servent aux questions ciblées : les
+identifiants de boucles de LProf se passent à `maqao-cqa` sur le même commit.
 
 Les builds de symbolisation ajoutent `-g` aux familles reconnues ou `-lineinfo`
 à NVCC, sans diminuer l'optimisation. Le collecteur compilateur utilise les
@@ -179,6 +189,17 @@ Consultation du catalogue Spack uniquement, sans calcul ni installation :
 | `armgpu` | Plusieurs CUDA annoncés ; présence de `ncu` et accès aux compteurs non vérifiés |
 | `x64cpu` | HPCToolkit absent du résultat du catalogue consulté |
 | Les deux | Aucun paquet Score-P ou Scalasca dans les résultats consultés |
+
+Catalogue Spack consulté le 6 décembre 2026 pour MAQAO, sans calcul :
+
+| Architecture | Paquets | Empreinte conseillée |
+|---|---|---|
+| `x64cpu` / Zen 4 | `maqao@2.21.1`, `maqao@2025.1.4`, `maqao@2026.1.1`, `maqao@2026.1.1_arm-lprof` | `/inu4pfxxynd7yw3gqabj5xsa27nfv6qk` (`maqao@2026.1.1`) |
+| `armgpu` / Neoverse V2 | `maqao@2025.1.4`, `maqao@2026.1.1` | `/ogu2xf5y5p4jpnkb2qyw22wtbum2lqnu` (`maqao@2026.1.1`) |
+
+Aucun module Environment Modules MAQAO. Le chargement par `spack load` et le
+fonctionnement de LProf sur un nœud de calcul restent à vérifier par
+`diagnostic_capabilities(probe=true)` dans une mission réelle.
 
 Un catalogue ne prouve ni qu'un paquet est chargé dans le profil de la mission,
 ni que ses compteurs ou adaptateurs fonctionnent. `perf` peut venir du système,

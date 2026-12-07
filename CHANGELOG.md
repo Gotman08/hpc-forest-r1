@@ -37,8 +37,9 @@
   ou un échec sur l'une d'elles refuse la promotion.
   `protocol.tuned_reference_build` rapporte aussi le gain contre la référence
   compilée avec de meilleures options. L'application expose ces réglages par
-  trois champs de contrat : `seed` (0 à 1 000 000 000, 23 par défaut, gelé dans
-  le lancement), `holdout_benchmark_command` et `tuned_build_command`.
+  quatre champs de contrat, visibles dans le formulaire de préparation : `seed`
+  (0 à 1 000 000 000, 23 par défaut, gelé dans le lancement), `search_remeasure`
+  (0 à 20, 3 par défaut), `holdout_benchmark_command` et `tuned_build_command`.
 - Assemblage final `best-graft-v1` (facultatif, `forest.integration`) : greffes
   ciblées sur le meilleur programme correct mesuré, une idée par étape, reprises
   de la branche `exp/best-graft-integration-v1`. Chaque greffe plus rapide sur ses

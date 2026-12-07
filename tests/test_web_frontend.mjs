@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {escapeHTML, seconds, speedup, finite, routeFor, errorMessage} from "../src/hpc_forest/webapp/static/helpers.mjs";
 import {layoutTree, forestMarkup} from "../src/hpc_forest/webapp/static/graph.mjs";
-import {missionView, resultsView, trialPane, preparedView} from "../src/hpc_forest/webapp/static/views.mjs";
+import {missionView, resultsView, trialPane, preparedView, prepareView} from "../src/hpc_forest/webapp/static/views.mjs";
 import {modelFields,effortSelection,requiresDsh} from "../src/hpc_forest/webapp/static/models.mjs";
 import {searchControls,searchFormValues,searchSummary} from "../src/hpc_forest/webapp/static/search.mjs";
 import {historyPage} from "../src/hpc_forest/webapp/static/history.mjs";
@@ -230,4 +230,29 @@ test("API errors name the invalid fields instead of showing objects", () => {
   assert.equal(errorMessage({detail: [{msg: "Field required"}]}), "Requête invalide.");
   assert.equal(errorMessage({detail: "Not Found"}), "Not Found");
   assert.equal(errorMessage(null), "L’action n’a pas abouti.");
+});
+
+test("Measurement settings reach the contract as numbers and keep their historical defaults",()=>{
+  const controls=searchControls({model:"gpt-6-luna",target:"cpu"},{});
+  assert(controls.includes('name="search_remeasure" value="3" min="0" max="20" required'));
+  assert(controls.includes('name="seed" value="23" min="0" max="1000000000" required'));
+  const chosen=searchControls({model:"gpt-6-luna",target:"cpu",seed:29,search_remeasure:0},{});
+  assert(chosen.includes('name="search_remeasure" value="0"')&&chosen.includes('name="seed" value="29"'));
+  const values=searchFormValues({model:"gpt-6-luna",reasoning_effort:"max",seed:"777",search_remeasure:"0"});
+  assert.equal(values.seed,777);
+  assert.equal(values.search_remeasure,0);
+  assert(!("seed" in searchFormValues({model:"gpt-6-luna",reasoning_effort:"max"})));
+});
+
+test("The holdout workload and the tuned reference build are optional contract fields",()=>{
+  const contract={build_command:"make",test_command:"make test",benchmark_command:"./prog 1",expected_result:"ok",
+    editable_paths:["src/"],target:"cpu",duration_minutes:60,model:"gpt-6-luna",reasoning_effort:"max",statement:"",
+    target_description:"",execution_validation:null,holdout_benchmark_command:"./prog 2",tuned_build_command:"make CFLAGS=-O3"};
+  const project={name:"P",state:"ready",ready:true,missing:[],contract};
+  const page=prepareView(project,{});
+  assert(page.includes('name="holdout_benchmark_command" value="./prog 2"'));
+  assert(page.includes('<textarea name="tuned_build_command" rows="2"')&&page.includes(">make CFLAGS=-O3</textarea>"));
+  const {holdout_benchmark_command,tuned_build_command,...legacy}=contract;
+  const before=prepareView({...project,contract:legacy},{});
+  assert(before.includes('name="holdout_benchmark_command" value=""')&&before.includes('name="seed" value="23"'));
 });

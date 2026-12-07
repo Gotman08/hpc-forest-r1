@@ -84,7 +84,12 @@ L'option répétable `--campaign C:/campagnes/existante` inscrit un dossier cont
 
 ## Modèles et efforts
 
-Le défaut reste **GPT-6 Luna · max**.
+Un nouveau projet de l'application utilise **DeepSeek V4.1 Flash 1017 · dsh-romeo · max** :
+c'est le modèle des missions réelles validées sur ROMEO en décembre 2026, et la
+connexion ChatGPT qu'exige GPT-6 Luna sur ROMEO peut expirer sans que le contrôle
+au lancement le voie. Il demande la passerelle dsh-romeo dans `romeo.json` et un
+modèle actif sur ROMEO. Un contrat enregistré sans modèle, antérieur à ce choix,
+et le moteur en ligne de commande gardent **GPT-6 Luna · max**.
 
 | Modèle | Efforts |
 |---|---|
@@ -396,7 +401,7 @@ en attente de réconciliation. Les campagnes externes sont répertoriées et doi
 
 Les contrats contenant l'ancien conseiller sont consultables mais refusés pour
 un nouveau lancement. L'interface propose une copie migrée du projet, en laissant
-les sources et contrats historiques intacts. Le défaut reste Luna Max.
+les sources et contrats historiques intacts. Un contrat migré garde son modèle.
 
 Suites possibles : profil GPU ARM, reprise distante après panne du nœud et
 limites de coût. La stabilisation n'ajoute pas de nouvelle mesure de performance

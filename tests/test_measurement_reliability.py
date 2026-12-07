@@ -32,7 +32,8 @@ def application(tmp_path):
     contract = {**project["contract"], "build_command": "g++ main.cpp -o program",
                 "test_command": "python3 tests/check.py", "benchmark_command": "./program 123",
                 "expected_result": "Correct on every test", "duration_minutes": 10,
-                "execution_validation": None}  # The historical one-core profile.
+                "execution_validation": None,  # The historical one-core profile,
+                "model": "gpt-6-luna", "reasoning_effort": "max"}  # with the OpenAI path.
     return store, settings, projects, project, contract
 
 

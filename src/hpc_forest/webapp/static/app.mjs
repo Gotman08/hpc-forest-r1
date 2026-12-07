@@ -88,7 +88,7 @@ async function showRoute() {
         else state.project=null;
       }
       name=state.project?.name||"";
-      view=projectView(state.project,state.uploads,state.projects);
+      view=projectView(state.project,state.uploads,state.projects,state.info);
     } else if(page==="prepare") {
       // A new browser remembers nothing: it opens the most recently updated project.
       const chosen=kind||projectId()||state.projects[0]?.id;
@@ -222,7 +222,7 @@ function acceptFiles(files) {
   state.uploadName=document.querySelector("#project-name")?.value||state.uploadName;
   state.uploads=chosen;
   const focus=focusKey(main());
-  restoreFocus(focus,render(main(),projectView(null,chosen,state.projects)));
+  restoreFocus(focus,render(main(),projectView(null,chosen,state.projects,state.info)));
   document.querySelector("#project-name").value=state.uploadName;
 }
 
@@ -424,7 +424,7 @@ app.addEventListener("change",event=>operation(async()=>{
     const form=new FormData(); form.append("file",el.files[0]); form.append("role",state.attachmentRole);
     selectProject(await api("/projects/"+state.project.id+"/attachments",{method:"POST",body:form}));
     const focus=focusKey(main());
-    restoreFocus(focus,render(main(),projectView(state.project,[],state.projects))); notify("Document ajouté au projet.");
+    restoreFocus(focus,render(main(),projectView(state.project,[],state.projects,state.info))); notify("Document ajouté au projet.");
   }
 }));
 app.addEventListener("keydown",event=>{

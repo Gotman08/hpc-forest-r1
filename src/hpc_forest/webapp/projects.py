@@ -22,7 +22,7 @@ from ..evolution_archive import settings as evolution_settings
 from ..execution_validation import requirements
 from ..forest import BEST_GRAFT
 from ..memory.contract import POLICY as MEMORY_GUIDED
-from ..model_policy import EFFORT, MODEL, generator_pool, require_identity
+from ..model_policy import DSH_MODEL, EFFORT, MODEL, generator_pool, require_identity
 from ..remeasure import MAX_SEARCH_REMEASURE
 from ..storage.files import atomic_bytes
 from .paths import (
@@ -55,6 +55,12 @@ OPTIONAL_CONTRACT_FIELDS = {"forest_integration"}
 FOREST_INTEGRATIONS = (MEMORY_GUIDED, BEST_GRAFT)  # The first is the application default.
 # Fresh pairs for a search candidate that claims the minimum gain; 0 turns the remeasure off.
 DEFAULT_SEARCH_REMEASURE = CONFIG_DEFAULT["protocol"]["search_remeasure"]
+# Model of a new project: DeepSeek V4.1 Flash through dsh-romeo, the model validated on ROMEO
+# missions in December 2026, while the ChatGPT sign-in that GPT-6 Luna needs on ROMEO can
+# expire unseen by the launch check. MODEL/EFFORT stay the defaults of contracts saved without
+# a model, which predate this choice, and of the command-line engine.
+APP_MODEL, APP_EFFORT = DSH_MODEL, "max"
+
 # A new project measures its program on 16 ROMEO cores (17 reserved: one for the model client).
 # The models may parallelize; a sequential version stays valid (parallelism not required).
 # Historical contracts without execution_validation keep the one-core profile.
@@ -169,7 +175,7 @@ def infer_contract(files: list[tuple[str, bytes]]) -> dict:
         # What the evaluator checks anyway: each measured output against the original's.
         "expected_result": DEFAULT_EXPECTED_RESULT, "editable_paths": editable, "target": "cpu",
         "duration_minutes": 120, "statement": "", "target_description": "",
-        "model": MODEL, "reasoning_effort": EFFORT,
+        "model": APP_MODEL, "reasoning_effort": APP_EFFORT,
         "search": search_settings({}), "generator_pool": [],
         "evolution": evolution_settings({"evolution": {"enabled": True}}),
         "seed": DEFAULT_SEED, "search_remeasure": DEFAULT_SEARCH_REMEASURE,

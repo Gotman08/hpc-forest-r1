@@ -4,10 +4,10 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from ... import __version__
-from ...model_policy import EFFORT, MODEL, catalog
+from ...model_policy import catalog
 from ..execution import Missions
 from ..paths import MAX_FILES, MAX_UPLOAD
-from ..projects import TIME_LINES
+from ..projects import APP_EFFORT, APP_MODEL, TIME_LINES
 
 
 def info_router(missions: Missions) -> APIRouter:
@@ -16,7 +16,7 @@ def info_router(missions: Missions) -> APIRouter:
     @router.get("/api/info")
     def info():
         return {
-            "version": __version__, "model": MODEL, "effort": EFFORT, "models": catalog(), "execution_target": "ROMEO",
+            "version": __version__, "model": APP_MODEL, "effort": APP_EFFORT, "models": catalog(), "execution_target": "ROMEO",
             "mode": "local", "submission_enabled": missions.availability()["configured"],
             "connection": missions.availability(),
             "submission_message": missions.availability()["message"],

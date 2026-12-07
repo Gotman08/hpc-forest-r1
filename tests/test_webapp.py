@@ -104,7 +104,8 @@ def test_project_persists_and_prepare_freezes_original(projects, project):
     assert not mission["submitted"]
     with zipfile.ZipFile(projects.store.root / "prepared" / mission["id"] / "input.zip") as archive:
         manifest = json.loads(archive.read("forest-project.json"))
-        assert manifest["model"] == "gpt-6-luna"
+        # A new web project defaults to DeepSeek V4.1 Flash through dsh-romeo.
+        assert manifest["model"] == "dsh-deepseek-v4.1-flash-1017-1m"
         assert manifest["reasoning_effort"] == "max"
         assert manifest["execution"] == "ROMEO"
         assert manifest["verification"] == "not_run"
@@ -450,7 +451,7 @@ def test_api_end_to_end_with_uploaded_folder(client):
         assert archive.read("source/src/main.cpp") == b"int main(){}"
     assert len(client.get("/api/history").json()) == 3
     info = client.get("/api/info").json()
-    assert info["model"] == "gpt-6-luna"
+    assert info["model"] == "dsh-deepseek-v4.1-flash-1017-1m"
     assert info["effort"] == "max"
     assert not info["submission_enabled"]
     campaign = client.get("/api/campaigns").json()[0]

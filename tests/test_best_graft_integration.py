@@ -775,3 +775,26 @@ def test_a_failed_remeasure_keeps_the_base_and_changes_no_score(tmp_path, monkey
         assert [call["phase"] for call in calls] == ["graft", "graft"]
         assert calls[0]["seed"] != calls[1]["seed"]
         assert controller.db.get("timing_samples")["graft_remeasure"]
+
+
+def test_reserved_steps_run_even_late_and_only_optional_steps_need_an_admission(
+    tmp_path, monkeypatch, need_compiler,
+):
+    _, controller, fixture = graft_campaign(tmp_path, monkeypatch, 3)
+    fixture.reopen = False  # The controller deadline has passed when the grafts start.
+    timed(controller, monkeypatch, {"T1": [0.8], "T2": [0.6], "T3": [0.9], "G-graft-1": [0.4]})
+    graft_steps_of = completion.independent_budget.graft_steps
+
+    def two_reserved(config, width):
+        return {**graft_steps_of(config, width), "reserved": 2}
+
+    monkeypatch.setattr(completion.independent_budget, "graft_steps", two_reserved)
+    with controller:
+        post = controller.run()["postprocess"]
+        assert post["status"] == "complete" and post["limits"]["limit"] == 3
+        # Both reserved steps ran past the deadline; the optional third needed time it lacked.
+        assert len(post["steps"]) == 2 and all(step.get("verdict") for step in post["steps"])
+        assert post["stop_decision"]["controller_budget_stop"] is True
+        assert post["mission_id"] == post["steps"][-1]["mission_id"]
+        controller.confirm()
+        assert controller.status()["final_g_confirmation"]["experiment_id"] == post["mission_id"]

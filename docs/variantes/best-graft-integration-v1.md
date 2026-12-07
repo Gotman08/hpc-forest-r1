@@ -90,7 +90,11 @@ protection de reprise : un appel réclamé n'est jamais rejoué.
    prévisions.
 6. **Bornes.** La boucle s'arrête au premier des événements suivants :
    - la file est épuisée ;
-   - `independent_budget.assembly_admission` refuse une étape facultative ;
+   - `independent_budget.assembly_admission` refuse une étape facultative. Les étapes
+     réservées (`graft_steps()["reserved"]`) ne passent pas par cette admission : la
+     recherche a fermé assez tôt pour elles, elles tournent donc même en retard, comme une
+     génération admise. Avant ce choix, une première étape plus longue que prévu (réparation
+     par le harnais) annulait la seconde étape réservée, et le temps réservé restait inutilisé ;
    - la limite est atteinte.
 
    Les bornes viennent de `independent_budget.graft_steps`, construit sur

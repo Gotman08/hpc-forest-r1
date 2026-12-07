@@ -280,9 +280,8 @@ class Missions:
                     "search_algorithms": {k: p.get("search_algorithms", []) for k, p in value["profiles"].items()}
                         if value else {},
                     "message": "Connecteur configuré ; l'accès au fournisseur choisi est vérifié sur le nœud au lancement."
-                    if value else ("Connexion à ROMEO absente : créez le fichier " + str(self.settings_path)
-                                   + " d'après docs/romeo.example.json (guide : docs/APPLICATION.md, "
-                                   "section Configuration ROMEO).")}
+                    if value else ("Connexion à ROMEO absente : renseignez votre identifiant ROMEO dans Paramètres, "
+                                   "Connexion à ROMEO. Forest écrit alors le fichier " + str(self.settings_path) + ".")}
         except (ValueError, KeyError, OSError, AppError) as exc:
             return {"configured": False, "targets": [],
                     "message": "Le fichier " + str(self.settings_path) + " est invalide : " + str(exc)}

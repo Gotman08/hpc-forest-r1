@@ -181,7 +181,22 @@ DeepSeek réelle ou de campagne HPC n'est revendiqué par ces tests.
 
 ## Configuration ROMEO
 
-Créer `romeo.json` dans le stockage de l'application à partir de
+Paramètres, **Connexion à ROMEO**, écrit `romeo.json` dans le stockage de
+l'application. Seul l'identifiant ROMEO est demandé. L'assistant en déduit le
+dossier de travail, le profil Codex distant, le Python et le client Codex du
+runtime (`/scratch_p/<identifiant>/forest-runtime`), et charge GCC 14.2.0 et
+MAQAO par leurs empreintes Spack vérifiées. Le fichier du connecteur est par
+défaut `~/.codex/config.toml` sur le poste : il doit déclarer `mcp_servers.romeo`.
+Un enregistrement garde les autres réglages du fichier et copie l'ancien en
+`romeo.json.previous`.
+
+**Tester la connexion** passe par ce connecteur et ne fait que lire : compte,
+dossier de travail, Python, client Codex, clé et passerelle DeepSeek. Chaque point
+manquant est nommé avec la correction à faire. Le test reprend l'adresse de la
+passerelle observée sur ROMEO, et une clé déjà enregistrée sous
+`~/.config/forest/romeo-llm*.key`. Il ne lance aucun job et ne lit pas la clé.
+
+Le fichier reste modifiable à la main, d'après
 [romeo.example.json](romeo.example.json). Il désigne le connecteur MCP existant,
 le répertoire de travail, le profil OAuth privé et les exécutables distants.
 Il ne contient aucun jeton OAuth.

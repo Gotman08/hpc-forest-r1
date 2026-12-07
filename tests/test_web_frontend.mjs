@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {escapeHTML, seconds, speedup, finite, routeFor, errorMessage} from "../src/hpc_forest/webapp/static/helpers.mjs";
 import {layoutTree, forestMarkup} from "../src/hpc_forest/webapp/static/graph.mjs";
-import {missionView, resultsView, trialPane, preparedView, prepareView} from "../src/hpc_forest/webapp/static/views.mjs";
+import {missionView, resultsView, trialPane, preparedView, prepareView, settingsView} from "../src/hpc_forest/webapp/static/views.mjs";
 import {modelFields,effortSelection,requiresDsh} from "../src/hpc_forest/webapp/static/models.mjs";
 import {searchControls,searchFormValues,searchSummary} from "../src/hpc_forest/webapp/static/search.mjs";
 import {historyPage} from "../src/hpc_forest/webapp/static/history.mjs";
@@ -291,4 +291,26 @@ test("A cut output comparison is announced, and the time-lines box fills the pat
   const ticked=page({...base,output_ignore_pattern:"(?i)temps"});
   assert(ticked.includes('data-pattern="(?i)temps" checked>')&&!ticked.includes("advanced-settings\" open"));
   assert(page({...base,output_ignore_pattern:"^debug"}).includes('<details class="advanced-settings" open>'));
+});
+
+test("The connection assistant asks for the ROMEO login and shows each check to fix",()=>{
+  const info={submission_enabled:false,submission_message:"Connexion à ROMEO absente",models:[]};
+  const connection={path:"/data/romeo.json",exists:false,connector_problem:null,default_codex_config:"/home/u/.codex/config.toml",
+    templates:{base_dir:"/scratch_p/{login}/forest-app"},values:{login:"",codex_config:"/home/u/.codex/config.toml",base_dir:"",
+    spack_packages:["/fmrcj5jrubquulzxeqmhucxqunhodrxp"]}};
+  const fresh=String(settingsView(info,0,connection));
+  assert.match(fresh,/Identifiant ROMEO<input name="login" value="" required/);
+  assert.match(fresh,/name="base_dir" value="" autocomplete="off" spellcheck="false" data-template="\/scratch_p\/\{login\}\/forest-app"/);
+  assert.match(fresh,/<details class="advanced-settings"><summary><strong>Chemins sur ROMEO/);
+  assert.match(fresh,/data-action="test-connection" disabled/, "Nothing to test before the first save");
+  assert.doesNotMatch(fresh,/connection-checks/);
+  const tested=String(settingsView(info,0,{...connection,exists:true},{ok:false,checks:[
+    {label:"Compte ROMEO",ok:true,detail:""},{label:"Python de Forest",ok:false,detail:"introuvable"}],
+    suggestions:{dsh_base_url:"http://romeo1.univ-reims.fr:11354/v1"}}));
+  assert.doesNotMatch(tested,/data-action="test-connection" disabled/);
+  assert.match(tested,/OK<\/span><div><strong>Compte ROMEO/);
+  assert.match(tested,/À corriger<\/span><div><strong>Python de Forest<\/strong><small>introuvable/);
+  assert.match(tested,/Valeurs observées sur ROMEO : http:\/\/romeo1.univ-reims.fr:11354\/v1/);
+  assert.match(tested,/data-action="apply-connection-suggestions"/);
+  assert.equal(String(settingsView(info,0)).includes("connection-form"),false);
 });

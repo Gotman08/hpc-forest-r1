@@ -17,7 +17,7 @@ from hpc_forest.webapp.execution import Missions
 from hpc_forest.webapp.projects import Projects
 from hpc_forest.webapp.routes.campaigns import campaign_router
 from hpc_forest.webapp.routes.history import history_router
-from hpc_forest.webapp.routes.info import info_router
+from hpc_forest.webapp.routes.info import connection_router, info_router
 from hpc_forest.webapp.routes.missions import mission_router
 from hpc_forest.webapp.routes.projects import project_router
 from hpc_forest.webapp.store import Store
@@ -26,6 +26,9 @@ campaign, client = campaign_fixture, client_fixture
 HEADERS = {"X-Forest-Request": "1"}
 ROUTES = [
     ("GET", "/api/info", "info_api_info_get", "200"),
+    ("GET", "/api/connection", "read_connection_api_connection_get", "200"),
+    ("PUT", "/api/connection", "save_connection_api_connection_put", "200"),
+    ("POST", "/api/connection/test", "test_connection_api_connection_test_post", "200"),
     ("GET", "/api/projects", "list_projects_api_projects_get", "200"),
     ("POST", "/api/projects", "import_project_api_projects_post", "201"),
     ("GET", "/api/projects/{identifier}", "get_project_api_projects__identifier__get", "200"),
@@ -59,8 +62,10 @@ ROUTES = [
     ("GET", "/api/history", "history_api_history_get", "200"),
     ("GET", "/", "index__get", "200"),
 ]
-# Endpoints that read a request body, and launch, whose Missions.wake runs on the event loop.
-ON_LOOP = {"import_project", "save_contract", "attach_document", "launch_mission"}
+# Endpoints that read a request body, launch, whose Missions.wake runs on the event loop, and the
+# connection test, which awaits the ROMEO connector.
+ON_LOOP = {"save_connection", "test_connection", "import_project", "save_contract", "attach_document",
+           "launch_mission"}
 
 
 def test_route_table_and_documentation_surface_are_stable(client):
@@ -85,7 +90,7 @@ def test_only_body_reads_and_launch_run_on_the_event_loop(tmp_path):
     store = Store(tmp_path / "app")
     campaigns = Campaigns(store)
     missions = Missions(store, campaigns)
-    routers = [info_router(missions), project_router(store, Projects(store)),
+    routers = [info_router(missions), connection_router(missions), project_router(store, Projects(store)),
                mission_router(store, missions), campaign_router(campaigns),
                history_router(store, campaigns)]
     routes = [route for router in routers for route in router.routes]

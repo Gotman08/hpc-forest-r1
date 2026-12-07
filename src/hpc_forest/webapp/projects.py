@@ -51,7 +51,7 @@ CONTRACT_FIELDS = {
 # A contract without a seed keeps the historical campaign seed.
 DEFAULT_SEED = CONFIG_DEFAULT["seed"]
 # Present only for a non-default final integration: the default contract stays unchanged.
-OPTIONAL_CONTRACT_FIELDS = {"forest_integration"}
+OPTIONAL_CONTRACT_FIELDS = {"forest_integration", "web_research"}
 FOREST_INTEGRATIONS = (MEMORY_GUIDED, BEST_GRAFT)  # The first is the application default.
 # Fresh pairs for a search candidate that claims the minimum gain; 0 turns the remeasure off.
 DEFAULT_SEARCH_REMEASURE = CONFIG_DEFAULT["protocol"]["search_remeasure"]
@@ -173,6 +173,12 @@ def validate_contract(value: dict) -> dict:
             raise AppError("Politique d'intégration finale inconnue.")
         if value["forest_integration"] == FOREST_INTEGRATIONS[0]:
             value = {key: val for key, val in value.items() if key != "forest_integration"}
+    # Web research is on by default; only its refusal is stored in the contract.
+    if "web_research" in value:
+        if type(value["web_research"]) is not bool:
+            raise AppError("La recherche web doit être activée ou désactivée.")
+        if value["web_research"]:
+            value = {key: val for key, val in value.items() if key != "web_research"}
     try:
         value["execution_validation"] = requirements(value["execution_validation"])
         require_identity(value)

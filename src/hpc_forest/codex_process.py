@@ -36,6 +36,8 @@ from .model_runtime import (
 from .model_skills import consume_report, usage_trace, verify_binding
 from .observer_contract import validate_request as validate_observer_request
 from .support.budgets import FINISH_STARTED, OBSERVE_TOKENS, time_left
+from .web_research_mcp import SERVER as WEB_SERVER
+from .web_research_mcp import WEB_INSTRUCTIONS, WEB_TOOLS, WebResearchMCP
 
 
 def check_dependencies(receipt: Path, required_jobs: set[str]) -> dict:
@@ -109,7 +111,8 @@ def command_for(request: dict, output: Path, executable: str = "codex", *,
                 romeo_mcp: RomeoMCP | None = None,
                 documentation_mcp: DocumentationMCP | None = None,
                 diagnostics_mcp: DiagnosticsMCP | None = None,
-                dsh_settings: dict | None = None) -> list[str]:
+                dsh_settings: dict | None = None,
+                web_mcp: WebResearchMCP | None = None) -> list[str]:
     require_identity(request)
     executable = shutil.which(executable)
     if not executable:
@@ -124,6 +127,8 @@ def command_for(request: dict, output: Path, executable: str = "codex", *,
         system = romeo_mcp.instructions(system)
     if documentation_mcp is not None:
         system += DOCUMENTATION_INSTRUCTIONS
+    if web_mcp is not None:
+        system += WEB_INSTRUCTIONS
     if diagnostics_mcp is not None:
         system += DIAGNOSTIC_INSTRUCTIONS
     system += structured_output_instructions(request["model"], request["schema"])
@@ -141,7 +146,7 @@ def command_for(request: dict, output: Path, executable: str = "codex", *,
              "--model", request["model"],
              *structured_output_args(request["model"], output / "output-schema.json",
                                      tools_enabled=any(m is not None for m in
-                                         (romeo_mcp, documentation_mcp, diagnostics_mcp))),
+                                         (romeo_mcp, documentation_mcp, diagnostics_mcp, web_mcp))),
              "--output-last-message", str(output / "agent-result.json")]
     if not persistent:
         args.append("--ephemeral")
@@ -154,7 +159,8 @@ def command_for(request: dict, output: Path, executable: str = "codex", *,
         **provider_overrides(request["model"], dsh_settings),
         "web_search": "disabled",
         "features.skip_host_skill_discovery": True,
-        "features.code_mode_host": any(m is not None for m in (romeo_mcp, documentation_mcp, diagnostics_mcp)),
+        "features.code_mode_host": any(m is not None for m in (romeo_mcp, documentation_mcp, diagnostics_mcp,
+                                                               web_mcp)),
         **{f"features.{name}": False for name in [
             "shell_tool", "unified_exec", "apps", "plugins", "memories", "multi_agent",
             "multi_agent_v2", "hooks", "skill_search", "browser_use", "computer_use",
@@ -170,12 +176,15 @@ def command_for(request: dict, output: Path, executable: str = "codex", *,
         overrides.update(documentation_mcp.overrides(request["nonce"]))
     if diagnostics_mcp is not None:
         overrides.update(diagnostics_mcp.overrides())
+    if web_mcp is not None:
+        overrides.update(web_mcp.overrides(request["nonce"]))
     for key, value in overrides.items():
         args.extend(["--config", f"{key}={json.dumps(value, ensure_ascii=False)}"])
     return [*args, "-"]
 
 
-def authorized_discovery(item: dict, *, romeo: bool, documentation: bool, diagnostics: bool = False) -> bool:
+def authorized_discovery(item: dict, *, romeo: bool, documentation: bool, diagnostics: bool = False,
+                         web: bool = False) -> bool:
     """Allow built-in metadata discovery only for explicitly bound MCP servers.
 
     Earlier Codex CLIs report these built-in calls under the "codex" server.
@@ -186,7 +195,7 @@ def authorized_discovery(item: dict, *, romeo: bool, documentation: bool, diagno
     accepted too, never one that returned a result.
     """
     servers = (({"romeo"} if romeo else set()) | ({"hpc_docs"} if documentation else set())
-               | ({"hpc_diagnostics"} if diagnostics else set()))
+               | ({"hpc_diagnostics"} if diagnostics else set()) | ({WEB_SERVER} if web else set()))
     owner = item.get("server")
     if (not servers or not isinstance(owner, str)
             or item.get("tool") not in {"list_mcp_resources", "list_mcp_resource_templates"}):
@@ -209,7 +218,7 @@ def authorized_discovery(item: dict, *, romeo: bool, documentation: bool, diagno
 def usage_from_events(path: Path, *, observe_only: bool = False,
                       allow_romeo_mcp: bool = False, allow_documentation: bool = False,
                       diagnostic_tools: tuple[str, ...] = (),
-                      allow_empty_agent_wait: bool = False) -> tuple[dict, bool]:
+                      allow_empty_agent_wait: bool = False, allow_web: bool = False) -> tuple[dict, bool]:
     usage_events, tool_events = [], []
     mcp_calls, forbidden_tools, runtime_errors = {}, [], []
     turn_failures = []
@@ -225,7 +234,8 @@ def usage_from_events(path: Path, *, observe_only: bool = False,
         if not isinstance(item, dict):
             item = {}
         if event.get("type") in {"item.started", "item.completed", "item.updated"}:
-            if item.get("type") == "error" and (allow_romeo_mcp or allow_documentation or diagnostic_tools):
+            if item.get("type") == "error" and (allow_romeo_mcp or allow_documentation or diagnostic_tools
+                                                or allow_web):
                 message = str(item.get("message", ""))
                 if "Code Mode is unavailable" in message or "code-mode host is disabled" in message:
                     runtime_errors.append(message)
@@ -252,9 +262,10 @@ def usage_from_events(path: Path, *, observe_only: bool = False,
                                or (allow_documentation and item.get("server") == "hpc_docs"
                                    and item["tool"] in DOCUMENTATION_TOOLS)
                                or (item.get("server") == "hpc_diagnostics" and item["tool"] in diagnostic_tools)
+                               or (allow_web and item.get("server") == WEB_SERVER and item["tool"] in WEB_TOOLS)
                                or authorized_discovery(item, romeo=allow_romeo_mcp,
                                                        documentation=allow_documentation,
-                                                       diagnostics=bool(diagnostic_tools))))
+                                                       diagnostics=bool(diagnostic_tools), web=allow_web)))
                 if not allowed:
                     forbidden_tools.append(item.get("type"))
                 if item.get("type") == "mcp_tool_call":
@@ -288,7 +299,8 @@ def run_codex(request: dict, request_sha: str, output: Path, dependency_receipt:
               required_jobs: set[str], executable="codex", *, romeo_mcp: RomeoMCP | None = None,
               documentation_mcp: DocumentationMCP | None = None,
               diagnostics_mcp: DiagnosticsMCP | None = None,
-              dsh_settings: dict | None = None) -> dict:
+              dsh_settings: dict | None = None,
+              web_mcp: WebResearchMCP | None = None) -> dict:
     gate = check_dependencies(dependency_receipt, required_jobs)
     if gate.get("schema") == "forest-app-authorization-v1":
         if request.get("session_id") != gate.get("session_id"):
@@ -299,16 +311,16 @@ def run_codex(request: dict, request_sha: str, output: Path, dependency_receipt:
             raise InfrastructureError("dsh-romeo connection differs from the authorized mission")
     if "active_control" in request:
         validate_control_request(request)
-        romeo_mcp = documentation_mcp = None  # Only the separately scoped diagnostic service is allowed.
+        romeo_mcp = documentation_mcp = web_mcp = None  # Only the separately scoped diagnostic service is allowed.
     if request.get("model") == DSH_MODEL and request.get("meta_role") == "mother-plan-review":
         # The critique uses its persisted planning context. Keep this bounded
         # report tool-free so ROMEO can enforce its original JSON schema.
-        romeo_mcp = documentation_mcp = None
+        romeo_mcp = documentation_mcp = web_mcp = None
     if request.get("meta_role") == "mother-plan-repair":
         turn = request.get("conversation") or {}
         if turn.get("phase") != "plan-review" or turn.get("turn") != 1 or request.get("diagnostics") is not None:
             raise InfrastructureError("Plan format repair requires the first native continuation without tools")
-        romeo_mcp = documentation_mcp = None
+        romeo_mcp = documentation_mcp = web_mcp = None
     if request.get("diagnostics") is not None:
         if diagnostics_mcp is None:
             raise InfrastructureError("The controller requested diagnostics but the native worker did not bind them")
@@ -344,14 +356,14 @@ def run_codex(request: dict, request_sha: str, output: Path, dependency_receipt:
         )
     def invoke():
         return _invoke(request, request_sha, output, executable, timeout, observe_only,
-                       romeo_mcp, documentation_mcp, diagnostics_mcp, dsh_settings)
+                       romeo_mcp, documentation_mcp, diagnostics_mcp, dsh_settings, web_mcp)
     if request.get("conversation") is not None:
         return run_turn(request, request_sha, output, invoke)
     return invoke()
 
 
 def _invoke(request, request_sha, output, executable, timeout, observe_only,
-            romeo_mcp=None, documentation_mcp=None, diagnostics_mcp=None, dsh_settings=None):
+            romeo_mcp=None, documentation_mcp=None, diagnostics_mcp=None, dsh_settings=None, web_mcp=None):
     options = {"romeo_mcp": romeo_mcp}
     if dsh_settings is not None:
         options["dsh_settings"] = dsh_settings
@@ -359,6 +371,8 @@ def _invoke(request, request_sha, output, executable, timeout, observe_only,
         options["documentation_mcp"] = documentation_mcp
     if diagnostics_mcp is not None:
         options["diagnostics_mcp"] = diagnostics_mcp
+    if web_mcp is not None:
+        options["web_mcp"] = web_mcp
     argv = command_for(request, output, executable, **options)
     atomic_json(output / "invocation.json", {
         "argv": argv, "model": request["model"], "reasoning_effort": request["reasoning_effort"],
@@ -371,6 +385,7 @@ def _invoke(request, request_sha, output, executable, timeout, observe_only,
         "model_mcp": romeo_mcp.receipt() if romeo_mcp is not None else None,
         "documentation_mcp": documentation_mcp.receipt() if documentation_mcp is not None else None,
         "diagnostics_mcp": diagnostics_mcp.receipt() if diagnostics_mcp is not None else None,
+        "web_mcp": web_mcp.receipt() if web_mcp is not None else None,
         "model_skills": request.get("model_skills"),
         "effective_instructions_sha256": sha256((output / "instructions.txt").read_bytes()),
         "deadline_policy": request.get("deadline_policy", "hard"),
@@ -386,7 +401,8 @@ def _invoke(request, request_sha, output, executable, timeout, observe_only,
                                     allow_romeo_mcp=romeo_mcp is not None,
                                     allow_documentation=documentation_mcp is not None,
                                     diagnostic_tools=diagnostics_mcp.tools if diagnostics_mcp is not None else (),
-                                    allow_empty_agent_wait=request.get("active_control", {}).get("kind") == "mother")
+                                    allow_empty_agent_wait=request.get("active_control", {}).get("kind") == "mother",
+                                    allow_web=web_mcp is not None)
     usage.update(model_requested=request["model"], reasoning_effort_requested=request["reasoning_effort"],
                  provider=provider(request["model"]))
     error = None

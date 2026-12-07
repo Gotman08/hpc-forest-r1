@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, build_opener
 
 from .core import InfrastructureError
-from .model_policy import DSH_MODEL, generator_pool
+from .model_policy import DSH_MODEL, generator_pool, is_dsh
 from .support.redirects import NoRedirect
 
 DEFAULT_URL = "http://127.0.0.1:11318/v1"
@@ -18,7 +18,12 @@ KEY_ENV = "ROMEO_LLM_KEY"
 
 
 def required(settings: dict) -> bool:
-    return any(item["model"] == DSH_MODEL for item in generator_pool(settings))
+    return bool(models(settings))
+
+
+def models(settings: dict) -> list[str]:
+    """The dsh-romeo models of a mission's generator pool, in pool order."""
+    return [item["model"] for item in generator_pool(settings) if is_dsh(item["model"])]
 
 
 def base_url(settings: dict | None = None) -> str:
@@ -86,7 +91,7 @@ def overrides(settings: dict | None = None) -> dict:
     }
 
 
-def check_available(settings: dict | None = None) -> None:
+def check_available(settings: dict | None = None, required_models: list[str] | tuple[str, ...] = (DSH_MODEL,)) -> None:
     """A bounded, read-only check of the existing gateway's served model list."""
     request = Request(base_url(settings) + "/models",
                       headers={"Authorization": "Bearer " + environment(settings)[KEY_ENV]})
@@ -96,10 +101,13 @@ def check_available(settings: dict | None = None) -> None:
         if len(raw) > 1024 * 1024:
             raise ValueError("oversized model catalogue")
         data = json.loads(raw)
-        models = data.get("data") if isinstance(data, dict) else None
-        if not isinstance(models, list):
+        catalogue = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(catalogue, list):
             raise ValueError("invalid model catalogue")
     except (HTTPError, URLError, OSError, ValueError):
         raise InfrastructureError("dsh-romeo gateway unavailable or unauthorized; check its existing service and key") from None
-    if not any(isinstance(item, dict) and item.get("id") == DSH_MODEL for item in models):
-        raise InfrastructureError("The selected DeepSeek model is absent from the dsh-romeo gateway")
+    served = {item.get("id") for item in catalogue if isinstance(item, dict)}
+    missing = [model for model in required_models if model not in served]
+    if missing:
+        raise InfrastructureError("The selected dsh-romeo model is absent from the gateway: "
+                                  + ", ".join(missing) + "; start its fiche on ROMEO first")

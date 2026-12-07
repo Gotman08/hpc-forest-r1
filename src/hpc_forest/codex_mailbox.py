@@ -54,19 +54,56 @@ _DSML_CLOSERS = re.compile(
 # before the final brace (ROMEO, job 852120: a complete Mother investigation that
 # ended in `decision.","}`). A member without a name holds no content.
 _ABANDONED_MEMBER = re.compile(r',\s*"\s*\}\s*\Z')
+# Amazon Ergo can abandon a member in the middle of an object: a comma, a lone
+# opening quote, then the next real member (ROMEO, job 852275: a complete Mother
+# investigation with `caller.","<LF>  "hypotheses": ...`). Only a lone quote
+# followed by whitespace and a quoted name with its colon is dropped.
+_ABANDONED_KEY = re.compile(r'(,\s*)"(\s+)(?="[^"\\\r\n]{1,200}"\s*:)')
+# Ergo can also drop the separator and opening quote of the next member after a
+# closed array or object (ROMEO, job 852277: `...\n"}]notes": "This is ...`).
+# Only a bare name right after `]` or `}` and followed by `":` gets them back.
+_MISSING_SEPARATOR = re.compile(r'([\]}])(\s*)([A-Za-z_][A-Za-z0-9_]{0,63})"(?=\s*:)')
+# Amazon Ergo can also close its object once too often (ROMEO, job 852277: a
+# complete code proposal ending in `}]}}`). Only closing brackets and braces
+# with no opener after a whole document are dropped.
+_SURPLUS_CLOSERS = re.compile(r"[\s\]}]+\Z")
 
 
 def _without_end_residue(text: str) -> list[str]:
-    """DeepSeek's answer without its end residue, least changed first; empty when there is none."""
+    """A dsh-romeo answer without its residue, least changed first; empty when there is none."""
     closers = _DSML_CLOSERS.search(text)
     body = text[:closers.start()] if closers is not None else text
     if not body.strip():
         return []
-    candidates = [body] if body != text else []
+    bases = [body]
     abandoned = _ABANDONED_MEMBER.search(body)
     if abandoned is not None:
-        candidates.append(body[:abandoned.start()] + "}")
+        bases.append(body[:abandoned.start()] + "}")
+    repaired = []
+    for base in bases:
+        keyed = _ABANDONED_KEY.sub(r"\1\2", base)
+        repaired += [keyed, _MISSING_SEPARATOR.sub(r'\1,\2"\3"', keyed)]
+    candidates = []
+    for candidate in [*bases, *repaired]:
+        if candidate != text and candidate not in candidates:
+            candidates.append(candidate)
+    for candidate in [body, *candidates]:
+        whole = _without_surplus_closers(candidate)
+        if whole is not None and whole not in candidates:
+            candidates.append(whole)
     return candidates
+
+
+def _without_surplus_closers(text: str) -> str | None:
+    """One whole JSON document followed only by unmatched closers, without them."""
+    try:
+        value, end = json.JSONDecoder(strict=False).raw_decode(text)
+    except json.JSONDecodeError:
+        return None
+    rest = text[end:]
+    if not isinstance(value, dict) or not rest.strip() or _SURPLUS_CLOSERS.fullmatch(rest) is None:
+        return None
+    return text[:end]
 
 
 def unavailable_usage(request: dict) -> dict:
@@ -155,9 +192,10 @@ def bounded_json(path: Path, maximum: int = MAX_RESPONSE_BYTES, *, allow_json_fe
             if fenced is not None:
                 data = json.loads(fenced.group(1), strict=False)
             else:
-                # Only residue at the very end is dropped: tool-template closers,
-                # then an abandoned last member. What remains must still be one
-                # whole JSON document.
+                # Only template residue is repaired: tool-template closers at
+                # the end, an abandoned last member or member start, a missing
+                # member separator, surplus closers. What remains must still be
+                # one whole JSON object, checked against its schema afterwards.
                 candidates = _without_end_residue(text)
                 # Then a closing remark line and a comma before the final brace.
                 candidates += _without_closing_remark(text)

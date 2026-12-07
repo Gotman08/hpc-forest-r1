@@ -2,6 +2,15 @@
 
 ## À venir
 
+- Modèles dsh-romeo : Kimi K3.1 Pro (`dsh-kimi-k3.1-pro-1m`) et Amazon Ergo
+  (`dsh-ergo-1m`) rejoignent DeepSeek V4.1 Flash. Les trois passent par la
+  même passerelle dsh-romeo sur ROMEO, avec Codex comme programme agent, sans
+  connexion ChatGPT. Ils suivent le chemin de DeepSeek : pas de schéma imposé
+  quand les outils sont actifs, validation locale complète, normalisation des
+  clés non déclarées et du texte trop long. Au lancement, Forest exige que
+  `/v1/models` liste chaque modèle dsh-romeo de la mission et nomme celui qui
+  manque, sans repli sur un autre. Efforts : none, low, high, max pour Kimi ;
+  low, high, max pour Ergo, qui raisonne toujours.
 - Rapport de fin : une section « Fiabilité des mesures » rapporte la remesure
   des essais qui annoncent le gain minimal pendant la recherche (réglage,
   nombre d'essais remesurés, gain gardé, gain moyen au tri puis après

@@ -9,11 +9,11 @@ from pathlib import Path
 
 from . import dsh_romeo
 from .core import InfrastructureError
-from .model_policy import DSH_MODEL, generator_pool
+from .model_policy import generator_pool, is_dsh
 
 
 def structured_output_instructions(model: str, schema: dict) -> str:
-    if model != DSH_MODEL:
+    if not is_dsh(model):
         return ""
     # ROMEO's vLLM Responses grammar constrains tool calls as well as final
     # answers. Keep tools usable and enforce the original schema locally.
@@ -27,7 +27,7 @@ def structured_output_instructions(model: str, schema: dict) -> str:
 
 def structured_output_args(model: str, schema_path: Path, *, tools_enabled: bool = True) -> list[str]:
     # A tool-free turn can use the native grammar without constraining MCP calls.
-    return [] if model == DSH_MODEL and tools_enabled else ["--output-schema", str(schema_path)]
+    return [] if is_dsh(model) and tools_enabled else ["--output-schema", str(schema_path)]
 
 
 def _schema_types(schema: dict) -> set:
@@ -89,8 +89,10 @@ def _normalize(data, schema, path: str, notes: dict[str, list[str]]) -> None:
 
 def validate_structured_output(model: str, data, schema: dict, *,
                                grammar: bool = True) -> dict[str, list[str]]:
-    """Check a DeepSeek answer against its schema; return what was normalized, for usage.
+    """Check a dsh-romeo answer against its schema; return what was normalized, for usage.
 
+    Every dsh-romeo model (DeepSeek, Kimi, Ergo) is served by vLLM behind the
+    same gateway and follows this path. The examples below are DeepSeek's.
     With tools enabled, DeepSeek answers without a decoding grammar (no
     --output-schema), so nothing constrains its final JSON. On ROMEO (2026-12-07)
     such turns added filler keys to complete answers: "extra": null,
@@ -104,7 +106,7 @@ def validate_structured_output(model: str, data, schema: dict, *,
     queries, constrained strings and array items are never shortened. A turn decoded
     under the grammar stays fully strict. The original bytes stay in agent-result.json.
     """
-    if model != DSH_MODEL:
+    if not is_dsh(model):
         return {}
     from jsonschema import Draft202012Validator, ValidationError
 
@@ -120,13 +122,13 @@ def validate_structured_output(model: str, data, schema: dict, *,
 
 
 def overrides(model: str, settings: dict | None = None) -> dict:
-    if model == DSH_MODEL:
+    if is_dsh(model):
         return dsh_romeo.overrides(settings)
     return {"model_provider": "openai", "forced_login_method": "chatgpt"}
 
 
 def environment(model: str, settings: dict | None = None) -> dict:
-    if model == DSH_MODEL:
+    if is_dsh(model):
         return dsh_romeo.environment(settings)
     # dsh-romeo --env exports OpenAI-compatible aliases too. A mixed pool must
     # never inherit that endpoint when its next request selects an OpenAI model.
@@ -137,8 +139,9 @@ def environment(model: str, settings: dict | None = None) -> dict:
 def authenticate(executable: str, settings: dict, *, dsh_settings: dict | None = None,
                  check_catalog: bool = False) -> dict:
     pool = generator_pool(settings)
-    hosted = [item for item in pool if item["model"] != DSH_MODEL]
-    has_dsh = any(item["model"] == DSH_MODEL for item in pool)
+    hosted = [item for item in pool if not is_dsh(item["model"])]
+    served = [item["model"] for item in pool if is_dsh(item["model"])]
+    has_dsh = bool(served)
     if hosted:
         auth = subprocess.run([executable, "login", "status"], capture_output=True, text=True, timeout=30,
                               env={**os.environ, **environment(hosted[0]["model"])})
@@ -154,7 +157,7 @@ def authenticate(executable: str, settings: dict, *, dsh_settings: dict | None =
                 }:
                     raise InfrastructureError("A selected model/effort is absent from the ROMEO Codex catalogue")
     if has_dsh:
-        dsh_romeo.check_available(dsh_settings)
+        dsh_romeo.check_available(dsh_settings, served)
     return {"authentication": "ChatGPT + dsh-romeo" if hosted and has_dsh else
             "dsh-romeo API key" if has_dsh else "existing-local-ChatGPT",
             "model_weights_on_romeo": has_dsh, "weight_digest_available": False}
@@ -167,7 +170,7 @@ def verify_hosted_session(executable: str, settings: dict, *, timeout: int = 300
     login after the refresh token has expired; every model call of the mission
     then fails with HTTP 401. A short real turn detects that case at launch.
     """
-    hosted = [item for item in generator_pool(settings) if item["model"] != DSH_MODEL]
+    hosted = [item for item in generator_pool(settings) if not is_dsh(item["model"])]
     if not hosted:
         return {}
     model = hosted[0]["model"]

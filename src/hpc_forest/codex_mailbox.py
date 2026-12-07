@@ -104,16 +104,22 @@ def bounded_json(path: Path, maximum: int = MAX_RESPONSE_BYTES, *, allow_json_fe
         # Keep the complete response and its original bytes as evidence. Accept
         # only a single enclosing JSON block, never prose or extracted fragments.
         text = raw.decode("utf-8").strip()
-        fenced = re.fullmatch(r"```json[ \t]*\r?\n([\s\S]*)\r?\n```", text)
-        if fenced is not None:
-            data = json.loads(fenced.group(1))
-        else:
-            # Only trailing tool-template closers are dropped: what precedes
-            # them must still be one whole JSON document.
-            closers = _DSML_CLOSERS.search(text)
-            if closers is None or closers.start() == 0:
-                raise
-            data = json.loads(text[:closers.start()])
+        # DeepSeek can leave raw newlines inside JSON strings (ROMEO, job 852103:
+        # "remarks.<LF><LF>DERIVED COSTS"). strict=False admits control characters
+        # inside strings only; the structure stays fully checked.
+        try:
+            data = json.loads(text, strict=False)
+        except json.JSONDecodeError:
+            fenced = re.fullmatch(r"```json[ \t]*\r?\n([\s\S]*)\r?\n```", text)
+            if fenced is not None:
+                data = json.loads(fenced.group(1), strict=False)
+            else:
+                # Only trailing tool-template closers are dropped: what precedes
+                # them must still be one whole JSON document.
+                closers = _DSML_CLOSERS.search(text)
+                if closers is None or closers.start() == 0:
+                    raise
+                data = json.loads(text[:closers.start()], strict=False)
     if not isinstance(data, dict):
         raise InfrastructureError("Mailbox JSON must be an object")
     return data

@@ -11,6 +11,32 @@
   `/v1/models` liste chaque modèle dsh-romeo de la mission et nomme celui qui
   manque, sans repli sur un autre. Efforts : none, low, high, max pour Kimi ;
   low, high, max pour Ergo, qui raisonne toujours.
+- Diagnostics : chaque mission charge MAQAO 2026.1.1 de son architecture
+  avant de lancer Forest, sans rien demander au profil ROMEO. Un paquet
+  absent n'arrête plus la mission : ses collecteurs restent indisponibles et
+  le journal le signale. `diagnostic_spack_packages` remplace la liste par
+  profil, une liste vide la désactive. Avant, MAQAO devait figurer dans
+  `spack_packages`, dont un échec tue le job, et aucune mission ne le
+  chargeait.
+- Diagnostics : `maqao-oneview` gardait un rapport vide quand la commande à
+  mesurer envoyait sa sortie vers `/dev/null`, cas de toutes les tâches de
+  l'ablation v5. ONE View garde maintenant sa sortie standard, où il écrit
+  son rapport, et range celle du programme dans son propre journal.
+  `maqao-lprof` et `maqao-oneview` échantillonnent à 1000 par seconde par
+  défaut (option `sampling_rate`) : à 200, une exécution de 0,3 s sur ROMEO
+  ne donnait que 57 échantillons. Vérifié sur des nœuds `x64cpu` et
+  `armgpu` de ROMEO le 7 décembre 2026.
+
+- Diagnostics : la commande à mesurer d'un projet importé peut lire un
+  fichier sur l'entrée standard et rediriger sa sortie
+  (`./program < data/benchmark.bin > /dev/null`). L'adaptateur la lit sans
+  shell, ouvre le fichier d'entrée et la cible de sortie pour la charge et
+  pour le profileur qui l'enveloppe. Avant, tout `<` ou `>` faisait refuser
+  chaque collecteur (« Profiler adapter requires a direct executable
+  command ») : les tâches de l'ablation v5 n'ont reçu aucun diagnostic. Les
+  syntaxes restantes (tube, liste, expansion) sont refusées avec leur raison,
+  et les collecteurs statiques (`compiler`, `disassembly`, `maqao-cqa`) ne
+  sont plus bloqués par elles.
 - Rapport de fin : une section « Fiabilité des mesures » rapporte la remesure
   des essais qui annoncent le gain minimal pendant la recherche (réglage,
   nombre d'essais remesurés, gain gardé, gain moyen au tri puis après
@@ -27,9 +53,8 @@
   fonction) dans le binaire de diagnostic, `maqao-oneview` produit le rapport
   ONE View de niveau 1 en texte. `diagnostic_survey` inclut `maqao-oneview`.
   Les options sont typées, aucune commande libre. Un lanceur MPI et, pour
-  ONE View, un protocole enveloppé sont refusés explicitement. MAQAO doit
-  figurer dans `spack_packages` du profil ROMEO : `maqao@2026.1.1` existe sur
-  `x64cpu` et `armgpu`.
+  ONE View, un protocole enveloppé sont refusés explicitement.
+  `maqao@2026.1.1` existe sur `x64cpu` et `armgpu`.
 - Rapport de fin de campagne : `report/rapport.md` suit un gabarit fixe que le
   contrôleur remplit depuis les preuves enregistrées, sans appel à un modèle :
   verdict, résultat, ce qui a changé, déroulement, conditions de mesure,

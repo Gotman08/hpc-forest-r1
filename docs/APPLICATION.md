@@ -186,6 +186,14 @@ sur le login. Pour les modèles OpenAI, la CLI officielle vérifie la connexion
 ChatGPT au démarrage du job ; les identifiants restent dans le profil privé distant.
 DeepSeek utilise la connexion dsh-romeo décrite ci-dessus.
 
+`spack_packages` liste les paquets dont la mission a besoin : un échec de
+chargement arrête le job. Les profileurs offerts aux modèles en restent
+dehors. Le job charge MAQAO 2026.1.1 de son architecture sans jamais
+s'arrêter : un échec laisse les collecteurs MAQAO indisponibles et une ligne
+`[forest] outil de diagnostic non chargé` dans le journal.
+`diagnostic_spack_packages` remplace cette liste (huit paquets au plus) ; une
+liste vide ne charge rien. Voir [INVESTIGATION.md](INVESTIGATION.md).
+
 Le profil validé est **CPU x86_64, GCC 14.2.0**, deux cœurs et 8 Gio : un cœur
 pour le contrôleur et les programmes, l'autre pour le client du modèle. Les
 mesures utilisent un cœur et une thread OpenMP/BLAS. Les attentes du modèle

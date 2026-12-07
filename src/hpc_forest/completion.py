@@ -414,7 +414,9 @@ def _best_graft(controller, epoch, baseline, state):
     db.set(key, state)
     cursor = 0
     for number in range(1, steps["limit"] + 1):
-        if state["steps"]:
+        # The search closed early enough for the reserved steps: they always run, like an
+        # admitted generation. Only the optional steps beyond them need an admission.
+        if state["steps"] and number > steps["reserved"]:
             budget = independent_budget.assembly_admission(db)
             if not budget["can_start_round"]:
                 state["stop_decision"] = {"action": "finish", "controller_budget_stop": True,

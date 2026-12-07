@@ -25,7 +25,7 @@ from .diagnostics_mcp import INSTRUCTIONS as DIAGNOSTIC_INSTRUCTIONS
 from .diagnostics_mcp import DiagnosticsMCP
 from .documentation_mcp import DOCUMENTATION_INSTRUCTIONS, DOCUMENTATION_TOOLS, DocumentationMCP
 from .model_mcp import DISABLED_MODEL_TOOLS, RomeoMCP
-from .model_policy import DSH_MODEL, provider, require_identity, require_request_identity
+from .model_policy import is_dsh, provider, require_identity, require_request_identity
 from .model_runtime import environment as model_environment
 from .model_runtime import overrides as provider_overrides
 from .model_runtime import (
@@ -300,7 +300,7 @@ def run_codex(request: dict, request_sha: str, output: Path, dependency_receipt:
     if "active_control" in request:
         validate_control_request(request)
         romeo_mcp = documentation_mcp = None  # Only the separately scoped diagnostic service is allowed.
-    if request.get("model") == DSH_MODEL and request.get("meta_role") == "mother-plan-review":
+    if is_dsh(request.get("model")) and request.get("meta_role") == "mother-plan-review":
         # The critique uses its persisted planning context. Keep this bounded
         # report tool-free so ROMEO can enforce its original JSON schema.
         romeo_mcp = documentation_mcp = None
@@ -409,8 +409,8 @@ def _invoke(request, request_sha, output, executable, timeout, observe_only,
         error, infra = "Codex attempted a tool call outside the authorized MCP access", True
     else:
         try:
-            proposal = bounded_json(output / "agent-result.json", allow_json_fence=request["model"] == DSH_MODEL)
-            if request["model"] == DSH_MODEL:
+            proposal = bounded_json(output / "agent-result.json", allow_json_fence=is_dsh(request["model"]))
+            if is_dsh(request["model"]):
                 # The original bytes stay in agent-result.json.
                 usage.update(validate_structured_output(request["model"], proposal, request["schema"],
                                                         grammar="--output-schema" in argv))

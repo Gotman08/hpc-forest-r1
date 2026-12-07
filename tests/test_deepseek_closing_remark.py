@@ -24,11 +24,13 @@ FIELDS = {"observations": "Provenance and source.", "hypotheses": "H1, input rea
 REMARK = ("No shell, compiler, target, protocol or source was changed; "
           "no official score or correctness decision is claimed.")
 OBSERVED = json.dumps(FIELDS, indent=2)[:-1].rstrip("\n") + ",\n}\n" + REMARK
+# Python 3.12 (ROMEO) reports the property name it expected after the comma;
+# Python 3.13 names the trailing comma itself.
+FAULT = "Expecting property name enclosed in double quotes|Illegal trailing comma before end of object"
 
 
 def test_observed_answer_has_the_reported_fault():
-    with pytest.raises(json.JSONDecodeError,
-                       match="Expecting property name enclosed in double quotes: line 6 column 1"):
+    with pytest.raises(json.JSONDecodeError, match=FAULT):
         json.loads(OBSERVED, strict=False)
     assert OBSERVED.endswith('yet.",\n}\n' + REMARK)
 
@@ -84,7 +86,7 @@ def test_every_other_fault_stays_refused(tmp_path, raw):
 def test_other_mailbox_entries_stay_strict(tmp_path):
     path = tmp_path / "agent-result.json"
     path.write_bytes(OBSERVED.encode("utf-8"))
-    with pytest.raises(json.JSONDecodeError, match="Expecting property name"):
+    with pytest.raises(json.JSONDecodeError, match=FAULT):
         bounded_json(path)
 
 

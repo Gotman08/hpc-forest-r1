@@ -57,13 +57,15 @@ def _facts(payload: dict, epoch, output: Path) -> dict:
     trials = [{"id": row["id"], "role": row["role"], "phase": row["budget_phase"], "kind": row["kind"],
                "state": row["state"], "correct": row["correct"], "seconds": row["mean_seconds"],
                "commit": row["commit"], "hypothesis": row["hypothesis"],
-               "transformations": row["transformations"], "sources": row["sources"]}
+               "transformations": row["transformations"], "sources": row["sources"],
+               "search_remeasure": row.get("search_remeasure")}
               for row in payload["experiments"] if row["epoch"] == epoch]
     return {
         "name": config.get("problem"), "status": payload["status"], "epoch": epoch,
         "protocol_id": payload["protocol_id"], "config": config, "identity": payload["identity"],
         "search_policy": search_label(config), "best_confirmed": payload["best_confirmed"],
         "final_g": payload["final_g_confirmation"], "postprocess": payload["postprocess"],
+        "remeasure": payload.get("confirmation_remeasure"),
         "trees": research_trees(payload["forest_plan"],
                                 payload["active_architecture"].get("created_trees"), trials),
         "trials": trials, "trial_count": len(trials),
@@ -115,6 +117,7 @@ def report(root: Path, output: Path | None = None) -> Path:
                     "score": outcome.get("score"),
                     "reason": outcome.get("reason", ""),
                     "times": outcome.get("times", []),
+                    "search_remeasure": outcome.get("search_remeasure"),
                     "logs": outcome.get("logs", []),
                 }
             )
@@ -132,6 +135,7 @@ def report(root: Path, output: Path | None = None) -> Path:
             "phase_costs": {phase: db.costs(phase) for phase in ("search", "postprocess", "confirmation")},
             "postprocess": postprocess,
             "final_g_confirmation": db.get(f"final_g_confirmation:{db.get('current_epoch')}"),
+            "confirmation_remeasure": db.get(f"confirmation_remeasure:{db.get('current_epoch')}"),
             "forest_plan": forest_plan(db),
             "investigation": db.get(f"investigation:{db.get('current_epoch')}"),
             "diagnostic_collections": [json.loads(p.read_text(encoding="utf8"))

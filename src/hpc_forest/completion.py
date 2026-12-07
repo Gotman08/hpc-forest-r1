@@ -394,6 +394,20 @@ def _graft_context(merge: dict) -> dict:
             "context_compaction": "codex-cli-automatic"}
 
 
+def unkept_grafts(db, epoch_id: int) -> set[str]:
+    """best-graft-v1 attempts that the loop did not keep, excluded from the confirmation plan.
+
+    Each was judged against its base with the final promotion's test. Five noisier
+    confirmation samples must not reopen that verdict: on ROMEO job 852170 a graft rejected
+    at a 1.0 % lower bound was confirmed fastest and retained as the final program.
+    """
+    post = db.get(f"postprocess:{epoch_id}") or {}
+    if post.get("integration_policy") != BEST_GRAFT:
+        return set()
+    return {step["mission_id"] for step in post.get("steps", [])
+            if (step.get("verdict") or {}).get("decision") != "kept"}
+
+
 def _final_base(db, program: dict) -> dict:
     """A measured program as the final G: the exact outcome recorded for it, no Mother turn."""
     row = db.one("SELECT result FROM trials WHERE id=?", (program["id"],))

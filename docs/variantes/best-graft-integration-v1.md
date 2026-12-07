@@ -130,6 +130,12 @@ protection de reprise : un appel réclamé n'est jamais rejoué.
    `memory-guided-v1`. Le programme retenu reste le meilleur programme confirmé : le
    contrat de fin de recherche ne change pas.
 
+   Une greffe non gardée n'entre pas dans le plan de confirmation, même si ses
+   échantillons de recherche la classent en tête. La remesure appariée l'a jugée contre
+   sa base avec le test d'une promotion finale : cinq échantillons de confirmation ne
+   rouvrent pas ce verdict. Constat du job ROMEO 852170 : une greffe rejetée (gain 1,7 %,
+   borne basse 1,0 %) était confirmée la plus rapide et retenue comme version finale.
+
 ## Activation
 
 - **Moteur.** Mettre `forest.integration = "best-graft-v1"` dans la configuration. Il faut
@@ -243,6 +249,7 @@ côtés. Ce rejeu valide la mesure, pas la variante.
   - la même conversation Mother ;
   - la confirmation du G final et la reprise sans rappel ;
   - sans greffe gardée, la base initiale confirmée comme G final, sans créneau en plus ;
+  - la greffe rejetée, la plus rapide en recherche, absente du plan de confirmation ;
   - l'interruption à la dernière étape, qui laisse la greffe gardée comme G final ;
   - l'arrêt par admission et la file épuisée ;
   - l'échec d'infrastructure sans score, avant et à la dernière étape autorisée ;

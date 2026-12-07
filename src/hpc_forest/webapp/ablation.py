@@ -393,25 +393,29 @@ def _tree_shape(registry: Path, epoch: int) -> dict:
     """Trials and depth of each research tree. The three policies first generate a child of
     the root: they can only differ from a tree's second trial, a policy decision.
 
+    Research trees only: G, G-merge and Gm (the Mother's assembly and intermediate
+    integrations) are left out. A tree that the Mother branches from a measured program
+    starts below the root, so its depth counts from its own first trial.
+
     Also the time before the first tree trial (Mother) and the budget that the first decision
     on a second trial needed: elapsed time + reserve + estimated trial, from the adaptive
     admission rule. Below that budget, every tree keeps a single trial."""
     connection = sqlite3.connect(Path(registry).resolve().as_uri() + "?mode=ro", uri=True)
     try:
-        rows = connection.execute("SELECT role, mission, created FROM trials WHERE epoch=? AND role<>'G' "
-                                  "AND role NOT LIKE 'G-%'", (epoch,)).fetchall()
+        rows = connection.execute("SELECT role, mission, created FROM trials WHERE epoch=? "
+                                  "AND role NOT LIKE 'G%'", (epoch,)).fetchall()
         meta = dict(connection.execute("SELECT key, value FROM metadata WHERE key IN ('started','deadline')"))
         settled = connection.execute("SELECT min(created) FROM events WHERE kind='research_node_settled'").fetchone()[0]
         admissions = connection.execute("SELECT created, payload FROM events WHERE kind='adaptive_admission' "
                                         "ORDER BY created").fetchall()
     finally:
         connection.close()
-    trials, depth = {}, {}
+    trials, depths = {}, {}
     for role, mission, _ in rows:
         trials[role] = trials.get(role, 0) + 1
-        depth[role] = max(depth.get(role, 0), int(json.loads(mission).get("depth") or 0))
+        depths.setdefault(role, []).append(int(json.loads(mission).get("depth") or 0))
     shape = {"trees": len(trials), "trials_per_tree": sorted(trials.values()),
-             "max_depth": max(depth.values(), default=0),
+             "max_depth": max((max(d) - min(d) + 1 for d in depths.values()), default=0),
              "policy_decisions": sum(count - 1 for count in trials.values()),
              "mother_seconds": None, "second_trial_budget_seconds": None}
     started = json.loads(meta["started"]) if "started" in meta else None

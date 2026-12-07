@@ -3,6 +3,7 @@ import copy
 import json
 import math
 import os
+import sqlite3
 import subprocess
 from collections import defaultdict
 from pathlib import Path
@@ -259,6 +260,36 @@ def test_collect_reads_a_confirmed_campaign_and_checks_its_identity(config, tmp_
     assert "Recherches sans mesure confirmée" in result.read_text(encoding="utf8")
     assert json.loads((tmp_path / "out" / "analysis.json").read_text())["statuses"] == {
         "measured": 1, "protocol_mismatch": 1, "missing": 1}
+
+
+def test_tree_shape_skips_integrations_and_counts_depth_from_each_tree(tmp_path):
+    """Live v4 registries: Gm integration trees, and a branch tree T2 seeded at depth 1."""
+    registry = tmp_path / "registry.sqlite3"
+    connection = sqlite3.connect(registry)
+    connection.executescript(
+        "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        "CREATE TABLE trials(role TEXT, mission TEXT, created REAL, epoch INTEGER);"
+        "CREATE TABLE events(kind TEXT, payload TEXT, created REAL);")
+    connection.executemany("INSERT INTO metadata VALUES(?, ?)", [("started", "100.0"), ("deadline", "3700.0")])
+    rows = [("T1", 1, 1100.0), ("T1", 2, 1500.0), ("T1", 3, 1900.0), ("T2", 2, 1600.0), ("T2", 2, 2000.0),
+            ("Gm1", 1, 2100.0), ("G", 1, 3000.0)]
+    connection.executemany("INSERT INTO trials VALUES(?, ?, ?, 1)",
+                           [(role, json.dumps({"depth": depth}), created) for role, depth, created in rows])
+    connection.executemany("INSERT INTO events VALUES(?, ?, ?)", [
+        ("research_node_settled", "{}", 1400.0),
+        ("adaptive_admission", json.dumps({"pending_roles": ["T1", "T2"], "reserve_seconds": 1,
+                                           "next_work_seconds": 1}), 1100.0),
+        ("adaptive_admission", json.dumps({"pending_roles": ["@analyst:T1"], "reserve_seconds": 150,
+                                           "next_work_seconds": 150}), 1400.0),
+        ("adaptive_admission", json.dumps({"pending_roles": ["T1"], "reserve_seconds": 450,
+                                           "next_work_seconds": 300}), 1400.0)])
+    connection.commit()
+    connection.close()
+    shape = ablation._tree_shape(registry, 1)
+    assert shape["trees"] == 2 and shape["trials_per_tree"] == [2, 3] and shape["policy_decisions"] == 3
+    # T1 reaches depth 3 from the root; T2, branched at depth 2, stays one level deep.
+    assert shape["max_depth"] == 3
+    assert shape["mother_seconds"] == 1000.0 and shape["second_trial_budget_seconds"] == 1300 + 450 + 300
 
 
 def test_remote_pipeline_freezes_a_pinned_commit_before_the_missions():

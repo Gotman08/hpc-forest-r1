@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 from .active_forest import children as active_children
 from .active_settings import VERSION, enabled
@@ -113,6 +114,32 @@ def forest_width(record: dict, session_id: str) -> int:
     return len(children) + (extra["control_workers"] if extra else 0)
 
 
+# How Mother prepares the research forest. "complete": investigation, plan, then critique.
+# "bounded": one planning turn that may deepen diagnostics itself, then the critique only
+# while the Mother budget lasts. ROMEO job 852740 (140 past missions, DeepSeek V4.1 Flash
+# at max effort): Mother writes ~100 tokens/s, so her time is her output. Before the first
+# tree trial, ablation v5 (90 min) spent a median 22 min: investigation 9.1, plan 7.4,
+# critique 4.1. The first value is the default.
+MOTHER_PLANNINGS = ("complete", "bounded")
+# Bounded planning: share of the mission, counted from its start, before trees should start.
+MOTHER_SHARE = 0.10
+
+
+def mother_planning(config: dict) -> str:
+    return config.get("forest", {}).get("mother_planning", MOTHER_PLANNINGS[0])
+
+
+def mother_budget(db, config: dict) -> dict | None:
+    """The bounded Mother's time before research, or None for complete planning."""
+    if mother_planning(config) != "bounded":
+        return None
+    share = config.get("forest", {}).get("mother_share", MOTHER_SHARE)
+    started = db.get("started")
+    seconds = share * config["budget"]["wall_seconds"]
+    start = started if type(started) in {int, float} else time.time()
+    return {"share": share, "seconds": round(seconds, 3), "started_at": start, "expires_at": start + seconds}
+
+
 def validate_forest(config: dict) -> None:
     settings = config.get("forest", {})
     if not isinstance(settings, dict) or settings.get("policy", "fixed") not in {"fixed", "mother"}:
@@ -130,6 +157,13 @@ def validate_forest(config: dict) -> None:
                           if settings["integration"] == BEST_GRAFT else
                           "Pairwise or memory-guided integration requires the persistent Mother conversation")
     require_integer(settings.get("plan_review_calls", 0), "forest.plan_review_calls", minimum=0, maximum=32)
+    if settings.get("mother_planning", MOTHER_PLANNINGS[0]) not in MOTHER_PLANNINGS:
+        raise ForestError("forest.mother_planning must be complete or bounded")
+    share = settings.get("mother_share", MOTHER_SHARE)
+    if type(share) not in {int, float} or not 0 < share <= 1:
+        raise ForestError("forest.mother_share must be greater than 0 and at most 1")
+    if settings.get("mother_planning", MOTHER_PLANNINGS[0]) == "bounded" and not persistent_mother(config):
+        raise ForestError("Bounded Mother planning requires the persistent Mother conversation")
     if settings.get("plan_review_calls", 0) and not persistent_mother(config):
         raise ForestError("Plan review requires persistent Mother")
     if model_selected(config):

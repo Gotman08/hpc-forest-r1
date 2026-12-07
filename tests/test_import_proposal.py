@@ -1,0 +1,37 @@
+"""La proposition de contrat faite à l'import doit être enregistrable telle quelle."""
+from __future__ import annotations
+
+import pytest
+
+from hpc_forest.webapp.paths import AppError
+from hpc_forest.webapp.projects import infer_contract, validate_contract
+
+SOURCE = b"int f(void){return 0;}\n"
+
+
+def saved(files):
+    proposal = infer_contract(files)
+    return validate_contract(proposal | {"test_command": "bash tests/check.sh",
+                                         "benchmark_command": "./prog 10",
+                                         "expected_result": "identique"})
+
+
+def test_test_sources_stay_out_of_the_proposed_scope():
+    files = [("Makefile", b"prog:\n"), ("main.c", SOURCE), ("kernel.c", SOURCE),
+             ("tests/reference.c", SOURCE), ("validation/oracle.c", SOURCE)]
+    assert infer_contract(files)["editable_paths"] == ["main.c", "kernel.c"]
+    assert saved(files)["editable_paths"] == ["main.c", "kernel.c"]
+
+
+def test_src_prefix_is_proposed_only_when_it_holds_editable_sources_only():
+    clean = [("src/a.c", SOURCE), ("src/a.h", SOURCE), ("tests/t.c", SOURCE)]
+    assert infer_contract(clean)["editable_paths"] == ["src/"]
+    mixed = [("src/a.c", SOURCE), ("src/tests/t.c", SOURCE), ("src/CMakeLists.txt", b"")]
+    assert infer_contract(mixed)["editable_paths"] == ["src/a.c"]
+    assert saved(mixed)["editable_paths"] == ["src/a.c"]
+
+
+def test_a_test_path_is_still_refused_when_chosen_explicitly():
+    proposal = infer_contract([("main.c", SOURCE), ("tests/t.c", SOURCE)])
+    with pytest.raises(AppError, match="protégés"):
+        validate_contract(proposal | {"editable_paths": ["main.c", "Tests/t.c"]})

@@ -6,6 +6,7 @@ import os
 import shlex
 import sqlite3
 import subprocess
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -338,6 +339,46 @@ def test_each_array_task_runs_the_mission_of_its_index():
             env={**os.environ, "SLURM_ARRAY_TASK_ID": str(run["index"])},
             capture_output=True, text=True, check=True).stdout.strip()
         assert selected == f"/scratch/test/{spec['name']}/runs/{run['stage']}.sh"
+
+
+V5 = EXAMPLE.with_name("spec-v5-deepseek.json")
+
+
+def test_v5_changes_only_the_tasks_and_the_budget():
+    v4, v5 = ablation.load_spec(DEEPSEEK), ablation.load_spec(V5)
+    assert v5["name"] != v4["name"] and v5["duration_minutes"] == 90
+    same = ("model", "reasoning_effort", "seeds", "arms", "reference_arm", "blocks_per_wave", "analysis")
+    assert {key: v5[key] for key in same} == {key: v4[key] for key in same}
+    assert [case["name"] for case in v5["cases"]] == [case["name"] for case in v4["cases"]]
+    for case in v5["cases"]:
+        folder = V5.parent / case["folder"]
+        assert case["folder"] == "cases-v5/" + case["name"]
+        assert (folder / case["expected_result_file"]).is_file()
+        assert all((folder / path).is_file() for path in case["editable_paths"])
+    connection = {**copy.deepcopy(CONNECTION),
+                  "dsh_romeo": {"base_url": "http://gateway.example:11317/v1",
+                                "api_key_file": "/home/test/.config/forest/romeo-llm.key"}}
+    missions = ablation.remote_pipeline(V5, connection, "b" * 40)["stages"][1]
+    # 90 min of search plus the half hour that freeze_bundle allocates on top.
+    assert missions["time_limit"] == "02:00:00" and missions["array"] == "0-44%15"
+
+
+def test_v5_inputs_come_from_their_generator(tmp_path):
+    tool = V5.parent / "tools" / "make_inputs_v5.py"
+    subprocess.run([sys.executable, "-I", str(tool), str(tmp_path)], check=True, capture_output=True)
+    for case in ("byte_distance", "graph_distances"):
+        relative = Path(case, "data", "benchmark.bin")
+        assert (tmp_path / relative).read_bytes() == (V5.parent / "cases-v5" / relative).read_bytes()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="The checker runs ./solution as built by gcc")
+def test_v5_matmul_reference_passes_its_checker(tmp_path, need_compiler):
+    folder = V5.parent / "cases-v5" / "matmul"
+    binary = tmp_path / "solution"
+    subprocess.run(["gcc", "-O2", "-std=c11", str(folder / "main.c"), "-o", str(binary)], check=True)
+    report = subprocess.run([sys.executable, "-I", str(folder / "tests" / "check.py"), str(binary)],
+                            capture_output=True, text=True, check=True).stdout
+    assert json.loads(report) == {"correct": True, "cases": 18, "failures": []}
 
 
 def test_in_place_freeze_writes_each_submitted_command(tmp_path):

@@ -21,6 +21,7 @@ from ..core import ForestError, InfrastructureError
 from ..evolution_archive import settings as evolution_settings
 from ..execution_validation import requirements
 from ..forest import BEST_GRAFT, MOTHER_PLANNINGS
+from ..independent_budget import REFINEMENT_SHARE
 from ..memory.contract import POLICY as MEMORY_GUIDED
 from ..model_policy import EFFORT, MODEL, generator_pool, require_identity
 from ..remeasure import MAX_SEARCH_REMEASURE
@@ -51,7 +52,7 @@ CONTRACT_FIELDS = {
 # A contract without a seed keeps the historical campaign seed.
 DEFAULT_SEED = CONFIG_DEFAULT["seed"]
 # Present only for a non-default final integration: the default contract stays unchanged.
-OPTIONAL_CONTRACT_FIELDS = {"forest_integration", "mother_planning"}
+OPTIONAL_CONTRACT_FIELDS = {"forest_integration", "mother_planning", "refinement_share"}
 FOREST_INTEGRATIONS = (MEMORY_GUIDED, BEST_GRAFT)  # The first is the application default.
 # Mother's preparation before research; the first is the application default (forest.py).
 # Fresh pairs for a search candidate that claims the minimum gain; 0 turns the remeasure off.
@@ -179,6 +180,12 @@ def validate_contract(value: dict) -> dict:
             raise AppError("Préparation de Mother inconnue.")
         if value["mother_planning"] == MOTHER_PLANNINGS[0]:
             value = {key: val for key, val in value.items() if key != "mother_planning"}
+    if "refinement_share" in value:
+        share = value["refinement_share"]
+        if type(share) not in {int, float} or not 0 < share <= 1:
+            raise AppError("Part du raffinement protégé hors de ]0, 1].")
+        if share == REFINEMENT_SHARE:
+            value = {key: val for key, val in value.items() if key != "refinement_share"}
     try:
         value["execution_validation"] = requirements(value["execution_validation"])
         require_identity(value)

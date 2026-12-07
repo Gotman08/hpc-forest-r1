@@ -43,6 +43,7 @@ from hpc_forest.search.policy import settings as search_settings
 
 from ..core import ForestError, InfrastructureError, atomic_json, digest, file_digest
 from ..forest import MOTHER_PLANNINGS
+from ..independent_budget import REFINEMENT_SHARE
 from ..model_policy import generator_pool
 from ..reliability import read_campaign
 from .execution import freeze_bundle, job_arguments
@@ -58,8 +59,9 @@ CASE_KEYS = {"name", "folder", "build_command", "test_command", "benchmark_comma
              "editable_paths", "expected_result_file", "statement"}
 # The launch fields that may differ between two runs of one case: identities, policy, models, seed.
 VARYING = {"id", "session_id", "search", "seed", "input_sha256", "model", "effort", "generator_pool",
-           "mother_planning"}
-ARM_KEYS = {"name", "search", "model", "reasoning_effort", "generator_pool", "mother_planning"}
+           "mother_planning", "refinement_share"}
+ARM_KEYS = {"name", "search", "model", "reasoning_effort", "generator_pool", "mother_planning",
+            "refinement_share"}
 EXACT_LIMIT = 20  # Pairs up to which the sign-flip test enumerates every assignment.
 
 
@@ -91,6 +93,9 @@ def load_spec(path: Path) -> dict:
         arm["search"] = search_settings({"search": arm["search"]})
         _require(arm.get("mother_planning", MOTHER_PLANNINGS[0]) in MOTHER_PLANNINGS,
                  "Arm " + arm["name"] + ": mother_planning must be " + " or ".join(MOTHER_PLANNINGS))
+        share = refinement_share_of(arm)
+        _require(type(share) in {int, float} and 0 < share <= 1,
+                 "Arm " + arm["name"] + ": refinement_share must be in (0, 1]")
         models = arm_models(spec, arm)
         try:
             pool = generator_pool(models)
@@ -134,12 +139,18 @@ def arm_models(spec: dict, arm: dict) -> dict:
 
 
 def _arm_identity(spec: dict, arm: dict) -> dict:
-    return {"search": arm["search"], **arm_models(spec, arm), "mother_planning": mother_planning_of(arm)}
+    return {"search": arm["search"], **arm_models(spec, arm), "mother_planning": mother_planning_of(arm),
+            "refinement_share": refinement_share_of(arm)}
 
 
 def mother_planning_of(arm: dict) -> str:
     """How the arm's Mother prepares the forest; the application default when unnamed."""
     return arm.get("mother_planning", MOTHER_PLANNINGS[0])
+
+
+def refinement_share_of(arm: dict) -> float:
+    """Share of the research median that the reserve keeps for a protected refinement round."""
+    return arm.get("refinement_share", REFINEMENT_SHARE)
 
 
 def design(spec: dict) -> list[dict]:
@@ -271,6 +282,7 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
     searches = {arm["name"]: arm["search"] for arm in spec["arms"]}
     models = {arm["name"]: arm_models(spec, arm) for arm in spec["arms"]}
     plannings = {arm["name"]: mother_planning_of(arm) for arm in spec["arms"]}
+    shares = {arm["name"]: refinement_share_of(arm) for arm in spec["arms"]}
     project_ids = {}
     for case in spec["cases"]:
         folder = (spec_path.parent / case["folder"]).resolve(strict=True)
@@ -284,7 +296,7 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
                 "editable_paths": case["editable_paths"], "expected_result": expected,
                 "statement": case["statement"], "target": "cpu",
                 "duration_minutes": spec["duration_minutes"], **models[arm], "search": searches[arm],
-                "mother_planning": plannings[arm]})
+                "mother_planning": plannings[arm], "refinement_share": shares[arm]})
     runs = []
     for run in design(spec):
         identifier, contract = project_ids[run["case"], run["arm"]]
@@ -301,6 +313,8 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
                  "The frozen launch lost the arm's models")
         _require(launch.get("mother_planning", MOTHER_PLANNINGS[0]) == plannings[run["arm"]],
                  "The frozen launch lost the arm's Mother planning")
+        _require(launch.get("refinement_share", REFINEMENT_SHARE) == shares[run["arm"]],
+                 "The frozen launch lost the arm's refinement share")
         local = upload / ("forest-app-" + mission["id"] + ".zip")
         shutil.copyfile(bundle, local)
         arguments = job_arguments(mission, settings, launch, sha)
@@ -326,6 +340,7 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
                         "reasoning_effort": run["launch"]["effort"],
                         "generator_pool": run["launch"]["generator_pool"],
                         "mother_planning": run["launch"].get("mother_planning", MOTHER_PLANNINGS[0]),
+                        "refinement_share": run["launch"].get("refinement_share", REFINEMENT_SHARE),
                         "duration_minutes": run["launch"]["duration_minutes"],
                         "allocation_seconds": run["launch"]["allocation_seconds"]} for run in runs],
             "preregistration": PREREGISTRATION}

@@ -83,7 +83,8 @@ async def work(root: Path):
                         executable=launch["codex"], model=launch["model"], effort=launch["effort"],
                         generators=launch.get("generator_pool"),
                         dsh_settings=launch.get("dsh_romeo"),
-                        documentation=True, diagnostics_root=root / "campaign",
+                        documentation=True, web_research=launch.get("web_research") is True,
+                        diagnostics_root=root / "campaign",
                         defer_diagnostics=True)
         await worker.hello()
         pool = RequestPool(worker)

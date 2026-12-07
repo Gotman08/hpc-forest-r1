@@ -145,19 +145,25 @@ def test_other_missing_separators_stay_refused(tmp_path, raw):
 
 
 # ROMEO, job 852912_18 (Mother investigation): a whole answer, a Markdown rule,
-# then a rewritten copy of the same object. The mission ended on "Extra data".
+# then a rewritten copy of the same object without its closing brace, then a
+# second rule. The mission ended on "Extra data".
 REWRITTEN = {"observations": "Baseline 1.754 s, k loop 99.5 %.", "hypotheses": "H1 latency bound.",
              "missing_information": "L3 size.", "next_measurements": "Runtime of each variant."}
-REPEATED = json.dumps(FIELDS, indent=2) + "\n\n---\n\n" + json.dumps(REWRITTEN)
+REPEATED = (json.dumps(FIELDS, indent=2) + "\n\n---\n\n"
+            + json.dumps(REWRITTEN, indent=2)[:-2].replace("{\n  ", "{", 1) + "\n---")
 
 
 def test_observed_repeated_answer_has_the_reported_fault():
     with pytest.raises(json.JSONDecodeError, match="Extra data: line 8 column 1"):
         json.loads(REPEATED, strict=False)
+    assert REPEATED.endswith('variant."\n---') and REPEATED.count("\n---") == 2
 
 
 @pytest.mark.parametrize("raw,expected", [
     (REPEATED, FIELDS),
+    (json.dumps(FIELDS) + "\n\n---\n\n" + json.dumps(REWRITTEN), FIELDS),
+    ('{"a": "x"}\n---\n{"a": "y"', {"a": "x"}),
+    ('{"a": "x"}\n---\n{"a": {"b": 1}', {"a": "x"}),
     ('{"a": "x"}\n***\n{"a": "y"}', {"a": "x"}),
     ('{"a": "x", "b": [1]}\r\n\r\n_____\r\n\r\n{"b": [2], "a": "y"}\n', {"a": "x", "b": [1]}),
     ('{"a": "x"}\n---\n{"a": "y"}</｜DSML｜ parameter>', {"a": "x"}),
@@ -171,7 +177,9 @@ def test_repeated_answer_after_a_rule_keeps_the_first(tmp_path, raw, expected):
     '{"a": "x"}\n---\n{"b": 1}',
     '{"a": "x"}\n---\n{"a": "y", "b": 1}',
     '{"a": "x"}\n---\n{"a": "y"}\nmore',
-    '{"a": "x"}\n---\n{"a": "y"',
+    '{"a": "x"}\n---\n{"a": "y',
+    '{"a": "x"}\n---\n{"a": "y"\n---\nmore',
+    '{"a": "x", "b": 1}\n---\n{"a": "y"\n---',
     '{"a": "x"}\n---\nThe answer above is final.',
     '{"a": "x"}\n-- \n{"a": "y"}',
     '{"a": "x"} --- {"a": "y"}',

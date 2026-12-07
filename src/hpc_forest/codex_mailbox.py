@@ -68,11 +68,14 @@ _MISSING_SEPARATOR = re.compile(r'([\]}])(\s*)([A-Za-z_][A-Za-z0-9_]{0,63})"(?=\
 # with no opener after a whole document are dropped.
 _SURPLUS_CLOSERS = re.compile(r"[\s\]}]+\Z")
 # Amazon Ergo can also answer twice: a whole object, a Markdown rule on its own
-# line, then a rewritten copy of the same object (ROMEO, job 852912_18: a complete
-# Mother investigation, then `<LF><LF>---<LF><LF>{"observations": ...}`). Only a
-# second whole object with the same member names after a lone `---`, `***` or
-# `___` line is dropped. The first answer is kept.
+# line, then a rewritten copy of the same object, left without its closing brace
+# and followed by another rule (ROMEO, job 852912_18: a complete Mother
+# investigation, then `<LF><LF>---<LF><LF>{"observations": ..., "next_measurements":
+# "..."<LF>---`). The copy is dropped only after a lone `---`, `***` or `___`
+# line, and only when it holds the same member names, closed or with just its
+# final brace missing. The first answer is kept.
 _ANSWER_RULE = re.compile(r"[ \t]*\r?\n\s*(?:-{3,}|\*{3,}|_{3,})[ \t]*\r?\n\s*")
+_FINAL_RULE = re.compile(r"\s*\r?\n[ \t]*(?:-{3,}|\*{3,}|_{3,})\s*\Z")
 
 
 def _without_end_residue(text: str) -> list[str]:
@@ -122,13 +125,18 @@ def _without_repeated_answer(text: str) -> str | None:
     rule = _ANSWER_RULE.match(text, end)
     if not isinstance(first, dict) or rule is None:
         return None
-    try:
-        second, after = decoder.raw_decode(text, rule.end())
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(second, dict) or set(second) != set(first) or text[after:].strip():
-        return None
-    return text[:end]
+    copy = text[rule.end():]
+    final = _FINAL_RULE.search(copy)
+    if final is not None:
+        copy = copy[:final.start()]
+    for closed in (copy, copy + "}"):
+        try:
+            second, after = decoder.raw_decode(closed)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(second, dict) and set(second) == set(first) and not closed[after:].strip():
+            return text[:end]
+    return None
 
 
 def unavailable_usage(request: dict) -> dict:

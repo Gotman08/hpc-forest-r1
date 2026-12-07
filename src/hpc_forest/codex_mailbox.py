@@ -190,6 +190,20 @@ def make_request(mission: Mission, context: dict, config: dict) -> dict:
                 "managed by the native Codex CLI, including automatic compaction. "
                 "Do not attempt to compact, restart or replace your conversation yourself."
             )
+        if context.get("integration_graft"):
+            request["messages"][0]["content"] += (
+                " This is one step of a greedy improvement of the fastest correct measured program. "
+                "Your current source is exactly integration_graft.base; the supplied sources hold its "
+                "complete files and those of integration_graft.candidate. Make a targeted change of "
+                "this base that integrates only that one candidate program or idea, adapting its "
+                "transformations, and keep the rest of the base unless the integration requires a "
+                "change. Without a candidate, make one targeted improvement of the base itself. "
+                "The controller measures the result as a new program and keeps it as the next base "
+                "only when it is correct and faster than this base beyond integration_graft.acceptance; "
+                "otherwise the base stays unchanged. Continue in this same conversation; its history "
+                "is managed by the native Codex CLI, including automatic compaction. "
+                "Do not attempt to compact, restart or replace your conversation yourself."
+            )
     return request
 
 

@@ -18,6 +18,8 @@ from ..compatibility import RETIRED_SETTINGS, RETIREMENT_MESSAGE, require_curren
 from ..core import ForestError, InfrastructureError
 from ..evolution_archive import settings as evolution_settings
 from ..execution_validation import requirements
+from ..forest import BEST_GRAFT
+from ..memory.contract import POLICY as MEMORY_GUIDED
 from ..model_policy import EFFORT, MODEL, generator_pool, require_identity
 from ..storage.files import atomic_bytes
 from .paths import (
@@ -40,6 +42,9 @@ CONTRACT_FIELDS = {
     "model", "reasoning_effort", "search", "generator_pool", "evolution",
     "execution_validation", "target_description",
 }
+# Present only for a non-default final integration: the default contract stays unchanged.
+OPTIONAL_CONTRACT_FIELDS = {"forest_integration"}
+FOREST_INTEGRATIONS = (MEMORY_GUIDED, BEST_GRAFT)  # The first is the application default.
 
 
 def unpack(files: list[tuple[str, bytes]]) -> tuple[list[tuple[str, bytes]], int]:
@@ -136,8 +141,14 @@ def validate_contract(value: dict) -> dict:
             raise AppError(str(exc)) from exc
         value = {"model": MODEL, "reasoning_effort": EFFORT, "search": {}, "generator_pool": [], "evolution": {},
                  "execution_validation": None, "target_description": "", **value}
-    if not isinstance(value, dict) or set(value) != CONTRACT_FIELDS:
+    if (not isinstance(value, dict)
+            or not CONTRACT_FIELDS <= set(value) <= CONTRACT_FIELDS | OPTIONAL_CONTRACT_FIELDS):
         raise AppError("Le contrat contient des champs manquants ou non reconnus.")
+    if "forest_integration" in value:
+        if not isinstance(value["forest_integration"], str) or value["forest_integration"] not in FOREST_INTEGRATIONS:
+            raise AppError("Politique d'intégration finale inconnue.")
+        if value["forest_integration"] == FOREST_INTEGRATIONS[0]:
+            value = {key: val for key, val in value.items() if key != "forest_integration"}
     try:
         value["execution_validation"] = requirements(value["execution_validation"])
         require_identity(value)
@@ -253,9 +264,15 @@ class Projects:
         return project_view(record)
 
     def update(self, identifier: str, contract: dict) -> dict:
+        # A body without forest_integration keeps the chosen policy; the default value removes it.
+        keeps_integration = isinstance(contract, dict) and "forest_integration" not in contract
         contract = validate_contract(contract)
-        return project_view(self.store.mutate(identifier, lambda payload: {**payload, "contract": contract},
-                                              kind="project"))
+
+        def save(payload):
+            kept = payload["contract"].get("forest_integration") if keeps_integration else None
+            return {**payload, "contract": {**contract, "forest_integration": kept} if kept else contract}
+
+        return project_view(self.store.mutate(identifier, save, kind="project"))
 
     def attach(self, identifier: str, role: str, filename: str, data: bytes) -> dict:
         if role not in {"statement", "test_data"} or not data or len(data) > MAX_FILE:

@@ -660,9 +660,9 @@ LEVELS = (
         hpc_forest app_authorization codex_conversation compatibility contracts core
         diagnostic_collectors diagnostic_compiler diagnostic_cuda diagnostic_evidence
         documentation_fetch documentation_mcp documentation_store dsh_romeo execution_validation
-        gitops harness_research mailbox_wire memory memory.overview model_mcp model_policy
+        final_report gitops harness_research mailbox_wire memory memory.overview model_mcp model_policy
         model_runtime model_skills native_usage observer_io operator_control performance_evidence
-        proposal_contract request_pool source_diversity storage storage.backups storage.files
+        proposal_contract request_pool source_diversity source_guard storage storage.backups storage.files
         storage.sqlite submission support support.budgets support.gains support.protocol
         support.redirects support.sources support.spreadsheet support.validation toolchain
         webapp webapp.project_protocol"""),
@@ -684,7 +684,7 @@ LEVELS = (
         search.baselines search.binary search.diagnostics search.policy"""),
     ("evaluation and generation", """
         backends codex_mailbox codex_process codex_worker evaluator matrix_worker native_matrix
-        node_harness ollama_backend source_request tree_observer"""),
+        node_harness ollama_backend remeasure source_request tree_observer"""),
     ("configuration", "config config_schema"),
     ("orchestration", """
         active_control active_scheduler completion forest_scheduler integration_policy mother

@@ -53,6 +53,14 @@ L'option répétable `--campaign C:/campagnes/existante` inscrit un dossier cont
    de gain est affichée explicitement. Deux graphiques comparent les temps
    confirmés et présentent les essais corrects, incorrects et sans verdict.
    Une comparaison non confirmée reste vide et un aperçu tronqué est signalé.
+   La carte **Rapport de fin** suit un gabarit fixe : verdict, résultat, ce qui
+   a changé, déroulement, conditions de mesure, fiabilité des mesures, arbres,
+   coûts par phase et limites de lecture. Le contrôleur le remplit depuis les preuves
+   enregistrées, sans appel au modèle ; le texte cité de la version retenue est
+   celui que son générateur a enregistré avec sa proposition. Le lien
+   « Rapport de fin » télécharge le même rapport en Markdown, avec la liste des
+   essais en annexe. Une campagne en cours affiche un rapport provisoire qui
+   n'annonce aucun résultat.
 5. **Historique** : retrouver projets, dossiers préparés, missions et campagnes
    existantes, avec leurs états respectifs. La pagination propose 10, 25 ou
    50 entrées par page ; la recherche et les filtres reviennent à la première page.
@@ -168,6 +176,17 @@ pour le contrôleur et les programmes, l'autre pour le client du modèle. Les
 mesures utilisent un cœur et une thread OpenMP/BLAS. Les attentes du modèle
 expliquent une faible utilisation CPU de l'allocation.
 
+Les fichiers temporaires du job (`TMPDIR`) vivent dans `/dev/shm/forest-<job>`.
+Sur les nœuds de ROMEO, `/tmp` partage un disque système avec le spool de Slurm
+(5 Go relevés sur un nœud CPU, 16 Go sur un nœud GPU), et le remplir retire le
+nœud du service pour tout le monde. Ces fichiers
+comptent dans la mémoire du job : un projet qui en écrit beaucoup doit demander
+plus de mémoire avec `mem_gb`. Le job les supprime en sortant, même annulé. Un
+arrêt par SIGKILL les laisse sur le nœud jusqu'à son redémarrage. Le verrou de
+mesure reste dans `/tmp/hpc-forest-locks`, car tous les jobs d'un même nœud doivent
+le partager. Une commande de projet qui écrit explicitement dans `/tmp` n'est pas
+couverte.
+
 Le GPU exige un profil ARM compatible, avec Python, Codex et CUDA.
 **Le parcours GPU n'a pas été validé par cette livraison.** Sans profil,
 l'option reste désactivée ; un runtime x86_64 ne fonctionne pas sur GPU ARM.
@@ -202,6 +221,23 @@ détermine la portée de cette validation. La mesure porte sur la commande de
 benchmark complète, shell et démarrage du programme compris, mais exclut le
 démarrage de l'adaptateur Python. Ce n'est pas automatiquement le temps d'un
 noyau CUDA seul. Référence et candidats partagent le contrat et la machine.
+
+Quatre champs facultatifs du contrat servent la fiabilité des mesures. Le
+formulaire de préparation les montre : la graine et la remesure dans la carte
+« Stratégie de recherche », la charge réservée et la compilation optimisée dans
+le contrat de vérification. `seed` fixe la graine de la campagne (entier de 0 à
+1 000 000 000, 23 par défaut) ; elle est gelée dans le lancement, ce qui permet
+de répéter une mission sous plusieurs graines. `search_remeasure` (entier de 0
+à 20, 3 par défaut) donne le nombre de paires neuves, entrelacées avec la
+référence, mesurées pour un essai de recherche qui annonce au moins le gain
+minimal ; sa récompense vient de cette remesure, et 0 la désactive.
+`holdout_benchmark_command` est une charge réservée : une commande qui lance le
+même exécutable sur une autre entrée, jamais chronométrée pendant la recherche.
+La confirmation finale la mesure, et un vainqueur qui y échoue ou y ralentit
+significativement n'est pas promu. `tuned_build_command` compile l'original
+avec des options plus fortes, par exemple `-O3 -march=native` ; la confirmation
+finale rapporte aussi le gain du vainqueur contre cette référence, sans changer
+la décision de promotion.
 
 Un projet à plusieurs modules peut conserver ses fichiers de configuration,
 ses bibliothèques intégrées et son système de compilation. Les dépendances

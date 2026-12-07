@@ -10,7 +10,8 @@ from hpc_forest.memory.contract import guided
 
 from .adaptive_budget import admission_deadline, forecast
 from .core import BudgetExhausted, ForestError, canonical
-from .forest import forest_plan, model_selected, pairwise_mother, research_roles
+from .forest import best_graft_mother, forest_plan, model_selected, pairwise_mother, research_roles
+from .independent_budget import graft_steps
 from .integration_contract import limits
 from .storage.sqlite import backup_database
 from .support.budgets import (
@@ -55,6 +56,14 @@ CREATE TABLE IF NOT EXISTS documents(
  id TEXT PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL, version TEXT NOT NULL,
  preconditions TEXT NOT NULL, text TEXT NOT NULL, sha256 TEXT NOT NULL, created REAL NOT NULL);
 """
+# The accounting of a set of slots; a WHERE clause may follow. The application runs the same
+# query on its read-only copy of a campaign.
+COSTS = (
+    "SELECT count(*) AS slots,coalesce(sum(tokens_used),0) AS tokens_used,"
+    "coalesce(sum(tokens_reserved),0) AS tokens_reserved,"
+    "coalesce(sum(CASE WHEN usage_known=0 THEN 1 ELSE 0 END),0) AS unknown_usage_calls,"
+    "coalesce(sum(CASE WHEN usage_known=2 THEN 1 ELSE 0 END),0) AS bounded_usage_calls,"
+    "coalesce(sum(CASE WHEN usage_known=1 THEN tokens_used ELSE 0 END),0) AS exact_tokens_used FROM slots")
 
 
 class Registry:
@@ -170,6 +179,10 @@ class Registry:
                 expected = f"{scope}merge:{count + 1}"
                 if purpose != expected:
                     raise ForestError("Pairwise integration reservations must follow their recorded sequence")
+            if phase == "postprocess" and best_graft_mother(c):
+                limit = graft_steps(c, len(research_roles(self)))["limit"]
+                if purpose != f"{scope}graft:{count + 1}":
+                    raise ForestError("Best-graft integration reservations must follow their recorded sequence")
             if phase == "postprocess" and guided(c):
                 bounds = limits(c, len(research_roles(self)))
                 limit = bounds["postprocess_slots"]
@@ -345,12 +358,4 @@ class Registry:
         if purpose_prefix is not None:
             filters.append("purpose LIKE ?")
             args.append(purpose_prefix + "%")
-        return self.one(
-            "SELECT count(*) AS slots,coalesce(sum(tokens_used),0) AS tokens_used,"
-            "coalesce(sum(tokens_reserved),0) AS tokens_reserved,"
-            "coalesce(sum(CASE WHEN usage_known=0 THEN 1 ELSE 0 END),0) AS unknown_usage_calls,"
-            "coalesce(sum(CASE WHEN usage_known=2 THEN 1 ELSE 0 END),0) AS bounded_usage_calls,"
-            "coalesce(sum(CASE WHEN usage_known=1 THEN tokens_used ELSE 0 END),0) AS exact_tokens_used FROM slots"
-            + (" WHERE " + " AND ".join(filters) if filters else ""),
-            args,
-        )
+        return self.one(COSTS + (" WHERE " + " AND ".join(filters) if filters else ""), args)

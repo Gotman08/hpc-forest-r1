@@ -9,6 +9,7 @@ import os
 import signal
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -91,6 +92,16 @@ class FileLock:
 
                 fcntl.flock(self.stream.fileno(), fcntl.LOCK_UN)
             self.stream.close()
+
+
+def target_lock_path(target_id: str) -> Path:
+    """The machine-wide lock of one measurement target.
+
+    Campaigns measuring the same target must meet on the same file, so this path
+    cannot follow the private TMPDIR of a job.
+    """
+    root = Path("/tmp") if os.name == "posix" else Path(tempfile.gettempdir())
+    return root / "hpc-forest-locks" / (digest(target_id) + ".lock")
 
 
 @dataclass
@@ -288,6 +299,8 @@ class Outcome:
     median_seconds: float | None = None
     output_sha256: str | None = None
     output_verification: str | None = None
+    # Protocol 2: screening and fresh samples of a promising search candidate.
+    search_remeasure: dict | None = None
 
 
 def local_target_id() -> str:

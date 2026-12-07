@@ -319,6 +319,8 @@ def test_controller_creates_one_tree_node_and_settles_all_inner_calls(tmp_path, 
     config["budget"].update(mission_tokens=2000, generation_seconds=AMPLE_SECONDS, max_workers=1,
                             wall_seconds=AMPLE_SECONDS)
     config["protocol"]["benchmark"] = ["{python}", "-c", "import time; time.sleep(.005)"]
+    # Reference and node time the same sleep: noise alone must not start a search remeasurement.
+    config["protocol"]["search_remeasure"] = 0
     monkeypatch.setattr("hpc_forest.controller.compiler_identity", lambda: {"fixture": "python-compiler"})
     create_workspace(root, config, source, trusted)
     with Controller(root) as controller:

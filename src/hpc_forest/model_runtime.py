@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 from . import dsh_romeo
@@ -29,15 +30,93 @@ def structured_output_args(model: str, schema_path: Path, *, tools_enabled: bool
     return [] if model == DSH_MODEL and tools_enabled else ["--output-schema", str(schema_path)]
 
 
-def validate_structured_output(model: str, data, schema: dict) -> None:
-    if model == DSH_MODEL:
-        from jsonschema import Draft202012Validator, ValidationError
+def _schema_types(schema: dict) -> set:
+    kind = schema.get("type")
+    return {kind} if isinstance(kind, str) else set(kind) if isinstance(kind, list) else set()
 
-        try:
-            Draft202012Validator(schema).validate(data)
-        except ValidationError as exc:
-            raise ValueError("Response violates the requested JSON schema at "
-                             + exc.json_path[:200] + " (" + str(exc.validator) + ")") from None
+
+# Every free-text field of a Forest schema allows at least this many characters.
+# Identifiers, memory queries and paths have smaller limits, and URLs or IDs are
+# array items, which are never cut.
+PROSE_MINIMUM_CHARACTERS = 500
+_EXACT_STRING_KEYWORDS = ("enum", "const", "pattern", "format", "contentEncoding", "contentMediaType")
+
+
+def _prose_limit(schema) -> int | None:
+    """The maxLength of a free-text property schema, else None."""
+    if not isinstance(schema, dict) or "string" not in _schema_types(schema):
+        return None
+    limit = schema.get("maxLength")
+    if type(limit) is not int or limit < PROSE_MINIMUM_CHARACTERS:
+        return None
+    if any(keyword in schema for keyword in _EXACT_STRING_KEYWORDS):
+        return None
+    return limit
+
+
+def _normalize(data, schema, path: str, notes: dict[str, list[str]]) -> None:
+    """Drop undeclared keys and shorten over-long free text, in place.
+
+    Only plain properties and array items are walked: inside anyOf, oneOf or
+    allOf nothing changes and the schema decides alone. Only an object property
+    is shortened, never an array item.
+    """
+    if not isinstance(schema, dict):
+        return
+    types = _schema_types(schema)
+    if isinstance(data, dict) and "object" in types:
+        properties = schema.get("properties")
+        if not isinstance(properties, dict):
+            return
+        if schema.get("additionalProperties") is False:
+            for key in [key for key in data if key not in properties]:
+                notes["undeclared_output_keys"].append(f"{path}.{key}"[:200])
+                del data[key]
+        for key, child in properties.items():
+            if key not in data:
+                continue
+            value, limit = data[key], _prose_limit(child)
+            if limit is not None and isinstance(value, str) and len(value) > limit:
+                notes["shortened_output_strings"].append(
+                    f"{f'{path}.{key}'[:200]}: {len(value)} > {limit}")
+                data[key] = value[:limit - 1] + "\u2026"
+            else:
+                _normalize(value, child, f"{path}.{key}", notes)
+    elif isinstance(data, list) and "array" in types:
+        for index, item in enumerate(data):
+            _normalize(item, schema.get("items"), f"{path}[{index}]", notes)
+
+
+def validate_structured_output(model: str, data, schema: dict, *,
+                               grammar: bool = True) -> dict[str, list[str]]:
+    """Check a DeepSeek answer against its schema; return what was normalized, for usage.
+
+    With tools enabled, DeepSeek answers without a decoding grammar (no
+    --output-schema), so nothing constrains its final JSON. On ROMEO (2026-12-07)
+    such turns added filler keys to complete answers: "extra": null,
+    "objective_note": null, "hypotheses_extra": "", "missing_information_extra_note":
+    "not used", "missing_information_duplicate_guard": "n/a". No consumer reads an
+    undeclared key, and strict schemas require every declared one, so those keys are
+    dropped. Nothing enforces maxLength either: in job 852181 Mother's assembly
+    decision was valid, but its rationale had 2,049 characters for a limit of 2,000
+    and the mission lost its final assembly. Free text over its limit is shortened to
+    the limit and ends with an ellipsis. Every other check stays: identifiers, paths,
+    queries, constrained strings and array items are never shortened. A turn decoded
+    under the grammar stays fully strict. The original bytes stay in agent-result.json.
+    """
+    if model != DSH_MODEL:
+        return {}
+    from jsonschema import Draft202012Validator, ValidationError
+
+    notes: dict[str, list[str]] = {"undeclared_output_keys": [], "shortened_output_strings": []}
+    if not grammar:
+        _normalize(data, schema, "$", notes)
+    try:
+        Draft202012Validator(schema).validate(data)
+    except ValidationError as exc:
+        raise ValueError("Response violates the requested JSON schema at "
+                         + exc.json_path[:200] + " (" + str(exc.validator) + ")") from None
+    return {key: values[:20] for key, values in notes.items() if values}
 
 
 def overrides(model: str, settings: dict | None = None) -> dict:
@@ -79,3 +158,44 @@ def authenticate(executable: str, settings: dict, *, dsh_settings: dict | None =
     return {"authentication": "ChatGPT + dsh-romeo" if hosted and has_dsh else
             "dsh-romeo API key" if has_dsh else "existing-local-ChatGPT",
             "model_weights_on_romeo": has_dsh, "weight_digest_available": False}
+
+
+def verify_hosted_session(executable: str, settings: dict, *, timeout: int = 300) -> dict:
+    """Make one tiny ChatGPT call before the allocation starts its search.
+
+    `codex login status` reads the stored login only. It still reports a ChatGPT
+    login after the refresh token has expired; every model call of the mission
+    then fails with HTTP 401. A short real turn detects that case at launch.
+    """
+    hosted = [item for item in generator_pool(settings) if item["model"] != DSH_MODEL]
+    if not hosted:
+        return {}
+    model = hosted[0]["model"]
+    with tempfile.TemporaryDirectory(prefix="forest-login-") as folder:
+        try:
+            result = subprocess.run(
+                [executable, "exec", "--sandbox", "read-only", "--color", "never", "-C", folder,
+                 "--ignore-user-config", "--skip-git-repo-check", "--ephemeral", "--json",
+                 "--model", model, "--config", 'model_reasoning_effort="low"',
+                 "--config", 'model_provider="openai"', "--config", 'forced_login_method="chatgpt"', "-"],
+                input="Reply with exactly OK.", capture_output=True, text=True, timeout=timeout,
+                env={**os.environ, **environment(model)})
+        except (OSError, subprocess.TimeoutExpired):
+            raise InfrastructureError("The ChatGPT session check did not finish; sign in again "
+                                      "with codex login if it persists") from None
+    if result.returncode or not _turn_completed(result.stdout):
+        expired = "refresh token" in (result.stdout + result.stderr).lower()
+        raise InfrastructureError("ChatGPT authentication is unavailable; sign in again with codex login"
+                                  + (" (the refresh token has expired)" if expired else ""))
+    return {"hosted_session": "verified"}
+
+
+def _turn_completed(events: str) -> bool:
+    for line in events.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "turn.completed":
+            return True
+    return False

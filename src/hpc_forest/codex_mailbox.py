@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import diagnostics_contract
 from .backends import NO_INTEGRATION_SOURCES, Generated, deadline_not_started
-from .codex_conversation import next_turn, verify_receipt
+from .codex_conversation import ASSEMBLY_META_ROLES, next_turn, verify_receipt
 from .core import CandidateRejected, InfrastructureError, Mission, atomic_json
 from .forest import persistent_mother
 from .integration_contract import selection_messages
@@ -45,6 +45,28 @@ _FILE_READ_RETRY_DELAYS = (0.02, 0.05, 0.1, 0.2) if os.name == "nt" else ()
 # Historical budgeted campaigns used this accounting reservation. New requests
 # have no application ceiling and never present this estimate as a real bound.
 TOKEN_CEILING = NATIVE_TOKEN_CEILING
+# DeepSeek can end its final message with the closing tags of its own tool-call
+# template (observed on ROMEO: "</｜DSML｜ parameter>", "</｜DSML｜ invoke>",
+# "</｜DSML｜ calls>"). They are template residue, not content.
+_DSML_CLOSERS = re.compile(
+    r"(?:\s*</[｜|]DSML[｜|]\s*(?:parameter|invoke|function_calls|tool_calls|calls)\s*>)+\s*\Z")
+# DeepSeek can also abandon a last member: a comma and a lone opening quote just
+# before the final brace (ROMEO, job 852120: a complete Mother investigation that
+# ended in `decision.","}`). A member without a name holds no content.
+_ABANDONED_MEMBER = re.compile(r',\s*"\s*\}\s*\Z')
+
+
+def _without_end_residue(text: str) -> list[str]:
+    """DeepSeek's answer without its end residue, least changed first; empty when there is none."""
+    closers = _DSML_CLOSERS.search(text)
+    body = text[:closers.start()] if closers is not None else text
+    if not body.strip():
+        return []
+    candidates = [body] if body != text else []
+    abandoned = _ABANDONED_MEMBER.search(body)
+    if abandoned is not None:
+        candidates.append(body[:abandoned.start()] + "}")
+    return candidates
 
 
 def unavailable_usage(request: dict) -> dict:
@@ -98,10 +120,31 @@ def bounded_json(path: Path, maximum: int = MAX_RESPONSE_BYTES, *, allow_json_fe
             raise
         # Keep the complete response and its original bytes as evidence. Accept
         # only a single enclosing JSON block, never prose or extracted fragments.
-        fenced = re.fullmatch(r"```json[ \t]*\r?\n([\s\S]*)\r?\n```", raw.decode("utf-8").strip())
-        if fenced is None:
-            raise
-        data = json.loads(fenced.group(1))
+        text = raw.decode("utf-8").strip()
+        # DeepSeek can leave raw newlines inside JSON strings (ROMEO, job 852103:
+        # "remarks.<LF><LF>DERIVED COSTS"). strict=False admits control characters
+        # inside strings only; the structure stays fully checked.
+        try:
+            data = json.loads(text, strict=False)
+        except json.JSONDecodeError:
+            fenced = re.fullmatch(r"```json[ \t]*\r?\n([\s\S]*)\r?\n```", text)
+            if fenced is not None:
+                data = json.loads(fenced.group(1), strict=False)
+            else:
+                # Only residue at the very end is dropped: tool-template closers,
+                # then an abandoned last member. What remains must still be one
+                # whole JSON document.
+                candidates = _without_end_residue(text)
+                if not candidates:
+                    raise
+                for candidate in candidates[:-1]:
+                    try:
+                        data = json.loads(candidate, strict=False)
+                        break
+                    except json.JSONDecodeError:
+                        continue
+                else:
+                    data = json.loads(candidates[-1], strict=False)
     if not isinstance(data, dict):
         raise InfrastructureError("Mailbox JSON must be an object")
     return data
@@ -188,6 +231,21 @@ def make_request(mission: Mission, context: dict, config: dict) -> dict:
                 "The controller measures each intermediate result and preserves the better input "
                 "when that result regresses. Continue in this same conversation; its history is "
                 "managed by the native Codex CLI, including automatic compaction. "
+                "Do not attempt to compact, restart or replace your conversation yourself."
+            )
+        if context.get("integration_graft"):
+            request["messages"][0]["content"] += (
+                " This is one step of a greedy improvement of the fastest correct measured program. "
+                "Your current source is exactly integration_graft.base; the supplied sources hold its "
+                "complete files and those of integration_graft.candidate. Make a targeted change of "
+                "this base that integrates only that one candidate program or idea, adapting its "
+                "transformations, and keep the rest of the base unless the integration requires a "
+                "change. Without a candidate, make one targeted improvement of the base itself. "
+                "The controller measures the result as a new program and keeps it as the next base "
+                "only when it is correct and a fresh interleaved measurement against this base bounds "
+                "its gain as integration_graft.acceptance states; otherwise the base stays unchanged. "
+                "Prefer one change whose gain can exceed measurement noise. Continue in this same conversation; its history "
+                "is managed by the native Codex CLI, including automatic compaction. "
                 "Do not attempt to compact, restart or replace your conversation yourself."
             )
     return request
@@ -346,7 +404,7 @@ class CodexMailboxBackend:
             generated.infrastructure_error = True
         rejected_assembly = (
             generated.error and not generated.infrastructure_error
-            and request.get("meta_role") == "mother-final-assembly"
+            and request.get("meta_role") in ASSEMBLY_META_ROLES
             and request.get("conversation", {}).get("phase") == "assembly"
             and response.get("data") is None
             and response.get("rejection") == {"reason": "invalid_structured_output"}

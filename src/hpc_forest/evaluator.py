@@ -12,11 +12,11 @@ import socket
 import statistics
 import sys
 import tarfile
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import source_guard
 from .contracts import compare_bytes
 from .core import (
     BudgetExhausted,
@@ -30,6 +30,7 @@ from .core import (
     expand_command,
     file_digest,
     run_process,
+    target_lock_path,
     verify_protected,
 )
 from .execution_validation import (
@@ -41,6 +42,7 @@ from .execution_validation import (
     requirements,
 )
 from .gitops import ensure_clean, git, worktree_changed
+from .remeasure import FreshSeries, holdout_workloads, tuned_build
 from .storage.files import atomic_bytes
 from .support.budgets import expired, time_left
 from .support.protocol import v2
@@ -140,7 +142,7 @@ def _summarize_rusage(samples: list[dict[str, float | int]]) -> dict[str, float 
     }
 
 
-class Evaluator:
+class Evaluator(FreshSeries):
     def __init__(self, root: Path, config: dict, manifest: dict, protocol_id: str, deadline: float | None):
         self.root, self.config = root, config
         self.protocol = config["protocol"]
@@ -149,11 +151,10 @@ class Evaluator:
         # Protocol 2: confirmation seeds drawn per confirmation, unknown beforehand.
         self.confirmation_environment = None
         # Same target string across campaigns -> same exclusive OS lock.
-        self.lock_path = (
-            Path(tempfile.gettempdir())
-            / "hpc-forest-locks"
-            / (digest(config["target_id"]) + ".lock")
-        )
+        self.lock_path = target_lock_path(config["target_id"])
+        # None for a campaign created before the source guard: historical semantics.
+        self.guard = source_guard.settings(config)
+        self._guard_profiles = {}
 
     def _timeout(self, build=False) -> float:
         limit = self.protocol["build_timeout_seconds" if build else "timeout_seconds"]
@@ -169,11 +170,11 @@ class Evaluator:
             "phase": phase,
         }
 
-    def _run(self, name, variables, log, build=False, stderr_log=None, env=None):
+    def _run(self, name, variables, log, build=False, stderr_log=None, env=None, prefix=()):
         limit = float(self.protocol["build_timeout_seconds" if build else "timeout_seconds"])
         remaining = time_left(self.deadline, limit)
         result = run_process(
-            expand_command(self.protocol[name], **variables),
+            [*prefix, *expand_command(self.command(name), **variables)],
             self._cwd(variables, build),
             log,
             min(limit, remaining),
@@ -214,17 +215,19 @@ class Evaluator:
             self.last_wall_times["work_seconds"] = time.monotonic() - started
             lock.__exit__(None, None, None)
 
-    def _build(self, experiment: str, epoch: int, worktree: Path, commit: str, phase: str):
+    def _build(self, experiment: str, epoch: int, worktree: Path, commit: str, phase: str,
+               folder: str | None = None):
         verify_protected(self.root / "trusted", self.manifest)
         ensure_clean(worktree, commit)
+        repository = worktree  # The Git worktree; protocol 2 then builds from an export.
         tree_hash = git(worktree, "rev-parse", "HEAD^{tree}")
         cache_key = evaluation_cache_key(tree_hash, self.protocol_id, epoch)
         outcome = Outcome("pending", commit=commit, tree_hash=tree_hash, cache_key=cache_key)
-        history = self.root / "logs" / f"e{epoch}" / experiment / phase
+        history = self.root / "logs" / f"e{epoch}" / experiment / (folder or phase)
         attempt = f"attempt-{len(list(history.glob('attempt-*'))) + 1:03d}"
         logs = history / attempt
         logs.mkdir(parents=True, exist_ok=False)
-        build = self.root / "builds" / f"e{epoch}" / experiment / phase / attempt
+        build = self.root / "builds" / f"e{epoch}" / experiment / (folder or phase) / attempt
         build.mkdir(parents=True, exist_ok=True)
         if v2(self.config):
             # Protocol 2 builds and runs an export of the exact commit: files that
@@ -232,6 +235,9 @@ class Evaluator:
             worktree = export_commit(worktree, commit, build / "source")
         variables = self._variables(worktree, build, phase)
         variables["_baseline_reference"] = experiment == baseline_experiment(epoch)
+        variables["_epoch_builds"] = str(self.root / "builds" / f"e{epoch}")
+        if self._guard_sources(outcome, variables, logs, repository, commit):
+            return outcome, variables, logs
         built = self._run("build", variables, logs / "build.log", build=True)
         outcome.logs.append(built.log)
         if built.returncode == 70:
@@ -249,8 +255,90 @@ class Evaluator:
         outcome.binary_sha256 = file_digest(Path(variables["binary"]))
         return outcome, variables, logs
 
+    def _guard_reference(self, repository: Path, commit: str) -> tuple[list[str], dict]:
+        """Rule hits of the imported original: the root commits of the campaign repository.
+
+        A development probe repository has its own root, so the campaign repository is
+        preferred whenever it exists.
+        """
+        campaign = self.root / "repo"
+        if (campaign / ".git").exists():
+            repository, commit = campaign, "HEAD"
+        roots = source_guard.root_commits(repository, commit)
+        key = (str(repository), tuple(roots))
+        if key not in self._guard_profiles:
+            sources = source_guard.reference_sources(repository, roots)
+            rules = source_guard.active_rules(self.guard)
+            self._guard_profiles[key] = (roots, source_guard.profile(rules, sources))
+        return self._guard_profiles[key]
+
+    def _guard_sources(self, outcome: Outcome, variables: dict, logs: Path,
+                       repository: Path, commit: str) -> bool:
+        """Read the candidate's sources before compiling them; True when rejected."""
+        if self.guard is None or variables["_baseline_reference"]:
+            return False
+        roots, reference = self._guard_reference(repository, commit)
+        candidate = source_guard.directory_sources(Path(variables["worktree"]))
+        report = source_guard.inspect(self.guard, candidate, reference, roots)
+        destination = logs / "source-guard.json"
+        atomic_json(destination, report)
+        if report["status"] == "passed":
+            return False
+        outcome.status, outcome.correct, outcome.score = "contract_violation", False, 0.0
+        outcome.reason = source_guard.summary(report)
+        # First log: the development harness shows its first logs to the model.
+        outcome.logs.append(str(destination))
+        return True
+
+    def _memory_observed(self, variables: dict) -> bool:
+        return (self.guard is not None and self.guard["memory_ratio"] is not None
+                and os.name == "posix" and hasattr(os, "wait4"))
+
+    def _warmup(self, variables: dict, logs: Path, index: int):
+        """The first warmup also records the peak memory; warmups are never samples."""
+        if index == 0 and self._memory_observed(variables):
+            prefix = source_guard.peak_memory_prefix(sys.executable, logs / "peak-memory.json")
+            return self._run("benchmark", variables, logs / f"warmup-{index}.log", prefix=prefix)
+        return self._run("benchmark", variables, logs / f"warmup-{index}.log")
+
+    def _guard_memory(self, outcome: Outcome, variables: dict, logs: Path) -> None:
+        if not self._memory_observed(variables) or not (logs / "peak-memory.json").is_file():
+            return
+        observed = source_guard.read_peak(logs / "peak-memory.json")
+        reference_path = Path(variables["_epoch_builds"]) / "memory-reference.json"
+        if variables["_baseline_reference"]:
+            if observed is not None:
+                atomic_json(reference_path, {"schema": "forest-memory-reference-v1", "max_rss_kib": observed,
+                                             "phase": variables["phase"]})
+            return
+        reference = source_guard.read_peak(reference_path)
+        verdict = source_guard.memory_verdict(self.guard, observed, reference)
+        destination = logs / "memory-guard.json"
+        atomic_json(destination, verdict)
+        if verdict["status"] == "exceeded":
+            outcome.status, outcome.correct, outcome.score = "contract_violation", False, 0.0
+            outcome.reason = verdict["reason"]
+            outcome.logs.append(str(destination))
+
+    def _guard_floor(self, item) -> None:
+        """No timed run can beat the configured physical floor (roofline)."""
+        floor = source_guard.floor_seconds(self.guard)
+        outcome, variables, _ = item
+        if floor is None or outcome.correct is not True or not outcome.times:
+            return
+        fastest = min(outcome.times)
+        if fastest >= floor:
+            return
+        if variables.get("_baseline_reference"):
+            raise InfrastructureError(
+                f"The original program ran in {fastest:.6g} s, below the configured physical floor "
+                f"{floor:.6g} s: the floor is wrong")
+        self._candidate_fault(item, "contract_violation",
+                              f"A timed run took {fastest:.6g} s, below the physical floor {floor:.6g} s: "
+                              "the program cannot have done the required work")
+
     def _check(self, outcome: Outcome, variables: dict, logs: Path, *, warmups: bool = True):
-        if outcome.status in {"build_failed", "cancelled_budget"}:
+        if outcome.status in {"build_failed", "cancelled_budget", "contract_violation"}:
             return outcome, variables, logs
         checked = self._run("check", variables, logs / "correctness.log",
                             env=self.confirmation_environment if variables["phase"] == "confirmation" else None)
@@ -284,7 +372,7 @@ class Evaluator:
         if outcome.correct is not True:
             return outcome, variables, logs
         for i in range(self.protocol["warmups"] if warmups else 0):
-            result = self._run("benchmark", variables, logs / f"warmup-{i}.log")
+            result = self._warmup(variables, logs, i)
             outcome.logs.append(result.log)
             if getattr(result, "budget_shortened", False):
                 outcome.status, outcome.correct, outcome.score = "cancelled_budget", None, None
@@ -293,6 +381,7 @@ class Evaluator:
             if result.returncode or result.timed_out:
                 outcome.status, outcome.correct, outcome.score = "runtime_failed", False, 0.0
                 return outcome, variables, logs
+        self._guard_memory(outcome, variables, logs)
         return outcome, variables, logs
 
     def _execution_check(self, outcome: Outcome, variables: dict, logs: Path):
@@ -343,8 +432,8 @@ class Evaluator:
         outcome.logs.append(str(destination))
 
     def _prepare(self, experiment: str, epoch: int, worktree: Path, commit: str, phase: str,
-                 *, warmups: bool = True):
-        outcome, variables, logs = self._build(experiment, epoch, worktree, commit, phase)
+                 *, warmups: bool = True, folder: str | None = None):
+        outcome, variables, logs = self._build(experiment, epoch, worktree, commit, phase, folder)
         return self._check(outcome, variables, logs, warmups=warmups)
 
     # True when the benchmark command is a protected runner rather than the candidate.
@@ -409,7 +498,8 @@ class Evaluator:
         """Keep a timed run's output for comparison, or check it with the contracted verifier."""
         outcome, variables, logs = item
         stdout = logs / f"sample-{index}.log"
-        verify = self.protocol.get("benchmark_verify")
+        # The contracted verifier knows only the measured workload, not a holdout one.
+        verify = self.protocol.get("benchmark_verify") if self.workload is None else None
         if verify:
             checked = run_process(expand_command(verify, **variables, output=str(stdout)), self._cwd(variables),
                                   logs / f"verify-{index}.log", self._timeout(), self.protocol["environment"])
@@ -509,8 +599,9 @@ class Evaluator:
 
     def evaluate(
         self, experiment: str, epoch: int, worktree: Path, commit: str, baseline: float | None,
-        *, reference_output: str | None = None,
+        *, reference_output: str | None = None, reference: dict | None = None,
     ) -> Outcome:
+        """Screen a candidate; reference names the epoch reference for a search remeasurement."""
         with self._target():
             try:
                 item = self._prepare(experiment, epoch, worktree, commit, "search")
@@ -518,7 +609,11 @@ class Evaluator:
                     if item[0].correct is not True:
                         break
                     self._sample(item, i)
+                t0 = baseline
+                if reference is not None and self.promising(item[0], baseline):
+                    t0 = self.search_remeasure(item, experiment, epoch, baseline, reference)
                 self._record_rusage(item)
+                self._guard_floor(item)
                 if v2(self.config):
                     self._settle_search_outputs(item, epoch, reference_output)
                     if worktree_changed(worktree, commit):
@@ -526,7 +621,7 @@ class Evaluator:
                                               "The candidate modified its source tree during evaluation")
                 else:
                     ensure_clean(worktree, commit)
-                return self._finalize(item[0], baseline)
+                return self._finalize(item[0], t0)
             finally:
                 verify_protected(self.root / "trusted", self.manifest)
 
@@ -636,6 +731,8 @@ class Evaluator:
                     for key, item in items.items():
                         if key != reference_id:
                             self._verify_outputs(item, expected)
+                for item in items.values():
+                    self._guard_floor(item)
                 reference = items[reference_id][0] if reference_id in items else None
                 t0 = None
                 if reference and reference.times:
@@ -656,36 +753,50 @@ class Evaluator:
         finally:
             self.confirmation_environment = None
 
-    def remeasure(self, reference: dict, winner: dict, epoch: int) -> dict:
+    def remeasure(self, reference: dict, winner: dict, epoch: int, *, phase: str = "confirmation",
+                  seed: int | None = None) -> dict:
         """Protocol 2: a fresh interleaved series of the provisional winner and its reference.
 
         The confirmation picked the winner on its own samples; new samples remove that
-        selection bias before the gain and its confidence bound are computed.
+        selection bias before the gain and its confidence bound are computed. A graft of
+        best-graft-v1 passes the same test against its base, in its own phase ("graft").
         """
         with self._target(), self._hidden_confirmation():
             try:
-                items = {c["id"]: self._prepare(c["id"], epoch, Path(c["worktree"]), c["commit"], "confirmation")
+                items = {c["id"]: self._prepare(c["id"], epoch, Path(c["worktree"]), c["commit"], phase)
                          for c in (reference, winner)}
-                rng = random.Random(self.config["seed"] + epoch + 1)
+                rng = random.Random(self.config["seed"] + epoch + 1 if seed is None else seed)
                 for repeat in range(self.protocol["confirmation_repetitions"]):
                     order = list(items)
                     rng.shuffle(order)
                     for key in order:
                         if items[key][0].correct is True:
                             self._sample(items[key], repeat)
+                # Holdouts and the tuned reference judge a final promotion against the contracted
+                # reference only, not a series against another base program.
+                measured = (reference.get("baseline") is True and items[winner["id"]][0].correct is True
+                            and items[reference["id"]][0].correct is True)
+                holdouts = (self.holdout_series(items, reference["id"], winner["id"], epoch)
+                            if holdout_workloads(self.config) and measured else None)
+                tuned = (self.tuned_series(items, reference, winner["id"], epoch)
+                         if tuned_build(self.config) and measured else None)
                 ensure_clean(Path(reference["worktree"]), reference["commit"])
                 if worktree_changed(Path(winner["worktree"]), winner["commit"]):
                     self._candidate_fault(items[winner["id"]], "contract_violation",
                                           "The candidate modified its source tree during the fresh measurement")
                 if not self.protocol.get("benchmark_verify"):
                     self._verify_outputs(items[winner["id"]], self._reference_output(items[reference["id"]]))
+                for item in items.values():
+                    self._guard_floor(item)
                 base, best = items[reference["id"]][0], items[winner["id"]][0]
                 if base.correct is not True or not base.times:
                     raise InfrastructureError("The reference failed its fresh measurement")
                 return {"reference_times": list(base.times),
                         "winner_times": list(best.times) if best.correct is True else [],
                         "winner_status": best.status, "winner_reason": best.reason,
-                        "output_verification": best.output_verification}
+                        "output_verification": best.output_verification,
+                        **({"holdouts": holdouts} if holdout_workloads(self.config) else {}),
+                        **({"tuned_reference": tuned} if tuned_build(self.config) else {})}
             finally:
                 verify_protected(self.root / "trusted", self.manifest)
 
@@ -703,7 +814,7 @@ class ProjectEvaluator(Evaluator):
 
     def _sample_output(self, item, index):
         # The protected runner keeps the program's own output of the last timed run.
-        path = Path(item[1]["build"]) / "benchmark-run.log"
+        path = Path(item[1]["build"]) / ("benchmark-run.log" if self.workload is None else "holdout-run.log")
         if not path.is_file() or path.stat().st_size > MAX_VERIFIED_OUTPUT:
             return None
         return path.read_bytes()

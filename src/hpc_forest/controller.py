@@ -15,7 +15,7 @@ from hpc_forest.memory.store import sync_memory
 from hpc_forest.search import Search
 from hpc_forest.search.binary import SearchExhausted, enabled
 
-from . import active_forest, forest_scheduler
+from . import active_forest, forest_scheduler, source_guard
 from .active_reporting import summary as active_summary
 from .active_settings import enabled as active_enabled
 from .active_state import context as active_context
@@ -28,7 +28,7 @@ from .adaptive_budget import (
     record_timing,
 )
 from .backends import DEADLINE_NOT_STARTED, CodexBackend, RecipeBackend
-from .completion import finalize
+from .completion import finalize, unkept_grafts
 from .config import load_config, validate
 from .control_versions import contracts as control_contracts
 from .control_versions import verify as verify_control_contracts
@@ -53,6 +53,7 @@ from .evolution_archive import attach as attach_diversity
 from .evolution_archive import record as record_diversity
 from .forest import (
     assignment,
+    best_graft_mother,
     forest_plan,
     model_selected,
     pairwise_mother,
@@ -67,6 +68,7 @@ from .node_harness import wrap_backend
 from .observations import measured_observations
 from .ollama_backend import OllamaBackend, resolve_model
 from .registry import Registry
+from .remeasure import holdout_verdict, search_pairs
 from .submission import resolve_submission, validate_launch, validate_submission
 from .support.budgets import (
     FINISH_STARTED,
@@ -82,6 +84,7 @@ from .support.budgets import (
     unlimited_tokens,
 )
 from .support.gains import gain, gain_lower_bound
+from .support.protocol import reference_seconds
 from .support.protocol import v2 as v2_protocol
 from .support.sources import committed_source_snapshot
 from .toolchain import compiler_identity
@@ -97,11 +100,6 @@ RESULT_SCHEMA = {
     },
     "required": ["hypothesis", "transformations", "sources_kept", "notes"],
 }
-
-
-def reference_seconds(outcome: dict) -> float:
-    """Protocol 2 measures against the reference median; protocol 1 against its mean."""
-    return outcome.get("median_seconds") or outcome["mean_seconds"]
 
 
 def select_confirmed_program(valid: list[dict], baseline_id: str, config: dict):
@@ -404,7 +402,9 @@ class Controller:
     def _context(self, mission: Mission, sources: list[dict]) -> dict:
         sync_memory(self.db, self.root)
         annotations = []
-        pairwise = pairwise_mother(self.config) and mission.budget_phase == "postprocess"
+        # Pairwise and best-graft steps show their inputs as complete committed files.
+        pairwise = ((pairwise_mother(self.config) or best_graft_mother(self.config))
+                    and mission.budget_phase == "postprocess")
         detailed = None
         if not pairwise and adaptive(self.config) and len(sources) > 24:
             # Keep every source identity/measurement. Repeatable long campaigns
@@ -469,6 +469,10 @@ class Controller:
                 if mission.budget_phase == "postprocess" else
                 self.config["budget"]["tokens"] - self.db.costs("search")["tokens_used"]),
         }
+        guard = source_guard.settings(self.config)
+        if guard is not None:
+            # The controller enforces these rules; models learn them before proposing code.
+            context["evaluation_guard"] = source_guard.describe(guard)
         target_description = self.config.get("forest", {}).get("target_description")
         if target_description:
             context["optimization_target_as_data"] = target_description
@@ -586,6 +590,7 @@ class Controller:
                     commit,
                     reference_seconds(baseline),
                     reference_output=baseline.get("output_sha256"),
+                    reference=self._search_reference(mission.epoch),
                 )
                 record_evaluation_timing(self.db, mission.role, self.evaluator)
                 return outcome
@@ -597,6 +602,18 @@ class Controller:
                 if attempt == retries:
                     return Outcome("infrastructure_error", commit=commit, reason=str(exc))
         raise AssertionError("unreachable")
+
+    def _search_reference(self, epoch_id: int) -> dict | None:
+        """The unchanged epoch reference that a search remeasurement interleaves."""
+        if not search_pairs(self.config):
+            return None
+        commit = self.db.one("SELECT base_commit FROM epochs WHERE id=?", (epoch_id,))["base_commit"]
+        path = self.root / "repo"
+        if git(path, "rev-parse", "HEAD") != commit:
+            path = self.root / "worktrees" / f"baseline-e{epoch_id}"
+            if not path.exists():
+                make_worktree(self.root / "repo", path, f"baseline/e{epoch_id}", commit)
+        return {"experiment": baseline_experiment(epoch_id), "worktree": str(path), "commit": commit}
 
     def _complete_generation(self, mission, slot, generated, baseline) -> str | None:
         """Settle one admitted node once, for search or final integration."""
@@ -831,9 +848,12 @@ class Controller:
             if candidates is None:
                 candidates = [{"id": baseline_id, "commit": epoch["base_commit"], "baseline": True}]
                 seen = {epoch["base_commit"]}
+                # A graft that the paired remeasure did not keep is not a finalist.
+                unkept = unkept_grafts(self.db, epoch["id"])
                 for candidate in self.db.archive(epoch["id"]):
                     if (
                         candidate["commit"] not in seen
+                        and candidate["id"] not in unkept
                         and len(candidates) < self.config["budget"]["confirmation_slots"]
                     ):
                         candidates.append(
@@ -986,6 +1006,13 @@ class Controller:
                 raise ForestError("The parallel winner failed its fresh measurement; nothing can be promoted")
             return reference, 0.0, record
         if record["lower_bound"] < self.config["minimum_gain"] and not strict_parallel(self.config):
+            return reference, 0.0, record
+        failed, slower = holdout_verdict(record)
+        if failed:
+            if strict_parallel(self.config):
+                raise ForestError("The parallel winner failed a holdout workload; nothing can be promoted")
+            return reference, 0.0, record
+        if slower and not strict_parallel(self.config):
             return reference, 0.0, record
         return winner, record["gain"], record
 

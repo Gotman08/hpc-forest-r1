@@ -2,6 +2,7 @@
 import pytest
 from test_reserve_forecast import recorded_search
 
+from hpc_forest import independent_budget
 from hpc_forest.adaptive_budget import forecast, record_timing
 
 
@@ -59,6 +60,41 @@ def test_fusion_generation_and_exclusive_work_exclude_prior_queue_waits(db):
     decision = forecast(db)
     assert decision["final_g_seconds"] == 100
     assert decision["integration_seconds"] == 300
+
+
+def test_romeo_852170_forecasts_a_final_g_turn_from_measured_code_turns(db, monkeypatch):
+    """Recorded medians of ROMEO job 852170 (DeepSeek, 30 min); its G turns took 1160 and 170 s."""
+    independent(db, count=5)
+    for role, seconds in [("T1", 243.2), ("T2", 118.0), ("T3", 319.4), ("T4", 446.5), ("T5", 156.9)]:
+        record_timing(db, "generation:" + role, seconds)
+        record_timing(db, "evaluation_work:" + role, 4.5)
+    initial = forecast(db)
+    # Without a G sample, the research generations of the same model bound a final G turn.
+    assert initial["integration_estimate_source"] == "generation:research+exclusive_evaluation"
+    assert initial["final_g_seconds"] == pytest.approx(243.2 + 4.5)
+    # An intermediate integration of the search is the closest sample of a fusion turn.
+    plan = db.get("forest_plan:1")["children"]
+    monkeypatch.setattr(independent_budget, "children", lambda db, epoch: [
+        *plan, {"role": "Gm1", "kind": "intermediate_integration"}])
+    record_timing(db, "generation:Gm1", 302.4)
+    fusion = forecast(db)
+    assert fusion["integration_estimate_source"] == "generation:Gm+exclusive_evaluation"
+    assert fusion["final_g_seconds"] == pytest.approx(302.4 + 4.5)
+    assert fusion["reserve_seconds"] > initial["reserve_seconds"]
+    # A measured final G turn always wins.
+    record_timing(db, "generation:G", 170.2)
+    record_timing(db, "evaluation_work:G", 4.0)
+    assert forecast(db)["final_g_seconds"] == pytest.approx(174.2)
+
+
+def test_fast_research_generations_never_lower_the_initial_g_guess(db):
+    independent(db)
+    for role in ["T1", "T2", "T3", "T4"]:
+        record_timing(db, "generation:" + role, 40)
+        record_timing(db, "evaluation_work:" + role, 5)
+    decision = forecast(db)
+    assert decision["integration_estimate_source"] == "initial_model_seconds+exclusive_evaluation"
+    assert decision["final_g_seconds"] == 120 + 5
 
 
 @pytest.mark.parametrize("duration", [1800, 7200, 18000, 86400])

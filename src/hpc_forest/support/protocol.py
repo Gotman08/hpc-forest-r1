@@ -17,3 +17,8 @@ def version(config: dict) -> int:
 
 def v2(config: dict) -> bool:
     return version(config) >= 2
+
+
+def reference_seconds(outcome: dict) -> float:
+    """Protocol 2 measures against the reference median; protocol 1 against its mean."""
+    return outcome.get("median_seconds") or outcome["mean_seconds"]

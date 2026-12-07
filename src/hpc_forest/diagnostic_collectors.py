@@ -64,6 +64,21 @@ COLLECTORS = {
         "Native CUBE/OTF2 units; distinguish wait-state attribution from causation",
         "Requires a compatible instrumented MPI build and existing allocation; never submits another job.",
         "https://www.scalasca.org/software/scalasca-2.x/documentation.html"),
+    "maqao-lprof": Collector(("maqao",), ("Linux",),
+        "Sampled functions and loops of the local process tree, with MAQAO loop IDs",
+        "Native LProf units: sample counts, time percentages and seconds as printed by MAQAO",
+        "Sampling resolution and debug symbols limit attribution. Loop IDs feed maqao-cqa on the same binary. MPI launchers are not adapted.",
+        "https://www.maqao.org/documentation.html"),
+    "maqao-cqa": Collector(("maqao",), ("Linux",),
+        "Static code quality analysis of loops or function bodies in the diagnostic binary",
+        "Static cycle estimates per iteration, vectorization ratios and bottleneck hints from the CPU model",
+        "No execution: estimates assume L1 hits and the modeled microarchitecture. Not a timing.",
+        "https://www.maqao.org/documentation.html"),
+    "maqao-oneview": Collector(("maqao",), ("Linux",),
+        "ONE View level 1 report: LProf profile, CQA of hot loops and global metrics",
+        "Native ONE View text report units; percentages use MAQAO's denominators",
+        "Runs the workload under LProf; requires a direct executable workload. CQA estimates are static. MPI launchers are not adapted.",
+        "https://www.maqao.org/documentation.html"),
 }
 
 PROBES = {
@@ -71,7 +86,7 @@ PROBES = {
     "hpcprof": ("--version",), "nsys": ("--version",), "ncu": ("--version",),
     "objdump": ("--version",), "scorep": ("--version",), "scorep-info": ("config-summary",),
     "cuobjdump": ("--version",), "nvdisasm": ("--version",),
-    "scalasca": ("--version",), "nvidia-smi": ("--query-gpu=name,driver_version,compute_cap", "--format=csv"),
+    "scalasca": ("--version",), "maqao": ("--version",), "nvidia-smi": ("--query-gpu=name,driver_version,compute_cap", "--format=csv"),
 }
 DETAIL_PROBES = {
     "perf": ("list", "--raw-dump"), "hpcrun": ("-L",),
@@ -87,7 +102,8 @@ def options_for(collector, options):
     keys = {"perf-stat": {"events"}, "perf-record": {"event", "frequency", "symbol"},
             "hpctoolkit": {"events", "trace"}, "nsys": {"trace"},
             "ncu": {"kernel", "metrics", "launch_count", "launch_skip"},
-            "scorep": {"trace"}, "scalasca": set()}.get(collector, set())
+            "scorep": {"trace"}, "scalasca": set(), "maqao-cqa": {"function", "loops"},
+            "maqao-lprof": set(), "maqao-oneview": set()}.get(collector, set())
     if not isinstance(options, dict) or set(options) - keys:
         raise ValueError("Unknown collector options")
     for key in {"events", "metrics"} & options.keys():
@@ -99,6 +115,15 @@ def options_for(collector, options):
         if (not isinstance(options[key], str) or not 1 <= len(options[key]) <= 240
                 or options[key].startswith("-") or any(ord(c) < 32 for c in options[key])):
             raise ValueError("Invalid collector filter")
+    if "function" in options and (not isinstance(options["function"], str)
+            or not re.fullmatch(r"[A-Za-z0-9_.*+?^$()\[\]|:<>~-]{1,200}", options["function"])
+            or options["function"].startswith("-")):
+        raise ValueError("Invalid MAQAO function pattern")
+    if "loops" in options and (not isinstance(options["loops"], list) or not 1 <= len(options["loops"]) <= 32
+                               or any(type(n) is not int or not 0 <= n <= 10**7 for n in options["loops"])):
+        raise ValueError("Invalid MAQAO loop IDs")
+    if {"function", "loops"} <= options.keys():
+        raise ValueError("Choose MAQAO loops or a function pattern, not both")
     for key, lo, hi in (("frequency", 1, 1000), ("launch_count", 1, 20), ("launch_skip", 0, 100000)):
         if key in options and (type(options[key]) is not int or not lo <= options[key] <= hi):
             raise ValueError("Invalid collector limit")
@@ -230,8 +255,39 @@ def collect(collector, options, workload, binary, output, run, tools):
             command("scalasca", ["scalasca", "-analyze", "-t", "-e", output / "scorep-measurement", *app], env=env)
         else:
             command("scorep-measurement", app, env=env)
+    elif collector.startswith("maqao-"):
+        maqao(collector, options, app, binary, output, command)
     elif collector != "compiler":
         raise ValueError("Collector has no implementation")
+
+
+def maqao(collector, options, app, binary, output, command):
+    """MAQAO adapters: LProf, CQA and ONE View on the diagnostic binary.
+
+    Text reports go to the preserved logs. MPI launchers need a dedicated
+    adapter (--mpi-command), so they are refused rather than guessed.
+    """
+    if collector != "maqao-cqa":
+        launcher, _ = launch_parts(app)
+        if launcher:
+            raise ValueError("MAQAO MPI profiling requires an explicit workload adapter")
+    if collector == "maqao-lprof":
+        experiment = output / "maqao-lprof"
+        command("maqao-lprof", ["maqao", "lprof", "-xp=" + str(experiment), "--", *app])
+        command("maqao-lprof-functions", ["maqao", "lprof", "-xp=" + str(experiment), "-df"])
+        command("maqao-lprof-loops", ["maqao", "lprof", "-xp=" + str(experiment), "-dl"])
+    elif collector == "maqao-cqa":
+        if options.get("loops"):
+            selection = "-loop=" + ",".join(map(str, options["loops"]))
+        else:
+            selection = "-fct-loops=" + options.get("function", ".*")
+        command("maqao-cqa", ["maqao", "cqa", binary, selection])
+    else:
+        # ONE View analyses the first command word: a wrapper would profile the wrong binary.
+        if Path(app[0]).resolve() != Path(binary).resolve():
+            raise ValueError("MAQAO ONE View requires the diagnostic binary as the direct workload; use maqao-lprof")
+        command("maqao-oneview", ["maqao", "oneview", "-R1", "--output-format=text",
+                                  "-xp=" + str(output / "maqao-oneview"), "--", *app])
 
 
 def perf_counters(path):

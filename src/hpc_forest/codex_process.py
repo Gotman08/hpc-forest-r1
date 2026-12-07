@@ -176,16 +176,32 @@ def command_for(request: dict, output: Path, executable: str = "codex", *,
 
 
 def authorized_discovery(item: dict, *, romeo: bool, documentation: bool, diagnostics: bool = False) -> bool:
-    """Allow built-in metadata discovery only for explicitly bound MCP servers."""
+    """Allow built-in metadata discovery only for explicitly bound MCP servers.
+
+    Earlier Codex CLIs report these built-in calls under the "codex" server.
+    Codex 0.164 (ROMEO, 2026-12-07) reports them under the server they inspect,
+    with that same server as argument: only that exact form is accepted.
+    DeepSeek can also name the server with the text "null": Codex then fails the
+    lookup of an unknown server "null" and reads nothing. That failed form is
+    accepted too, never one that returned a result.
+    """
     servers = (({"romeo"} if romeo else set()) | ({"hpc_docs"} if documentation else set())
                | ({"hpc_diagnostics"} if diagnostics else set()))
-    if (not servers or item.get("server") != "codex"
+    owner = item.get("server")
+    if (not servers or not isinstance(owner, str)
             or item.get("tool") not in {"list_mcp_resources", "list_mcp_resource_templates"}):
         return False
     arguments = item.get("arguments")
     if not isinstance(arguments, dict) or set(arguments) - {"server", "cursor"}:
         return False
     server, cursor = arguments.get("server"), arguments.get("cursor")
+    if owner == server == "null" and owner not in servers:
+        return (item.get("status") in {"in_progress", "failed"} and item.get("result") is None
+                and (cursor is None or isinstance(cursor, str)))
+    if owner != "codex" and owner not in servers:
+        return False
+    if owner != "codex" and server != owner:
+        return False
     return ((server is None or isinstance(server, str) and server in servers)
             and (cursor is None or isinstance(cursor, str)))
 
@@ -395,7 +411,9 @@ def _invoke(request, request_sha, output, executable, timeout, observe_only,
         try:
             proposal = bounded_json(output / "agent-result.json", allow_json_fence=request["model"] == DSH_MODEL)
             if request["model"] == DSH_MODEL:
-                validate_structured_output(request["model"], proposal, request["schema"])
+                # The original bytes stay in agent-result.json.
+                usage.update(validate_structured_output(request["model"], proposal, request["schema"],
+                                                        grammar="--output-schema" in argv))
             data, reported = consume_report(proposal, request.get("model_skills"))
         except CandidateRejected as exc:
             report_error = str(exc)

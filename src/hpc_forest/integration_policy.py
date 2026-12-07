@@ -91,11 +91,17 @@ def _select(controller, epoch, baseline, state, number, bounds):
         db.settle_tokens(slot, generated.tokens, upper_bound=generated.tokens_upper_bound,
                          observed_tokens=generated.usage.get("observed_tokens", 0))
         db.event("memory_selection_usage", {"selection_id": mission.id, **generated.usage})
-        if generated.error:
+        rejected = (generated.error and not generated.infrastructure_error
+                    and generated.usage.get("rejected_assembly_continuation"))
+        if generated.error and not rejected:
             entry.update(status="failed", error=generated.error)
             db.set(f"postprocess:{epoch['id']}", state)
             raise InfrastructureError("Mother selection failed: " + generated.error)
         try:
+            if rejected:
+                # A completed native turn whose answer failed its schema: the same thread
+                # continues, like a rejected decision (job 852182 answered with code here).
+                raise CandidateRejected("Invalid Mother selection: " + generated.error)
             with MemoryReader(controller.root, mission, controller.config, epoch["protocol_id"]) as reader:
                 decision = validate_decision(generated.usage["assembly_decision"], reader, seen, cfg,
                                              can_finish=context["assembly_selection"]["can_finish"], must_decide=must_decide)

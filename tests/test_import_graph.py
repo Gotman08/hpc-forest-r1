@@ -660,7 +660,7 @@ LEVELS = (
         hpc_forest app_authorization codex_conversation compatibility contracts core
         diagnostic_collectors diagnostic_compiler diagnostic_cuda diagnostic_evidence
         documentation_fetch documentation_mcp documentation_store dsh_romeo execution_validation
-        gitops harness_research mailbox_wire memory memory.overview model_mcp model_policy
+        final_report gitops harness_research mailbox_wire memory memory.overview model_mcp model_policy
         model_runtime model_skills native_usage observer_io operator_control performance_evidence
         proposal_contract request_pool source_diversity storage storage.backups storage.files
         storage.sqlite submission support support.budgets support.gains support.protocol

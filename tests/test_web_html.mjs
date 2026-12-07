@@ -10,8 +10,9 @@ import * as search from "../src/hpc_forest/webapp/static/search.mjs";
 import * as validation from "../src/hpc_forest/webapp/static/validation.mjs";
 import * as models from "../src/hpc_forest/webapp/static/models.mjs";
 import * as charts from "../src/hpc_forest/webapp/static/result-charts.mjs";
+import * as report from "../src/hpc_forest/webapp/static/final-report.mjs";
 
-const m = {helpers, icons, views, graph, search, validation, models, charts};
+const m = {helpers, icons, views, graph, search, validation, models, charts, report};
 const {html, trusted, render, Markup} = helpers;
 // These return primitive strings because tests read them with assert.match; callers trust them.
 const PRIMITIVE = new Set(["validationSummary", "validationControls", "remoteMissionView"]);

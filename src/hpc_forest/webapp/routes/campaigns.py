@@ -31,8 +31,10 @@ def campaign_router(campaigns: Campaigns) -> APIRouter:
         if kind == "csv":
             return Response(campaigns.csv(identifier), media_type="text/csv; charset=utf-8",
                             headers={"Content-Disposition": 'attachment; filename="mesures.csv"'})
-        file = campaigns.download(identifier, kind)
-        return FileResponse(file, filename="projet-confirme.zip" if kind == "code" else "rapport.md",
-                            media_type="application/zip" if kind == "code" else "text/markdown")
+        if kind == "report":
+            return Response(campaigns.report(identifier), media_type="text/markdown; charset=utf-8",
+                            headers={"Content-Disposition": 'attachment; filename="rapport.md"'})
+        return FileResponse(campaigns.download(identifier, kind), filename="projet-confirme.zip",
+                            media_type="application/zip")
 
     return router

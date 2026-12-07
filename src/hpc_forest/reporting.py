@@ -25,6 +25,7 @@ from .core import (
     verify_protected,
 )
 from .evolution_archive import view as diversity_view
+from .final_report import fill, markdown, research_trees
 from .forest import assignment, forest_plan, research_roles
 from .gitops import git
 from .model_skills import campaign_traces
@@ -32,6 +33,46 @@ from .registry import Registry
 from .submission import delivery_manifest
 from .support.budgets import mandatory_final_g
 from .support.spreadsheet import inert_row
+
+# Files that report() writes next to rapport.md, as the report's last section lists them.
+EXPORTS = {
+    "experiments.json": "temps bruts, sources, journaux et décisions de la campagne",
+    "experiments.csv": "un essai par ligne",
+    "search-diagnostics.json": "forme de la recherche et résultats par générateur",
+    "search-generators.csv": "essais par générateur",
+    "active-architecture.json": "état du pilotage actif",
+    "active-control.csv": "appels de pilotage",
+    "active-decisions.csv": "décisions de pilotage et leurs essais",
+    "diversity-archive.json": "archive de diversité",
+}
+
+
+def _facts(payload: dict, epoch, output: Path) -> dict:
+    """The recorded facts that final_report.fill() copies into the end-of-campaign report.
+
+    Like the application, the report covers the current epoch: an earlier epoch measured another
+    target or protocol. experiments.json and experiments.csv keep every epoch.
+    """
+    config, timing = payload["config"], payload["timing"]
+    trials = [{"id": row["id"], "role": row["role"], "phase": row["budget_phase"], "kind": row["kind"],
+               "state": row["state"], "correct": row["correct"], "seconds": row["mean_seconds"],
+               "commit": row["commit"], "hypothesis": row["hypothesis"],
+               "transformations": row["transformations"], "sources": row["sources"]}
+              for row in payload["experiments"] if row["epoch"] == epoch]
+    return {
+        "name": config.get("problem"), "status": payload["status"], "epoch": epoch,
+        "protocol_id": payload["protocol_id"], "config": config, "identity": payload["identity"],
+        "search_policy": search_label(config), "best_confirmed": payload["best_confirmed"],
+        "final_g": payload["final_g_confirmation"], "postprocess": payload["postprocess"],
+        "trees": research_trees(payload["forest_plan"],
+                                payload["active_architecture"].get("created_trees"), trials),
+        "trials": trials, "trial_count": len(trials),
+        "costs": {"total": payload["costs"], "phases": payload["phase_costs"]},
+        "timing": {"started": timing["started_at"], "search_finished": timing["search_finished_at"],
+                   "finished": timing["confirmation_finished_at"] or timing["pipeline_finished_at"],
+                   "target_seconds": timing["target_seconds"]},
+        "exports": [f"{name} : {text}" for name, text in EXPORTS.items() if (output / name).is_file()],
+    }
 
 
 def report(root: Path, output: Path | None = None) -> Path:
@@ -170,81 +211,8 @@ def report(root: Path, output: Path | None = None) -> Path:
                 # Reasons can quote compiler or model output.
                 writer.writerow(inert_row({**row, **{k: json.dumps(row[k]) for k in
                     ("sources", "advice_ids", "authorized_import_ids", "selection")}}))
-        best = db.get("best_confirmed")
-        lines = [
-            "# Rapport de campagne HPC Forest",
-            "",
-            f"État : `{payload['status']}`.",
-            "",
-            f"Méthode : `{payload['config']['method']}` ; génération : `{payload['config']['backend']}`.",
-            f"Protocole : `{payload['protocol_id']}`.",
-            f"Recherche : `{search_label(config)}`. Générateurs autorisés : `{json.dumps(config.get('codex', {}).get('generator_pool', []))}` "
-            "(liste vide : modèle principal uniquement).",
-            "Les fichiers search-diagnostics.json et search-generators.csv décrivent les essais ; "
-            "ils ne constituent pas un classement contrôlé des modèles.",
-            "",
-            "Ces mesures concernent uniquement cette machine et ce protocole. "
-            "Une démonstration avec recettes C ne mesure pas la qualité d'un LLM ni la supériorité de H sur U.",
-            "",
-            f"Coûts enregistrés : `{json.dumps(payload['costs'])}`.",
-            f"Coûts par phase : `{json.dumps(payload['phase_costs'])}`.",
-            f"Confirmation obligatoire de G final : `{json.dumps(payload['final_g_confirmation'], ensure_ascii=False)}`.",
-            "",
-        ]
-        if best:
-            # Protocol 2 decides on medians and records a confidence bound of the gain.
-            timing = (f"Temps médian confirmé : {best['median_seconds']:.6f} s ; "
-                      f"référence médiane : {best['reference_median_seconds']:.6f} s."
-                      if best.get("statistic") == "median" else
-                      f"Temps confirmé : {best['mean_seconds']:.6f} s ; "
-                      f"référence confirmée : {best['reference_seconds']:.6f} s.")
-            bound = best.get("improvement_lower_bound")
-            lines += [
-                f"Commit retenu après confirmation : `{best['commit']}`.",
-                timing,
-                f"Réduction mesurée : {best['improvement_fraction']:.1%}"
-                + (f" (borne basse à 95 % : {bound:.1%})" if bound is not None else "") + ". "
-                f"Référence conservée : {'oui' if best['is_baseline'] else 'non'}.",
-                "",
-            ]
-        else:
-            lines += ["Aucune version confirmée : aucun gain final n'est déclaré.", ""]
-        if payload["forest_plan"]:
-            selected = payload["forest_plan"]
-            lines += [f"Mother a choisi **{len(selected['children'])} arbres AB-MCTS**, "
-                      "exécutés tous en parallèle à chaque passe.", "",
-                      "| Arbre | Sujet | Objectif Mother |", "|---|---|---|"]
-            for child in selected["children"]:
-                subject, objective = (child[key].replace("|", "\\|").replace("\n", " ") for key in ("subject", "objective"))
-                lines += [f"| {child['role']} | {subject} | {objective} |"]
-            lines += [""]
-        if payload["search_topology"]["policy"] == "binary-greedy":
-            lines += ["Recherche : `binary-greedy` ; au plus deux enfants par nœud. "
-                      "La branche écartée reste archivée et n'est plus développée.", ""]
-        lines += [
-            "| Expérience | Rôle | Phase | État | Temps mesuré (s) | Commit |",
-            "|---|---|---|---|---:|---|",
-        ]
-        for row in rows:
-            seconds = "—" if row["mean_seconds"] is None else f"{row['mean_seconds']:.6f}"
-            lines.append(
-                f"| {row['id']} | {row['role']} | {row['budget_phase']} | {row['state']} | {seconds} | {(row['commit'] or '')[:12]} |"
-            )
-        confirmation_description = (
-            "Les confirmations réexécutent la commande de test fournie, avec FOREST_PHASE=confirmation. "
-            "L'application ne crée pas de cas de correction supplémentaires. Les tours de mesure sont "
-            "entrelacés ; le temps porte sur la commande complète, lancement du programme compris. "
-            if config.get("app_protocol") else
-            "Les confirmations utilisent d'autres cas de correction et des tours de mesure entrelacés. "
-        )
-        lines += [
-            "",
-            confirmation_description +
-            "Les doublons n'ajoutent aucune observation à TreeQuest. Les erreurs d'infrastructure "
-            "gardent un score absent. Voir experiments.json pour les temps bruts, les sources et les journaux.",
-            "",
-        ]
-        (output / "rapport.md").write_text("\n".join(lines), encoding="utf-8")
+        (output / "rapport.md").write_text(
+            markdown(fill(_facts(payload, db.get("current_epoch"), output))), encoding="utf-8")
         return output / "rapport.md"
     finally:
         db.close()

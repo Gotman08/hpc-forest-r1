@@ -139,8 +139,13 @@ def test_downloads_keep_their_names_and_media_types(client):
     assert measures.headers["content-type"] == "text/csv; charset=utf-8"
     assert measures.headers["content-disposition"] == 'attachment; filename="mesures.csv"'
     report = client.get(f"/api/campaigns/{identifier}/download/report")
-    assert report.headers["content-type"].startswith("text/markdown")
+    assert report.headers["content-type"] == "text/markdown; charset=utf-8"
     assert report.headers["content-disposition"] == 'attachment; filename="rapport.md"'
+    # The report is filled from the evidence at each request, not read from the campaign folder.
+    assert report.text.startswith("# Rapport de fin de campagne\n")
+    assert "\n**Gain confirmé.** " in report.text and "\n## Annexe : essais enregistrés\n" in report.text
+    shown = client.get(f"/api/campaigns/{identifier}").json()
+    assert shown["downloads"]["report"] is True and shown["final_report"]["verdict"] == "Gain confirmé"
     code = client.get(f"/api/campaigns/{identifier}/download/code")
     assert code.headers["content-type"] == "application/zip"
     assert code.headers["content-disposition"] == 'attachment; filename="projet-confirme.zip"'

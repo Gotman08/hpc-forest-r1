@@ -7,6 +7,7 @@ from ... import __version__
 from ...model_policy import EFFORT, MODEL, catalog
 from ..execution import Missions
 from ..paths import MAX_FILES, MAX_UPLOAD
+from ..projects import TIME_LINES
 
 
 def info_router(missions: Missions) -> APIRouter:
@@ -22,6 +23,7 @@ def info_router(missions: Missions) -> APIRouter:
             "capabilities": ["project_import", "contract", "prepared_bundle",
                              "campaign_read", "source_diff", "confirmed_download"],
             "limits": {"upload_bytes": MAX_UPLOAD, "file_count": MAX_FILES},
+            "time_lines_pattern": TIME_LINES,
         }
 
     return router

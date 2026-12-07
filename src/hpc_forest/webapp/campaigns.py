@@ -17,7 +17,7 @@ from hpc_forest.support.spreadsheet import inert_row
 
 from ..active_forest import NAME as ACTIVE_FOREST
 from ..compatibility import historical_advisor
-from ..core import text_digest
+from ..core import baseline_experiment, text_digest
 from ..final_report import PHASES, fill, markdown, outcome, research, research_trees
 from ..registry import COSTS
 from .paths import AppError, NotFound, contained, database_uri, relative_name
@@ -191,6 +191,10 @@ class Campaigns:
         final_g = m.get("final_g_confirmation") or {}
         postprocess = m.get("postprocess") or {}
         complete = pipeline_complete(postprocess, final_g)
+        # "reference": each measured output is compared with the original's; "reference_unstable":
+        # the original's own output varies, so no comparison can run. None: not recorded (yet).
+        baseline = next((decoded(row["payload"], {}) for row in data["evaluations"]
+                         if row["experiment_id"] == baseline_experiment(epoch) and row["phase"] == "search"), {})
         return {
             "id": identifier, "kind": "campaign", "name": record["name"], "state": state,
             "mission_id": record.get("mission_id"), "project_id": record.get("project_id"),
@@ -216,6 +220,7 @@ class Campaigns:
             "speedup": reference / optimized if confirmed else None,
             "best_confirmed": best, "final_g_status": final_g.get("status"),
             "pipeline_complete": complete,
+            "output_check": baseline.get("output_verification") if isinstance(baseline, dict) else None,
             "trees": trees, "trial_count": data["trial_count"],
             "truncated": data["trial_count"] > len(trials),
             "integrations": [t for t in trials if not research(t)],

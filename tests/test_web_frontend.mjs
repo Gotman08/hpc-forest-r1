@@ -274,3 +274,21 @@ test("A first user sees why a launch is disabled and finds the expert settings f
   for(const changed of [{seed:29},{holdout_benchmark_command:"./prog 2"},{search:{algorithm:"standard-mcts"}}])
     assert(String(prepareView(project({...base,...changed}),{})).includes('<details class="advanced-settings" open>'));
 });
+
+test("A cut output comparison is announced, and the time-lines box fills the pattern",()=>{
+  const campaign={id:"a",name:"case",state:"unconfirmed",trial_count:0,trees:[],integrations:[],
+    analyses:[],decisions:[],downloads:{code:false,report:false,csv:true}};
+  for(const view of [missionView,resultsView]) {
+    assert(view({...campaign,output_check:"reference_unstable"}).includes("Comparaison des résultats désactivée"));
+    assert(!view({...campaign,output_check:"reference"}).includes("Comparaison des résultats désactivée"));
+  }
+  const info={time_lines_pattern:"(?i)temps"};
+  const base={build_command:"make",test_command:"",benchmark_command:"",expected_result:"",editable_paths:["a.c"],
+    target:"cpu",duration_minutes:60,model:"gpt-6-luna",reasoning_effort:"max",statement:"",target_description:"",
+    execution_validation:null,search:{algorithm:"ab-mcts-a",distribution:"gaussian"},seed:23,search_remeasure:3};
+  const page=contract=>String(prepareView({name:"P",state:"needs_input",ready:false,missing:[],contract},info));
+  assert(page(base).includes('name="output_ignore_times" data-pattern="(?i)temps" >'));
+  const ticked=page({...base,output_ignore_pattern:"(?i)temps"});
+  assert(ticked.includes('data-pattern="(?i)temps" checked>')&&!ticked.includes("advanced-settings\" open"));
+  assert(page({...base,output_ignore_pattern:"^debug"}).includes('<details class="advanced-settings" open>'));
+});

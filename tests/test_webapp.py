@@ -573,3 +573,13 @@ def test_end_report_reads_the_fresh_series_of_the_search_and_of_the_final_confir
         "3 paires neuves par gain annoncé", "1", "+20 % puis +10 %")
     assert (reliability["Candidat de la remesure finale"], reliability["Charges réservées"]) == (
         "a", "1 mesurée sur 1, aucun ralentissement significatif")
+
+
+def test_campaign_view_says_whether_outputs_could_be_compared(tmp_path, campaign):
+    service = Campaigns(Store(tmp_path / "store"))
+    record = service.register(campaign)
+    assert service.snapshot(record["id"])["output_check"] is None  # No recorded reference yet.
+    with sqlite3.connect(campaign / "registry.sqlite3") as db:
+        db.execute("INSERT INTO evaluations VALUES(2,'baseline-e1','search',?,2,1)",
+                   (json.dumps({"output_verification": "reference_unstable"}),))
+    assert service.snapshot(record["id"])["output_check"] == "reference_unstable"

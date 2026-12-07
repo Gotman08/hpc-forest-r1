@@ -48,8 +48,16 @@ L'option répétable `--campaign C:/campagnes/existante` inscrit un dossier cont
    Sans tests, une exécution courte du programme sert de commande de test : la
    sortie de chaque version mesurée est aussi comparée à celle du code d'origine
    (écart relatif de 1e-9 pour les nombres), quand cette sortie ne varie pas d'une
-   exécution à l'autre. Une sortie qui contient un temps écoulé varie : la
-   comparaison est alors sautée. La commande mesurée commence par l'exécutable
+   exécution à l'autre. Une sortie qui contient un temps écoulé varie : cocher
+   « Ignorer les lignes qui affichent un temps » retire ces lignes de la sortie de
+   l'original et de chaque version avant la comparaison (champ de contrat
+   `output_ignore_pattern`, expression régulière Python, modifiable dans les
+   réglages avancés). Si la comparaison reste impossible, les pages Mission et
+   Résultats l'annoncent.
+   « Cœurs pour votre programme » fixe les cœurs ROMEO donnés au programme
+   pendant les mesures : 16 par défaut pour un nouveau projet, 1 pour le profil
+   séquentiel historique. N cœurs réservent N+1 CPU (un pour le client du modèle)
+   et fixent `OMP_NUM_THREADS=N`, sans exiger de calcul parallèle. La commande mesurée commence par l'exécutable
    compilé ; elle est vérifiée dès l'enregistrement. Chaque exécution de test ou de
    mesure est arrêtée après 2 minutes et la mesure est répétée de nombreuses fois :
    viser 1 à 20 secondes.

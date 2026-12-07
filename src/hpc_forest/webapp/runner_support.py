@@ -179,6 +179,9 @@ def prepare_project(root: Path, launch: dict) -> dict:
     config["harness"].update(enabled=True, max_attempts=2)
     config["app_protocol"] = {"binary": binary, "editable_files": sources,
                                "metric": "benchmark_command_wall_seconds"}
+    if contract["output_ignore_pattern"]:
+        # Lines dropped before a measured output is compared with the original's.
+        config["app_protocol"]["output_ignore"] = contract["output_ignore_pattern"]
     for phase in ("build", "check", "benchmark"):
         config["protocol"][phase] = ["{python}", "{trusted}/project_protocol.py", phase,
                                        "{trusted}", "{worktree}", "{build}", "{phase}"]

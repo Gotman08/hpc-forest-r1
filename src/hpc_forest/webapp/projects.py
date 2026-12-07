@@ -46,7 +46,7 @@ CONTRACT_FIELDS = {
     "editable_paths", "target", "duration_minutes", "statement",
     "model", "reasoning_effort", "search", "generator_pool", "evolution",
     "execution_validation", "target_description", "seed", "search_remeasure",
-    "holdout_benchmark_command", "tuned_build_command",
+    "holdout_benchmark_command", "tuned_build_command", "output_ignore_pattern",
 }
 # A contract without a seed keeps the historical campaign seed.
 DEFAULT_SEED = CONFIG_DEFAULT["seed"]
@@ -65,6 +65,13 @@ def core_preset(cores: int) -> dict | None:
     """The validation contract behind the form's core choice; one core means none."""
     return ({"nodes": 1, "cpus_per_task": cores + 1, "required_threads": cores,
              "parallelism": "not_required"} if cores > 1 else None)
+
+
+# Lines that print a measured duration: a word of time, then a number with a time unit.
+# "temps de calcul : 12.3 s" and "Elapsed time: 1.2 seconds" match; "time = 0.5" does not.
+TIME_LINES = (r"(?i)\b(temps|time|elapsed|écoulé|ecoule|durée|duree|duration|wall|chrono|runtime)\b"
+              r".*\d\s*(s|ms|µs|us|ns|sec|secs|secondes?|seconds?)\b")
+MAX_IGNORE_PATTERN = 500
 
 
 DEFAULT_EXPECTED_RESULT = ("La sortie du programme reste identique à celle du code d'origine, "
@@ -166,7 +173,7 @@ def infer_contract(files: list[tuple[str, bytes]]) -> dict:
         "search": search_settings({}), "generator_pool": [],
         "evolution": evolution_settings({"evolution": {"enabled": True}}),
         "seed": DEFAULT_SEED, "search_remeasure": DEFAULT_SEARCH_REMEASURE,
-        "holdout_benchmark_command": "", "tuned_build_command": "",
+        "holdout_benchmark_command": "", "tuned_build_command": "", "output_ignore_pattern": "",
         "execution_validation": requirements(core_preset(DEFAULT_COMPUTE_CORES)),
     }
 
@@ -193,7 +200,8 @@ def validate_contract(value: dict) -> dict:
         value = {"model": MODEL, "reasoning_effort": EFFORT, "search": {}, "generator_pool": [], "evolution": {},
                  "execution_validation": None, "target_description": "", "seed": DEFAULT_SEED,
                  "search_remeasure": DEFAULT_SEARCH_REMEASURE,
-                 "holdout_benchmark_command": "", "tuned_build_command": "", **value}
+                 "holdout_benchmark_command": "", "tuned_build_command": "", "output_ignore_pattern": "",
+                 **value}
     if (not isinstance(value, dict)
             or not CONTRACT_FIELDS <= set(value) <= CONTRACT_FIELDS | OPTIONAL_CONTRACT_FIELDS):
         raise AppError("Le contrat contient des champs manquants ou non reconnus.")
@@ -228,6 +236,13 @@ def validate_contract(value: dict) -> dict:
     if value["benchmark_command"].strip():
         # Checked when saved, not only at launch: the measured command names the built executable.
         executable(value)
+    pattern = value["output_ignore_pattern"]
+    if not isinstance(pattern, str) or len(pattern) > MAX_IGNORE_PATTERN:
+        raise AppError("L'expression des lignes ignorées est invalide ou trop longue.")
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        raise AppError("L'expression des lignes ignorées est invalide : " + str(exc)) from exc
     holdout = value["holdout_benchmark_command"]
     if holdout.strip() and shlex.split(holdout)[:1] != shlex.split(value["benchmark_command"])[:1]:
         raise AppError("La charge réservée doit lancer le même exécutable que la commande à mesurer.")
@@ -283,7 +298,7 @@ def project_view(record: dict) -> dict:
                                     "evolution": evolution_settings({}), "seed": DEFAULT_SEED,
                                     "search_remeasure": DEFAULT_SEARCH_REMEASURE,
                                     "holdout_benchmark_command": "", "tuned_build_command": "",
-                                    **record["contract"]}}
+                                    "output_ignore_pattern": "", **record["contract"]}}
     missing = missing_fields(record["contract"], record["files"])
     if RETIRED_SETTINGS.intersection(record["contract"]):
         missing.append({"field": "migration", "label": RETIREMENT_MESSAGE})

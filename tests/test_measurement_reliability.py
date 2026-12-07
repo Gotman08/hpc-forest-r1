@@ -430,3 +430,36 @@ def test_application_runner_times_holdout_and_tuned_reference(application, tmp_p
     assert tuned["status"] == "measured" and tuned["output_verification"] == "verified"
     assert tuned["tuned_gain"] > 0 and tuned["gain"] > 0
     assert max(tuned["winner_times"]) < min(tuned["tuned_times"]) < max(tuned["reference_times"])
+
+
+def test_application_can_drop_printed_durations_before_comparing_outputs(application, tmp_path):
+    from hpc_forest.evaluator import Evaluator, ProjectEvaluator, ignored_lines
+    from hpc_forest.webapp.projects import TIME_LINES
+
+    _, _, _, _, contract = application
+    assert validate_contract(contract)["output_ignore_pattern"] == ""
+    with pytest.raises(AppError, match="lignes ignorées"):
+        validate_contract(contract | {"output_ignore_pattern": "(unclosed"})
+    _, config = frozen_application(application, tmp_path, sleep_contract(
+        contract, output_ignore_pattern=TIME_LINES))
+    assert config["app_protocol"]["output_ignore"] == TIME_LINES
+    _, plain = frozen_application(application, tmp_path / "plain", sleep_contract(contract))
+    assert "output_ignore" not in plain["app_protocol"]
+
+    runs = [b"energie = 8235.4966\nTemps de calcul : 1.27 s\n",
+            b"energie = 8235.4966\nTemps de calcul : 1.31 s\n",
+            b"energie = 8235.5100\nTemps de calcul : 1.30 s\n"]
+    assert ignored_lines(runs[0], TIME_LINES) == b"energie = 8235.4966\n"
+    assert ignored_lines(runs[0], None) == runs[0]
+    evaluator = object.__new__(ProjectEvaluator)
+    evaluator.workload = None
+    samples = []
+    for index, output in enumerate(runs):
+        build = tmp_path / f"build-{index}"
+        build.mkdir()
+        (build / "benchmark-run.log").write_bytes(output)
+        evaluator.config = {"app_protocol": {"output_ignore": TIME_LINES}}
+        samples.append(evaluator._sample_output((None, {"build": str(build)}), 0))
+    # The original's printed duration no longer hides a changed physical result.
+    assert Evaluator._same_output(samples[0], samples[1])
+    assert not Evaluator._same_output(samples[0], samples[2])

@@ -253,6 +253,7 @@ function formContract() {
   const form=document.querySelector("#contract-form");
   if(!form.reportValidity()) return null;
   const data=validationFormValues(searchFormValues(Object.fromEntries(new FormData(form))));
+  delete data.output_ignore_times; // Mirrored in output_ignore_pattern.
   data.duration_minutes=Number(data.duration_minutes);
   data.editable_paths=data.editable_paths.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
   return data;
@@ -387,6 +388,10 @@ app.addEventListener("input",event=>{
   if(event.target.closest("#contract-form")) {
     const form=document.querySelector("#contract-form");
     syncCores(form,event.target);
+    if(event.target.name==="output_ignore_times")
+      form.elements.namedItem("output_ignore_pattern").value=event.target.checked?event.target.dataset.pattern:"";
+    if(event.target.name==="output_ignore_pattern")
+      form.elements.namedItem("output_ignore_times").checked=Boolean(event.target.value.trim());
     syncFormControls(form);
     state.dirty=true;
     state.drafts.set(state.project.id,{...Object.fromEntries(new FormData(form)),

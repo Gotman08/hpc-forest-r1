@@ -2,6 +2,12 @@
 
 ## À venir
 
+- Application : les missions lancées depuis l'interface chargent enfin les
+  skills du projet. `prepare_project` ne posait pas `skills`, et aucune
+  valeur par défaut ne l'activait : seule `init --mother-trees` le faisait.
+  Mother, les arbres et l'assemblage d'une mission de l'application les
+  reçoivent maintenant dans leurs instructions, comme en ligne de commande.
+
 - Connaissances d'optimisation pour les modèles : deux skills partagés
   rejoignent ceux que chaque tour charge (Mother, arbres, assemblage).
   `diagnostiquer-goulots` donne l'ordre de travail (plafond de gain, classe

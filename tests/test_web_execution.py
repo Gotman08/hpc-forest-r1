@@ -114,6 +114,47 @@ def test_bundle_restores_layout_and_protected_contract(application, tmp_path):
     assert "PYTHONPATH=" in arguments["command"] and "sha256sum -c" in arguments["command"]
 
 
+
+def test_application_missions_load_project_skills_into_mother_and_tree_prompts(application, tmp_path):
+    from hpc_forest.config import validate
+    from hpc_forest.controller import create_workspace
+    from hpc_forest.model_skills import PHASE_SKILLS, SHARED, policy, verify_binding
+    from hpc_forest.mother import render_plan
+    from hpc_forest.registry import Registry
+    from hpc_forest.source_request import proposal_messages
+
+    store, settings, projects, prepared, missions = application
+    mission = missions.launch(prepared["id"])
+    bundle, launch = freeze_bundle(store, mission, settings)
+    root = tmp_path / ("forest-app-" + mission["id"])
+    extract_verified(bundle, root)
+    config = prepare_project(root, launch)
+    assert config["skills"] == policy()
+    validate(config)
+    create_workspace(root / "campaign", config, root / "source", root / "validation")
+    db = Registry(root / "campaign/registry.sqlite3")
+    try:
+        frozen = db.get("config")
+    finally:
+        db.close()
+    assert frozen["skills"] == policy()
+    # Mother and the mailbox render with config.get("skills"): the frozen campaign config.
+    plan = render_plan("preparation", {}, frozen["forest"]["statement"], {}, choose_trees=True,
+                       skills=frozen["skills"])
+    child_mission = Mission("fixture", "e1:T1", "local", 1, "T1", "base", None, "root", 1, 1,
+                            str(root / "source"))
+    child = proposal_messages(root / "source", child_mission,
+                              {"research_tree": {"role": "T1", "objective": "Investigate."},
+                               "automatic_observations": {"node_development": {"attempt": 1}}},
+                              skills=frozen.get("skills"))
+    for rendered, phase in ((plan, "planning"), (child, "research")):
+        request = {"nonce": "a" * 32, "session_id": "b" * 32, "mission_id": "fixture", **rendered}
+        manifest = verify_binding(request)
+        assert {entry["name"] for entry in manifest["loaded"]} == {PHASE_SKILLS[phase], *SHARED}
+        system = rendered["messages"][0]["content"]
+        assert "BEGIN PROJECT SKILLS" in system and "name: catalogue-techniques-hpc" in system
+
+
 def test_prepared_target_description_reaches_controller_without_rewriting_resources(application, tmp_path):
     store, settings, projects, old_prepared, missions = application
     project = store.get(old_prepared["project_id"])

@@ -50,6 +50,23 @@ TOKEN_CEILING = NATIVE_TOKEN_CEILING
 # "</｜DSML｜ calls>"). They are template residue, not content.
 _DSML_CLOSERS = re.compile(
     r"(?:\s*</[｜|]DSML[｜|]\s*(?:parameter|invoke|function_calls|tool_calls|calls)\s*>)+\s*\Z")
+# DeepSeek can also abandon a last member: a comma and a lone opening quote just
+# before the final brace (ROMEO, job 852120: a complete Mother investigation that
+# ended in `decision.","}`). A member without a name holds no content.
+_ABANDONED_MEMBER = re.compile(r',\s*"\s*\}\s*\Z')
+
+
+def _without_end_residue(text: str) -> list[str]:
+    """DeepSeek's answer without its end residue, least changed first; empty when there is none."""
+    closers = _DSML_CLOSERS.search(text)
+    body = text[:closers.start()] if closers is not None else text
+    if not body.strip():
+        return []
+    candidates = [body] if body != text else []
+    abandoned = _ABANDONED_MEMBER.search(body)
+    if abandoned is not None:
+        candidates.append(body[:abandoned.start()] + "}")
+    return candidates
 
 
 def unavailable_usage(request: dict) -> dict:
@@ -114,12 +131,20 @@ def bounded_json(path: Path, maximum: int = MAX_RESPONSE_BYTES, *, allow_json_fe
             if fenced is not None:
                 data = json.loads(fenced.group(1), strict=False)
             else:
-                # Only trailing tool-template closers are dropped: what precedes
-                # them must still be one whole JSON document.
-                closers = _DSML_CLOSERS.search(text)
-                if closers is None or closers.start() == 0:
+                # Only residue at the very end is dropped: tool-template closers,
+                # then an abandoned last member. What remains must still be one
+                # whole JSON document.
+                candidates = _without_end_residue(text)
+                if not candidates:
                     raise
-                data = json.loads(text[:closers.start()], strict=False)
+                for candidate in candidates[:-1]:
+                    try:
+                        data = json.loads(candidate, strict=False)
+                        break
+                    except json.JSONDecodeError:
+                        continue
+                else:
+                    data = json.loads(candidates[-1], strict=False)
     if not isinstance(data, dict):
         raise InfrastructureError("Mailbox JSON must be an object")
     return data

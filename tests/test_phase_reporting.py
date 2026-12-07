@@ -46,6 +46,7 @@ def test_report_distinguishes_admission_deadline_drain_and_postprocessing(tmp_pa
 def test_application_fills_the_same_report_as_the_one_stored_with_the_campaign(tmp_path, finish_started_config):
     """Two readers, one template: the engine's registry and the application's read-only copy."""
     finish_started_config["budget"]["wall_seconds"] = 1800
+    finish_started_config["protocol"].update(search_remeasure=3, tuned_reference_build=["make", "tuned"])
     root = tmp_path / "campaign"
     root.mkdir()
     protocol = "5" * 64
@@ -60,6 +61,7 @@ def test_application_fills_the_same_report_as_the_one_stored_with_the_campaign(t
             "postprocess:1": {"status": "complete", "elapsed_seconds": 50,
                               "search_stop_reason": "budget_exhausted"},
             "final_g_confirmation:1": {"status": "rejected", "experiment_id": "final"},
+            "confirmation_remeasure:1": {"winner": "final", "tuned_reference": {"status": "cancelled_budget"}},
             "forest_plan:1": {"children": [{"role": "T1", "subject": "Blocage | cache", "objective": "Mesurer"}]},
             "best_confirmed": {"epoch": 1, "protocol_id": protocol, "experiment_id": "reference",
                                "commit": "a" * 40, "is_baseline": True, "mean_seconds": 0.5,
@@ -86,6 +88,9 @@ def test_application_fills_the_same_report_as_the_one_stored_with_the_campaign(t
                  "- **Durée totale** : 23 min 29 s (durée cible : 30 min)",
                  "- **Durée de la recherche** : 20 min 12 s", "- **Assemblage final** : rejeté à la confirmation",
                  "- **Machine** : node-1", "- **Identité du protocole** : `5555555555555555`",
+                 "- **Remesure en recherche** : 3 paires neuves par gain annoncé",
+                 "- **Candidat de la remesure finale** : `final`",
+                 "- **Référence optimisée** : non mesurée (budget épuisé)",
                  "| T1 | Blocage \\| cache | 0 | 0 | — |", "| Recherche | 1 500 |", "| Total | 2 000 |",
                  "1 tâche n'a pas de relevé d'usage complet : le total est approché."):
         assert line in shown.splitlines(), line
@@ -103,7 +108,9 @@ def test_stored_report_covers_the_current_epoch_like_the_application(tmp_path):
         "active_architecture": {"mode": "off"}, "costs": {"tokens_used": 0}, "phase_costs": {},
         "timing": {"started_at": 100, "search_finished_at": None, "confirmation_finished_at": None,
                    "pipeline_finished_at": 400, "target_seconds": 600},
-        "experiments": [row("a", 1), row("b", 1, "T2"), row("c", 2), row("d", 2, "G", budget_phase="postprocess")],
+        "experiments": [row("a", 1), row("b", 1, "T2"), row("c", 2, search_remeasure={"status": "completed"}),
+                        row("d", 2, "G", budget_phase="postprocess")],
+        "confirmation_remeasure": {"winner": "c"},
     }
     (tmp_path / "experiments.csv").write_text("id")
     facts = _facts(payload, 2, tmp_path)
@@ -113,3 +120,5 @@ def test_stored_report_covers_the_current_epoch_like_the_application(tmp_path):
     assert facts["timing"] == {"started": 100, "search_finished": None, "finished": 400, "target_seconds": 600}
     assert facts["exports"] == ["experiments.csv : un essai par ligne"]
     assert (facts["name"], facts["epoch"], facts["search_policy"]) == ("matmul", 2, "ab-mcts-a/gaussian")
+    assert [trial["search_remeasure"] for trial in facts["trials"]] == [{"status": "completed"}, None]
+    assert facts["remeasure"] == {"winner": "c"}

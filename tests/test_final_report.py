@@ -20,7 +20,7 @@ from hpc_forest.final_report import (
 BEST = {"epoch": 1, "protocol_id": "p", "experiment_id": "b2", "commit": "c" * 40,
         "reference_seconds": 0.2, "mean_seconds": 0.05, "is_baseline": False}
 TITLES = ["Résultat", "Ce qui a changé", "Déroulement", "Conditions de mesure",
-          "Arbres de recherche", "Coûts", "Limites de lecture"]
+          "Fiabilité des mesures", "Arbres de recherche", "Coûts", "Limites de lecture"]
 
 
 def trial(identifier, role="T1", **changes):
@@ -136,8 +136,14 @@ def test_confirmed_campaign_fills_every_section_from_its_records():
         "Compilateur": "gcc",
         "Modèle": "gpt-6-luna, effort max", "Générateurs associés": "aucun",
         "Recherche": "ab-mcts-a/gaussian", "Protocole": "version 1",
-        "Identité du protocole": "p", "Répétitions": "3 par essai, 5 en confirmation",
+        "Identité du protocole": "p", "Graine": "—", "Répétitions": "3 par essai, 5 en confirmation",
         "Gain minimal exigé": "3 %"}
+    assert fields(report, "Fiabilité des mesures") == {
+        "Remesure en recherche": "absente de cette campagne", "Essais remesurés": "0",
+        "Gain gardé après remesure": "—", "Gain moyen au tri puis après remesure": "—",
+        "Candidat de la remesure finale": "—", "Charges réservées": "aucune",
+        "Référence optimisée": "non demandée"}
+    assert texts(report, "Fiabilité des mesures") == []
     assert table(report, "Arbres de recherche")["rows"] == [
         ["T1", "Vectoriser la boucle", "2", "1", "100 ms"], ["T2", "—", "2", "1", "50 ms"],
         ["Intégrations", "Programmes combinés, évalués séparément des arbres", "1", "1", "60 ms"]]
@@ -161,7 +167,7 @@ def test_confirmed_campaign_fills_every_section_from_its_records():
 def test_template_keeps_its_sections_and_labels_whatever_the_campaign(facts):
     report, reference = fill(facts, annex=False), fill(campaign(), annex=False)
     assert [item["title"] for item in report["sections"]] == TITLES
-    for title in ("Déroulement", "Conditions de mesure"):
+    for title in ("Déroulement", "Conditions de mesure", "Fiabilité des mesures"):
         assert list(fields(report, title)) == list(fields(reference, title))
     assert set(fields(report, "Résultat")) <= set(fields(reference, "Résultat"))
     assert markdown(report).startswith("# Rapport de fin de campagne\n")
@@ -413,3 +419,81 @@ def test_markdown_renders_each_block_kind_once_per_block():
     assert "\n**Hypothèse de départ**\n\n> Aligner les tampons réduit les défauts de cache.\n" in text
     assert "\n- **Temps gagné** : 75 %\n" in text and "\n- **Commit** : `cccccccccccc`\n" in text
     assert "\n\n\n" not in text and text.endswith("\n") and not text.endswith("\n\n")
+
+
+def remeasured(status="completed", screening=0.12, fresh=0.05):
+    return {"pairs": 3, "status": status, "screening_gain": screening, "gain": fresh,
+            "lower_bound": fresh - 0.02, "upper_bound": fresh + 0.02}
+
+
+V2 = {"version": 2, "repetitions": 3, "confirmation_repetitions": 5, "search_remeasure": 3,
+      "holdout_benchmarks": [["{build}/solution", "512"], ["{build}/solution", "64"]],
+      "tuned_reference_build": ["make", "tuned"]}
+
+
+def test_reliability_reports_fresh_search_series_holdouts_and_the_tuned_reference():
+    config = {**campaign()["config"], "seed": 777, "protocol": V2}
+    trials = [trial("a1", search_remeasure=remeasured(screening=0.12, fresh=0.05)),
+              trial("a2", search_remeasure=remeasured(screening=0.06, fresh=0.01)),
+              trial("b1", "T2", search_remeasure=remeasured("candidate_fault")),
+              trial("b2", "T2", search_remeasure=remeasured("interrupted_by_deadline")),
+              trial("g1", "G", phase="postprocess")]
+    record = {"winner": "b2", "holdouts": [
+        {"status": "measured", "reference_times": [0.4, 0.42, 0.41], "winner_times": [0.3, 0.31, 0.29],
+         "gain": 0.27, "lower_bound": 0.2, "upper_bound": 0.3},
+        {"status": "measured", "reference_times": [0.1, 0.1, 0.1], "winner_times": [0.12, 0.12, 0.13],
+         "gain": -0.2, "lower_bound": -0.3, "upper_bound": -0.1}],
+        "tuned_reference": {"status": "measured", "reference_times": [0.2, 0.2, 0.2],
+                            "tuned_times": [0.1, 0.1, 0.1], "winner_times": [0.05, 0.05, 0.05],
+                            "tuned_gain": 0.5, "gain": 0.5, "lower_bound": 0.45, "upper_bound": 0.55,
+                            "output_verification": "verified"}}
+    report = fill(campaign(config=config, trials=trials, remeasure=record))
+    assert fields(report, "Conditions de mesure")["Graine"] == "777"
+    assert fields(report, "Fiabilité des mesures") == {
+        "Remesure en recherche": "3 paires neuves par gain annoncé",
+        "Essais remesurés": "4 (1 échec du candidat, 1 interrompu par l'échéance)",
+        "Gain gardé après remesure": "1 sur 2",
+        "Gain moyen au tri puis après remesure": "+9 % puis +3 %",
+        "Candidat de la remesure finale": "b2",
+        "Charges réservées": "2 mesurées sur 2, la version candidate est significativement plus lente sur 1 charge",
+        "Référence optimisée": ("gain de la version candidate +50 %, borne basse +45 %, gain de la référence "
+                                "optimisée sur le programme initial +50 %")}
+    holdouts, tuned = [block for block in section(report, "Fiabilité des mesures")["blocks"]
+                       if block["kind"] == "table"]
+    assert holdouts["rows"] == [["Charge 1", "mesurée", "410 ms", "300 ms", "+27 %", "+30 %"],
+                                ["Charge 2", "mesurée", "100 ms", "120 ms", "\u221220 %", "\u221210 %"]]
+    assert tuned["rows"] == [["Programme initial", "200 ms"], ["Référence optimisée", "100 ms"],
+                             ["Version candidate", "50 ms"]]
+    assert texts(report, "Fiabilité des mesures")[0].startswith("Un essai dont les échantillons de tri")
+    text = markdown(report)
+    assert "## Fiabilité des mesures\n" in text
+    assert "| Charge 2 | mesurée | 100 ms | 120 ms | \u221220 % | \u221210 % |" in text.splitlines()
+
+
+def test_reliability_states_failures_and_missing_series_without_inventing_measures():
+    config = {**campaign()["config"], "protocol": {**V2, "search_remeasure": 0}}
+    pending = fields(fill(campaign(config=config)), "Fiabilité des mesures")
+    assert (pending["Remesure en recherche"], pending["Charges réservées"], pending["Référence optimisée"]) == (
+        "désactivée", "non mesurées", "non mesurée")
+    record = {"winner": "b2", "holdouts": [{"status": "incorrect", "reference_times": [0.1], "winner_times": []},
+                                           {"status": "cancelled_budget", "reference_times": [], "winner_times": []}],
+              "tuned_reference": {"status": "build_failed", "reason": "missing flag"}}
+    report = fill(campaign(config=config, remeasure=record))
+    reliability = fields(report, "Fiabilité des mesures")
+    assert reliability["Charges réservées"] == "0 mesurée sur 2, la version candidate échoue sur 1 charge"
+    assert reliability["Référence optimisée"] == "échec de la compilation optimisée"
+    assert table(report, "Fiabilité des mesures")["rows"] == [
+        ["Charge 1", "sortie incorrecte", "100 ms", "—", "—", "—"],
+        ["Charge 2", "non mesurée (budget épuisé)", "—", "—", "—", "—"]]
+    for status, shown in (("winner_runtime_failed", "échec à l'exécution de la version candidate"),
+                          ("tuned_odd_state", "échec : tuned odd state")):
+        odd = fill(campaign(config=config, remeasure={"winner": "b2", "tuned_reference": {"status": status}}))
+        assert fields(odd, "Fiabilité des mesures")["Référence optimisée"] == shown
+    mismatch = {"winner": "b2", "tuned_reference": {**record["tuned_reference"], "status": "measured", "gain": 0.1,
+                                                     "lower_bound": 0.05, "tuned_gain": 0.2,
+                                                     "output_verification": "mismatch"}}
+    assert fields(fill(campaign(config=config, remeasure=mismatch)), "Fiabilité des mesures")[
+        "Référence optimisée"].endswith(", sortie différente du programme initial")
+    broken = fill(campaign(config=config, trials=[trial("a1", search_remeasure={"status": "completed", "gain": None})]))
+    assert fields(broken, "Fiabilité des mesures")["Gain gardé après remesure"] == "—"
+

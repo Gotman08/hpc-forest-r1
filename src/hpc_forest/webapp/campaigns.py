@@ -59,7 +59,8 @@ def _read(root: Path) -> dict:
             f"SELECT key,value FROM metadata WHERE key IN ({placeholders})", base)}
         epoch = metadata.get("current_epoch", 1)
         suffixes = ["forest_plan", ACTIVE_FOREST, "final_g_confirmation", "postprocess",
-                    "search_closed", "adaptive_budget", "pipeline_finished", "confirmation_finished"]
+                    "search_closed", "adaptive_budget", "pipeline_finished", "confirmation_finished",
+                    "confirmation_remeasure"]
         keys = [f"{name}:{epoch}" for name in suffixes]
         marks = ",".join("?" for _ in keys)
         metadata.update({r["key"].split(":")[0]: decoded(r["value"])
@@ -112,6 +113,7 @@ def _trial(row: dict) -> dict:
         "advice_ids": mission.get("advice_ids", []),
         "control_decision_id": mission.get("control_decision_id"), "created": row["created"],
         "execution_validation": result.get("execution_validation"),
+        "search_remeasure": result.get("search_remeasure"),
     }
 
 
@@ -129,6 +131,7 @@ def _facts(name: str, data: dict) -> dict:
         "protocol_id": m.get("protocol_id"), "config": config, "identity": m.get("identity") or {},
         "search_policy": search_label(config), "best_confirmed": m.get("best_confirmed"),
         "final_g": m.get("final_g_confirmation"), "postprocess": m.get("postprocess"),
+        "remeasure": m.get("confirmation_remeasure"),
         "trees": research_trees(m.get("forest_plan"), (m.get(ACTIVE_FOREST) or {}).get("children"),
                                 trials),
         "trials": trials, "trial_count": data["trial_count"], "costs": data["costs"],

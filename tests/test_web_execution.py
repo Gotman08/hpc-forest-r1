@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+import os
 import shlex
 import shutil
 import sqlite3
@@ -756,6 +757,7 @@ def test_diagnostic_profilers_follow_the_architecture_and_the_profile(applicatio
             missions.settings()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="The mission job runs under bash on a Linux node")
 def test_a_missing_profiler_never_stops_the_job(tmp_path):
     """The load lines run under the job's `set -eu`: success, refusal and no spack."""
     import subprocess

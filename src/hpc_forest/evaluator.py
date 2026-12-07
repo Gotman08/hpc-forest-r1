@@ -16,6 +16,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import source_guard
 from .contracts import compare_bytes
 from .core import (
     BudgetExhausted,
@@ -150,6 +151,9 @@ class Evaluator:
         self.confirmation_environment = None
         # Same target string across campaigns -> same exclusive OS lock.
         self.lock_path = target_lock_path(config["target_id"])
+        # None for a campaign created before the source guard: historical semantics.
+        self.guard = source_guard.settings(config)
+        self._guard_profiles = {}
 
     def _timeout(self, build=False) -> float:
         limit = self.protocol["build_timeout_seconds" if build else "timeout_seconds"]
@@ -165,11 +169,11 @@ class Evaluator:
             "phase": phase,
         }
 
-    def _run(self, name, variables, log, build=False, stderr_log=None, env=None):
+    def _run(self, name, variables, log, build=False, stderr_log=None, env=None, prefix=()):
         limit = float(self.protocol["build_timeout_seconds" if build else "timeout_seconds"])
         remaining = time_left(self.deadline, limit)
         result = run_process(
-            expand_command(self.protocol[name], **variables),
+            [*prefix, *expand_command(self.protocol[name], **variables)],
             self._cwd(variables, build),
             log,
             min(limit, remaining),
@@ -213,6 +217,7 @@ class Evaluator:
     def _build(self, experiment: str, epoch: int, worktree: Path, commit: str, phase: str):
         verify_protected(self.root / "trusted", self.manifest)
         ensure_clean(worktree, commit)
+        repository = worktree  # The Git worktree; protocol 2 then builds from an export.
         tree_hash = git(worktree, "rev-parse", "HEAD^{tree}")
         cache_key = evaluation_cache_key(tree_hash, self.protocol_id, epoch)
         outcome = Outcome("pending", commit=commit, tree_hash=tree_hash, cache_key=cache_key)
@@ -228,6 +233,9 @@ class Evaluator:
             worktree = export_commit(worktree, commit, build / "source")
         variables = self._variables(worktree, build, phase)
         variables["_baseline_reference"] = experiment == baseline_experiment(epoch)
+        variables["_epoch_builds"] = str(self.root / "builds" / f"e{epoch}")
+        if self._guard_sources(outcome, variables, logs, repository, commit):
+            return outcome, variables, logs
         built = self._run("build", variables, logs / "build.log", build=True)
         outcome.logs.append(built.log)
         if built.returncode == 70:
@@ -245,8 +253,90 @@ class Evaluator:
         outcome.binary_sha256 = file_digest(Path(variables["binary"]))
         return outcome, variables, logs
 
+    def _guard_reference(self, repository: Path, commit: str) -> tuple[list[str], dict]:
+        """Rule hits of the imported original: the root commits of the campaign repository.
+
+        A development probe repository has its own root, so the campaign repository is
+        preferred whenever it exists.
+        """
+        campaign = self.root / "repo"
+        if (campaign / ".git").exists():
+            repository, commit = campaign, "HEAD"
+        roots = source_guard.root_commits(repository, commit)
+        key = (str(repository), tuple(roots))
+        if key not in self._guard_profiles:
+            sources = source_guard.reference_sources(repository, roots)
+            rules = source_guard.active_rules(self.guard)
+            self._guard_profiles[key] = (roots, source_guard.profile(rules, sources))
+        return self._guard_profiles[key]
+
+    def _guard_sources(self, outcome: Outcome, variables: dict, logs: Path,
+                       repository: Path, commit: str) -> bool:
+        """Read the candidate's sources before compiling them; True when rejected."""
+        if self.guard is None or variables["_baseline_reference"]:
+            return False
+        roots, reference = self._guard_reference(repository, commit)
+        candidate = source_guard.directory_sources(Path(variables["worktree"]))
+        report = source_guard.inspect(self.guard, candidate, reference, roots)
+        destination = logs / "source-guard.json"
+        atomic_json(destination, report)
+        if report["status"] == "passed":
+            return False
+        outcome.status, outcome.correct, outcome.score = "contract_violation", False, 0.0
+        outcome.reason = source_guard.summary(report)
+        # First log: the development harness shows its first logs to the model.
+        outcome.logs.append(str(destination))
+        return True
+
+    def _memory_observed(self, variables: dict) -> bool:
+        return (self.guard is not None and self.guard["memory_ratio"] is not None
+                and os.name == "posix" and hasattr(os, "wait4"))
+
+    def _warmup(self, variables: dict, logs: Path, index: int):
+        """The first warmup also records the peak memory; warmups are never samples."""
+        if index == 0 and self._memory_observed(variables):
+            prefix = source_guard.peak_memory_prefix(sys.executable, logs / "peak-memory.json")
+            return self._run("benchmark", variables, logs / f"warmup-{index}.log", prefix=prefix)
+        return self._run("benchmark", variables, logs / f"warmup-{index}.log")
+
+    def _guard_memory(self, outcome: Outcome, variables: dict, logs: Path) -> None:
+        if not self._memory_observed(variables) or not (logs / "peak-memory.json").is_file():
+            return
+        observed = source_guard.read_peak(logs / "peak-memory.json")
+        reference_path = Path(variables["_epoch_builds"]) / "memory-reference.json"
+        if variables["_baseline_reference"]:
+            if observed is not None:
+                atomic_json(reference_path, {"schema": "forest-memory-reference-v1", "max_rss_kib": observed,
+                                             "phase": variables["phase"]})
+            return
+        reference = source_guard.read_peak(reference_path)
+        verdict = source_guard.memory_verdict(self.guard, observed, reference)
+        destination = logs / "memory-guard.json"
+        atomic_json(destination, verdict)
+        if verdict["status"] == "exceeded":
+            outcome.status, outcome.correct, outcome.score = "contract_violation", False, 0.0
+            outcome.reason = verdict["reason"]
+            outcome.logs.append(str(destination))
+
+    def _guard_floor(self, item) -> None:
+        """No timed run can beat the configured physical floor (roofline)."""
+        floor = source_guard.floor_seconds(self.guard)
+        outcome, variables, _ = item
+        if floor is None or outcome.correct is not True or not outcome.times:
+            return
+        fastest = min(outcome.times)
+        if fastest >= floor:
+            return
+        if variables.get("_baseline_reference"):
+            raise InfrastructureError(
+                f"The original program ran in {fastest:.6g} s, below the configured physical floor "
+                f"{floor:.6g} s: the floor is wrong")
+        self._candidate_fault(item, "contract_violation",
+                              f"A timed run took {fastest:.6g} s, below the physical floor {floor:.6g} s: "
+                              "the program cannot have done the required work")
+
     def _check(self, outcome: Outcome, variables: dict, logs: Path, *, warmups: bool = True):
-        if outcome.status in {"build_failed", "cancelled_budget"}:
+        if outcome.status in {"build_failed", "cancelled_budget", "contract_violation"}:
             return outcome, variables, logs
         checked = self._run("check", variables, logs / "correctness.log",
                             env=self.confirmation_environment if variables["phase"] == "confirmation" else None)
@@ -280,7 +370,7 @@ class Evaluator:
         if outcome.correct is not True:
             return outcome, variables, logs
         for i in range(self.protocol["warmups"] if warmups else 0):
-            result = self._run("benchmark", variables, logs / f"warmup-{i}.log")
+            result = self._warmup(variables, logs, i)
             outcome.logs.append(result.log)
             if getattr(result, "budget_shortened", False):
                 outcome.status, outcome.correct, outcome.score = "cancelled_budget", None, None
@@ -289,6 +379,7 @@ class Evaluator:
             if result.returncode or result.timed_out:
                 outcome.status, outcome.correct, outcome.score = "runtime_failed", False, 0.0
                 return outcome, variables, logs
+        self._guard_memory(outcome, variables, logs)
         return outcome, variables, logs
 
     def _execution_check(self, outcome: Outcome, variables: dict, logs: Path):
@@ -515,6 +606,7 @@ class Evaluator:
                         break
                     self._sample(item, i)
                 self._record_rusage(item)
+                self._guard_floor(item)
                 if v2(self.config):
                     self._settle_search_outputs(item, epoch, reference_output)
                     if worktree_changed(worktree, commit):
@@ -632,6 +724,8 @@ class Evaluator:
                     for key, item in items.items():
                         if key != reference_id:
                             self._verify_outputs(item, expected)
+                for item in items.values():
+                    self._guard_floor(item)
                 reference = items[reference_id][0] if reference_id in items else None
                 t0 = None
                 if reference and reference.times:
@@ -675,6 +769,8 @@ class Evaluator:
                                           "The candidate modified its source tree during the fresh measurement")
                 if not self.protocol.get("benchmark_verify"):
                     self._verify_outputs(items[winner["id"]], self._reference_output(items[reference["id"]]))
+                for item in items.values():
+                    self._guard_floor(item)
                 base, best = items[reference["id"]][0], items[winner["id"]][0]
                 if base.correct is not True or not base.times:
                     raise InfrastructureError("The reference failed its fresh measurement")

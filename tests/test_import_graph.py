@@ -662,7 +662,7 @@ LEVELS = (
         documentation_fetch documentation_mcp documentation_store dsh_romeo execution_validation
         final_report gitops harness_research mailbox_wire memory memory.overview model_mcp model_policy
         model_runtime model_skills native_usage observer_io operator_control performance_evidence
-        proposal_contract request_pool source_diversity storage storage.backups storage.files
+        proposal_contract request_pool source_diversity source_guard storage storage.backups storage.files
         storage.sqlite submission support support.budgets support.gains support.protocol
         support.redirects support.sources support.spreadsheet support.validation toolchain
         webapp webapp.project_protocol"""),

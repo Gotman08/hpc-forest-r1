@@ -72,6 +72,8 @@ DEFAULT = {
         "benchmark": ["{binary}", "256", "17", "4"],
         "repetitions": 3,
         "confirmation_repetitions": 5,
+        # Protocol 2: fresh interleaved pairs for a search candidate claiming minimum_gain.
+        "search_remeasure": 3,
         "warmups": 1,
         "timeout_seconds": 30,
         "build_timeout_seconds": 120,

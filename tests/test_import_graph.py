@@ -684,7 +684,7 @@ LEVELS = (
         search.baselines search.binary search.diagnostics search.policy"""),
     ("evaluation and generation", """
         backends codex_mailbox codex_process codex_worker evaluator matrix_worker native_matrix
-        node_harness ollama_backend source_request tree_observer"""),
+        node_harness ollama_backend remeasure source_request tree_observer"""),
     ("configuration", "config config_schema"),
     ("orchestration", """
         active_control active_scheduler completion forest_scheduler integration_policy mother

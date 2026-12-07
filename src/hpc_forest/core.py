@@ -299,6 +299,8 @@ class Outcome:
     median_seconds: float | None = None
     output_sha256: str | None = None
     output_verification: str | None = None
+    # Protocol 2: screening and fresh samples of a promising search candidate.
+    search_remeasure: dict | None = None
 
 
 def local_target_id() -> str:

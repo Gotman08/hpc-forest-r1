@@ -41,6 +41,7 @@ from .execution_validation import (
     requirements,
 )
 from .gitops import ensure_clean, git, worktree_changed
+from .remeasure import FreshSeries, holdout_workloads, tuned_build
 from .storage.files import atomic_bytes
 from .support.budgets import expired, time_left
 from .support.protocol import v2
@@ -140,7 +141,7 @@ def _summarize_rusage(samples: list[dict[str, float | int]]) -> dict[str, float 
     }
 
 
-class Evaluator:
+class Evaluator(FreshSeries):
     def __init__(self, root: Path, config: dict, manifest: dict, protocol_id: str, deadline: float | None):
         self.root, self.config = root, config
         self.protocol = config["protocol"]
@@ -169,7 +170,7 @@ class Evaluator:
         limit = float(self.protocol["build_timeout_seconds" if build else "timeout_seconds"])
         remaining = time_left(self.deadline, limit)
         result = run_process(
-            expand_command(self.protocol[name], **variables),
+            expand_command(self.command(name), **variables),
             self._cwd(variables, build),
             log,
             min(limit, remaining),
@@ -210,17 +211,18 @@ class Evaluator:
             self.last_wall_times["work_seconds"] = time.monotonic() - started
             lock.__exit__(None, None, None)
 
-    def _build(self, experiment: str, epoch: int, worktree: Path, commit: str, phase: str):
+    def _build(self, experiment: str, epoch: int, worktree: Path, commit: str, phase: str,
+               folder: str | None = None):
         verify_protected(self.root / "trusted", self.manifest)
         ensure_clean(worktree, commit)
         tree_hash = git(worktree, "rev-parse", "HEAD^{tree}")
         cache_key = evaluation_cache_key(tree_hash, self.protocol_id, epoch)
         outcome = Outcome("pending", commit=commit, tree_hash=tree_hash, cache_key=cache_key)
-        history = self.root / "logs" / f"e{epoch}" / experiment / phase
+        history = self.root / "logs" / f"e{epoch}" / experiment / (folder or phase)
         attempt = f"attempt-{len(list(history.glob('attempt-*'))) + 1:03d}"
         logs = history / attempt
         logs.mkdir(parents=True, exist_ok=False)
-        build = self.root / "builds" / f"e{epoch}" / experiment / phase / attempt
+        build = self.root / "builds" / f"e{epoch}" / experiment / (folder or phase) / attempt
         build.mkdir(parents=True, exist_ok=True)
         if v2(self.config):
             # Protocol 2 builds and runs an export of the exact commit: files that
@@ -339,8 +341,8 @@ class Evaluator:
         outcome.logs.append(str(destination))
 
     def _prepare(self, experiment: str, epoch: int, worktree: Path, commit: str, phase: str,
-                 *, warmups: bool = True):
-        outcome, variables, logs = self._build(experiment, epoch, worktree, commit, phase)
+                 *, warmups: bool = True, folder: str | None = None):
+        outcome, variables, logs = self._build(experiment, epoch, worktree, commit, phase, folder)
         return self._check(outcome, variables, logs, warmups=warmups)
 
     # True when the benchmark command is a protected runner rather than the candidate.
@@ -405,7 +407,8 @@ class Evaluator:
         """Keep a timed run's output for comparison, or check it with the contracted verifier."""
         outcome, variables, logs = item
         stdout = logs / f"sample-{index}.log"
-        verify = self.protocol.get("benchmark_verify")
+        # The contracted verifier knows only the measured workload, not a holdout one.
+        verify = self.protocol.get("benchmark_verify") if self.workload is None else None
         if verify:
             checked = run_process(expand_command(verify, **variables, output=str(stdout)), self._cwd(variables),
                                   logs / f"verify-{index}.log", self._timeout(), self.protocol["environment"])
@@ -505,8 +508,9 @@ class Evaluator:
 
     def evaluate(
         self, experiment: str, epoch: int, worktree: Path, commit: str, baseline: float | None,
-        *, reference_output: str | None = None,
+        *, reference_output: str | None = None, reference: dict | None = None,
     ) -> Outcome:
+        """Screen a candidate; reference names the epoch reference for a search remeasurement."""
         with self._target():
             try:
                 item = self._prepare(experiment, epoch, worktree, commit, "search")
@@ -514,6 +518,9 @@ class Evaluator:
                     if item[0].correct is not True:
                         break
                     self._sample(item, i)
+                t0 = baseline
+                if reference is not None and self.promising(item[0], baseline):
+                    t0 = self.search_remeasure(item, experiment, epoch, baseline, reference)
                 self._record_rusage(item)
                 if v2(self.config):
                     self._settle_search_outputs(item, epoch, reference_output)
@@ -522,7 +529,7 @@ class Evaluator:
                                               "The candidate modified its source tree during evaluation")
                 else:
                     ensure_clean(worktree, commit)
-                return self._finalize(item[0], baseline)
+                return self._finalize(item[0], t0)
             finally:
                 verify_protected(self.root / "trusted", self.manifest)
 
@@ -669,6 +676,11 @@ class Evaluator:
                     for key in order:
                         if items[key][0].correct is True:
                             self._sample(items[key], repeat)
+                measured = items[winner["id"]][0].correct is True and items[reference["id"]][0].correct is True
+                holdouts = (self.holdout_series(items, reference["id"], winner["id"], epoch)
+                            if holdout_workloads(self.config) and measured else None)
+                tuned = (self.tuned_series(items, reference, winner["id"], epoch)
+                         if tuned_build(self.config) and measured else None)
                 ensure_clean(Path(reference["worktree"]), reference["commit"])
                 if worktree_changed(Path(winner["worktree"]), winner["commit"]):
                     self._candidate_fault(items[winner["id"]], "contract_violation",
@@ -681,7 +693,9 @@ class Evaluator:
                 return {"reference_times": list(base.times),
                         "winner_times": list(best.times) if best.correct is True else [],
                         "winner_status": best.status, "winner_reason": best.reason,
-                        "output_verification": best.output_verification}
+                        "output_verification": best.output_verification,
+                        **({"holdouts": holdouts} if holdout_workloads(self.config) else {}),
+                        **({"tuned_reference": tuned} if tuned_build(self.config) else {})}
             finally:
                 verify_protected(self.root / "trusted", self.manifest)
 
@@ -699,7 +713,7 @@ class ProjectEvaluator(Evaluator):
 
     def _sample_output(self, item, index):
         # The protected runner keeps the program's own output of the last timed run.
-        path = Path(item[1]["build"]) / "benchmark-run.log"
+        path = Path(item[1]["build"]) / ("benchmark-run.log" if self.workload is None else "holdout-run.log")
         if not path.is_file() or path.stat().st_size > MAX_VERIFIED_OUTPUT:
             return None
         return path.read_bytes()

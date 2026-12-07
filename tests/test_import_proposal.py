@@ -35,3 +35,12 @@ def test_a_test_path_is_still_refused_when_chosen_explicitly():
     proposal = infer_contract([("main.c", SOURCE), ("tests/t.c", SOURCE)])
     with pytest.raises(AppError, match="protégés"):
         validate_contract(proposal | {"editable_paths": ["main.c", "Tests/t.c"]})
+
+
+def test_the_proposal_states_the_output_check_and_the_measure_names_the_executable():
+    proposal = infer_contract([("Makefile", b"prog:\n"), ("main.c", SOURCE)])
+    assert "identique à celle du code d'origine" in proposal["expected_result"]
+    for command in ("prog 10", "make run"):
+        with pytest.raises(AppError, match="commencer par votre exécutable"):
+            validate_contract(proposal | {"benchmark_command": command})
+    assert validate_contract(proposal | {"benchmark_command": ""})["benchmark_command"] == ""

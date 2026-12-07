@@ -55,6 +55,8 @@ OPTIONAL_CONTRACT_FIELDS = {"forest_integration"}
 FOREST_INTEGRATIONS = (MEMORY_GUIDED, BEST_GRAFT)  # The first is the application default.
 # Fresh pairs for a search candidate that claims the minimum gain; 0 turns the remeasure off.
 DEFAULT_SEARCH_REMEASURE = CONFIG_DEFAULT["protocol"]["search_remeasure"]
+DEFAULT_EXPECTED_RESULT = ("La sortie du programme reste identique à celle du code d'origine, "
+                           "à 1e-9 près en valeur relative pour les nombres.")
 
 
 def unpack(files: list[tuple[str, bytes]]) -> tuple[list[tuple[str, bytes]], int]:
@@ -145,7 +147,8 @@ def infer_contract(files: list[tuple[str, bytes]]) -> dict:
                 else source[:100])
     return {
         "build_command": build, "test_command": test, "benchmark_command": "",
-        "expected_result": "", "editable_paths": editable, "target": "cpu",
+        # What the evaluator checks anyway: each measured output against the original's.
+        "expected_result": DEFAULT_EXPECTED_RESULT, "editable_paths": editable, "target": "cpu",
         "duration_minutes": 120, "statement": "", "target_description": "",
         "model": MODEL, "reasoning_effort": EFFORT,
         "search": search_settings({}), "generator_pool": [],
@@ -153,6 +156,19 @@ def infer_contract(files: list[tuple[str, bytes]]) -> dict:
         "seed": DEFAULT_SEED, "search_remeasure": DEFAULT_SEARCH_REMEASURE,
         "holdout_benchmark_command": "", "tuned_build_command": "",
     }
+
+
+def executable(contract: dict) -> str:
+    try:
+        first = shlex.split(contract["benchmark_command"])[0]
+    except (ValueError, IndexError) as exc:
+        raise AppError("Indiquez le chemin de l'exécutable dans la commande à mesurer.") from exc
+    if first.startswith("./"):
+        first = first[2:]
+    if "/" not in first and not contract["benchmark_command"].lstrip().startswith("./"):
+        raise AppError("La commande à mesurer doit commencer par votre exécutable, par exemple "
+                       "./programme 512 ou ./build/programme 512.")
+    return relative_name(first)
 
 
 def validate_contract(value: dict) -> dict:
@@ -196,6 +212,9 @@ def validate_contract(value: dict) -> dict:
                     shlex.split(line)
         except ValueError as exc:
             raise AppError("Une commande contient des guillemets non fermés.") from exc
+    if value["benchmark_command"].strip():
+        # Checked when saved, not only at launch: the measured command names the built executable.
+        executable(value)
     holdout = value["holdout_benchmark_command"]
     if holdout.strip() and shlex.split(holdout)[:1] != shlex.split(value["benchmark_command"])[:1]:
         raise AppError("La charge réservée doit lancer le même exécutable que la commande à mesurer.")

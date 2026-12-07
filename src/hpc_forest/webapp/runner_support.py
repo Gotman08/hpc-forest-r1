@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import sqlite3
 import tempfile
@@ -26,7 +25,7 @@ from ..execution_validation import environment
 from ..gitops import git
 from ..model_policy import generator_pool
 from .paths import MAX_EXPANDED, MAX_FILES, AppError, contained, regular_zip_entry, relative_name
-from .projects import DEFAULT_SEED, SOURCE_SUFFIXES, validate_contract
+from .projects import DEFAULT_SEED, SOURCE_SUFFIXES, executable, validate_contract
 
 
 def extract_verified(archive: Path, destination: Path) -> None:
@@ -47,18 +46,6 @@ def extract_verified(archive: Path, destination: Path) -> None:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with z.open(item) as source, target.open("wb") as output:
                     shutil.copyfileobj(source, output)
-
-
-def executable(contract: dict) -> str:
-    try:
-        first = shlex.split(contract["benchmark_command"])[0]
-    except (ValueError, IndexError) as exc:
-        raise AppError("Indiquez le chemin de l'exécutable dans la commande à mesurer.") from exc
-    if first.startswith("./"):
-        first = first[2:]
-    if "/" not in first and not contract["benchmark_command"].lstrip().startswith("./"):
-        raise AppError("La mesure doit lancer directement votre exécutable : ./programme ou ./build/programme.")
-    return relative_name(first)
 
 
 def editable_files(manifest: dict) -> list[str]:

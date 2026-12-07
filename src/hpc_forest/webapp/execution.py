@@ -280,9 +280,12 @@ class Missions:
                     "search_algorithms": {k: p.get("search_algorithms", []) for k, p in value["profiles"].items()}
                         if value else {},
                     "message": "Connecteur configuré ; l'accès au fournisseur choisi est vérifié sur le nœud au lancement."
-                    if value else "Configurer romeo.json dans le stockage de l'application."}
-        except (ValueError, KeyError, OSError, AppError):
-            return {"configured": False, "targets": [], "message": "Configuration ROMEO à vérifier."}
+                    if value else ("Connexion à ROMEO absente : créez le fichier " + str(self.settings_path)
+                                   + " d'après docs/romeo.example.json (guide : docs/APPLICATION.md, "
+                                   "section Configuration ROMEO).")}
+        except (ValueError, KeyError, OSError, AppError) as exc:
+            return {"configured": False, "targets": [],
+                    "message": "Le fichier " + str(self.settings_path) + " est invalide : " + str(exc)}
 
     def get(self, identifier):
         return self.store.get(identifier, "mission")

@@ -90,7 +90,8 @@ async function showRoute() {
       name=state.project?.name||"";
       view=projectView(state.project,state.uploads,state.projects);
     } else if(page==="prepare") {
-      const chosen=kind||projectId();
+      // A new browser remembers nothing: it opens the most recently updated project.
+      const chosen=kind||projectId()||state.projects[0]?.id;
       if(chosen) {
         const record=await api("/projects/"+chosen); if(token!==navigation) return;
         selectProject(record); name=state.project.name;
@@ -373,6 +374,12 @@ app.addEventListener("submit",event=>{
     }
   });
 });
+// A field to correct inside the folded advanced settings must be visible to be reported:
+// "invalid" does not bubble, and it fires before the browser focuses the field.
+app.addEventListener("invalid",event=>{
+  for(let folded=event.target.closest?.("details");folded;folded=folded.parentElement?.closest("details"))
+    folded.open=true;
+},true);
 app.addEventListener("input",event=>{
   if(event.target.id==="model-choice") {
     effortOptions(event.target.value,document.querySelector("#effort-choice").value);

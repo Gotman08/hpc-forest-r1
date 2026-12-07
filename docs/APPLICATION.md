@@ -43,7 +43,16 @@ L'option répétable `--campaign C:/campagnes/existante` inscrit un dossier cont
 2. **Préparation** : renseigner compilation, tests, commande mesurée, résultat
    attendu, périmètre modifiable, cible, durée, modèle et effort. « Contrat prêt »
    indique un formulaire complet, pas des tests déjà réussis. Préparer fige les
-   entrées ; **Lancer sur ROMEO** soumet le job.
+   entrées ; **Lancer sur ROMEO** soumet le job. Un bouton de lancement désactivé
+   affiche sa raison, par exemple l'absence de `romeo.json`.
+   Sans tests, une exécution courte du programme sert de commande de test : la
+   sortie de chaque version mesurée est aussi comparée à celle du code d'origine
+   (écart relatif de 1e-9 pour les nombres), quand cette sortie ne varie pas d'une
+   exécution à l'autre. Une sortie qui contient un temps écoulé varie : la
+   comparaison est alors sautée. La commande mesurée commence par l'exécutable
+   compilé ; elle est vérifiée dès l'enregistrement. Chaque exécution de test ou de
+   mesure est arrêtée après 2 minutes et la mesure est répétée de nombreuses fois :
+   viser 1 à 20 secondes.
 3. **Mission** : suivre job, nœud, synchronisation, arbres, variantes, sources et
    mesures. Les combinaisons sont mesurées séparément. Analystes et décisions
    affichent uniquement les preuves reçues. Les durées disposent de leur propre
@@ -223,9 +232,12 @@ démarrage de l'adaptateur Python. Ce n'est pas automatiquement le temps d'un
 noyau CUDA seul. Référence et candidats partagent le contrat et la machine.
 
 Quatre champs facultatifs du contrat servent la fiabilité des mesures. Le
-formulaire de préparation les montre : la graine et la remesure dans la carte
-« Stratégie de recherche », la charge réservée et la compilation optimisée dans
-le contrat de vérification. `seed` fixe la graine de la campagne (entier de 0 à
+formulaire de préparation les range dans le bloc replié « Réglages avancés » :
+la graine et la remesure dans la carte « Stratégie de recherche », la charge
+réservée et la compilation optimisée dans « Mesures complémentaires ». Ce bloc
+contient aussi la configuration et validation et la stratégie de recherche. Il
+s'ouvre seul quand le contrat enregistré s'écarte des valeurs par défaut, ou
+quand un de ses champs est invalide. `seed` fixe la graine de la campagne (entier de 0 à
 1 000 000 000, 23 par défaut) ; elle est gelée dans le lancement, ce qui permet
 de répéter une mission sous plusieurs graines. `search_remeasure` (entier de 0
 à 20, 3 par défaut) donne le nombre de paires neuves, entrelacées avec la

@@ -256,3 +256,21 @@ test("The holdout workload and the tuned reference build are optional contract f
   const before=prepareView({...project,contract:legacy},{});
   assert(before.includes('name="holdout_benchmark_command" value=""')&&before.includes('name="seed" value="23"'));
 });
+
+test("A first user sees why a launch is disabled and finds the expert settings folded",()=>{
+  const contract={model:"gpt-6-luna",reasoning_effort:"max",generator_pool:[]};
+  const mission={id:"one",name:"Fixture",project_id:"project",target:"cpu",contract:{...contract,contract}};
+  const offline=preparedView(mission,{submission_enabled:false,submission_message:"Créez le fichier romeo.json",connection:{targets:[]}});
+  assert(offline.includes('data-action="launch" disabled'));
+  assert(offline.includes("ce poste n’est pas relié à ROMEO")&&offline.includes("Créez le fichier romeo.json"));
+  assert(!offline.includes("Vous pouvez maintenant lancer"));
+  const ready=preparedView(mission,{submission_enabled:true,connection:{targets:["cpu"]}});
+  assert(!ready.includes("Lancement impossible")&&ready.includes("Vous pouvez maintenant lancer"));
+  const base={build_command:"make",test_command:"",benchmark_command:"",expected_result:"",editable_paths:["a.c"],
+    target:"cpu",duration_minutes:60,model:"gpt-6-luna",reasoning_effort:"max",statement:"",target_description:"",
+    execution_validation:null,search:{algorithm:"ab-mcts-a",distribution:"gaussian"},seed:23,search_remeasure:3};
+  const project=contract=>({name:"P",state:"needs_input",ready:false,missing:[],contract});
+  assert(String(prepareView(project(base),{})).includes('<details class="advanced-settings"><summary>'));
+  for(const changed of [{seed:29},{holdout_benchmark_command:"./prog 2"},{search:{algorithm:"standard-mcts"}}])
+    assert(String(prepareView(project({...base,...changed}),{})).includes('<details class="advanced-settings" open>'));
+});

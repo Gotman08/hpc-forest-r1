@@ -19,19 +19,144 @@ from .core import (
     FileLock,
     ForestError,
     atomic_json,
+    baseline_experiment,
     digest,
     file_digest,
     mission_provenance,
     verify_protected,
 )
 from .evolution_archive import view as diversity_view
-from .forest import assignment, forest_plan, research_roles
+from .forest import (
+    BEST_GRAFT,
+    assignment,
+    best_graft_mother,
+    forest_plan,
+    pre_assembly_programs,
+    research_roles,
+    tree_leaders,
+)
 from .gitops import git
 from .model_skills import campaign_traces
+from .performance_evidence import thread_decomposition, timing_profile
 from .registry import Registry
 from .submission import delivery_manifest
 from .support.budgets import mandatory_final_g
 from .support.spreadsheet import inert_row
+
+
+def assembly_loss(root: Path, db, epoch: int) -> dict:
+    """(best K x best sqrt(P) among the finalists) / confirmed gain of the retained program.
+
+    The finalists are the best program of every tree before the assembly, whether or not it
+    reaches the confirmation plan: a program strong only in K or only in sqrt(P) is what an
+    assembly can lose. K is a finalist's 1-thread gain over the reference and sqrt(P) its
+    further p-thread factor, from the search samples of both. A descriptive ratio of measured
+    factors: never a score, a reward or a sum of gains. It applies to any campaign, so that
+    both arms of a pair read the same definition.
+    """
+    best = db.get("best_confirmed")
+    if not best or best.get("epoch") != epoch:
+        return {"status": "unavailable", "reason": "no_confirmed_program"}
+    leaders = tree_leaders(pre_assembly_programs(db.archive(epoch)))
+    if not leaders:
+        return {"status": "unavailable", "reason": "no_finalist"}
+    reference = baseline_experiment(epoch)
+    profiles = {reference: timing_profile(root, db.evaluation_payload(reference) or {}),
+                **{row["id"]: timing_profile(root, row) for row in leaders.values()}}
+    unreadable = [identity for identity, timing in profiles.items() if timing["unavailable_logs"]]
+    if unreadable:
+        return {"status": "unavailable", "reason": "timing_logs_unavailable", "program_ids": unreadable}
+    finalists = []
+    for row in leaders.values():
+        split = thread_decomposition(profiles[row["id"]], profiles[reference])
+        if split:
+            finalists.append({"id": row["id"], "tree_id": row["tree_id"], **split})
+    if not finalists:
+        # The protocol's samples record no matched 1-thread and p-thread configurations.
+        return {"status": "unavailable", "reason": "no_thread_configurations"}
+    retained = (best["reference_median_seconds"] / best["median_seconds"] if best.get("statistic") == "median"
+                else best["reference_seconds"] / best["mean_seconds"])
+    kernel = max(finalists, key=lambda finalist: finalist["kernel_gain"])
+    threads = max(finalists, key=lambda finalist: finalist["thread_factor"])
+    return {"status": "available", "finalists": finalists, "retained_id": best["experiment_id"],
+            "retained_gain": retained,
+            "best_kernel_gain": {"id": kernel["id"], "value": kernel["kernel_gain"]},
+            "best_thread_factor": {"id": threads["id"], "value": threads["thread_factor"]},
+            "lost_factor": kernel["kernel_gain"] * threads["thread_factor"] / retained,
+            "interpretation": "Descriptive ratio of measured factors; never a score or a sum of gains"}
+
+
+def graft_mechanism(post: dict) -> dict:
+    """How far best-graft-v1 operated, to read before concluding on a pair; never a score.
+
+    A step counts once it has a verdict: an infrastructure failure tried nothing. A retest is a
+    registry idea that was neutral or deleterious on its own base.
+    """
+    queue = post.get("candidate_queue", [])
+    tried = [step for step in post.get("steps", []) if step.get("verdict")]
+    ideas = [step for step in tried if (step.get("candidate") or {}).get("category") == "registry_idea"]
+    return {"tree_bests_queued": sum(item["category"] == "tree_best" for item in queue),
+            "tree_bests_attempted": sum((step.get("candidate") or {}).get("category") == "tree_best"
+                                        for step in tried),
+            "registry_ideas_queued": sum(item["category"] == "registry_idea" for item in queue),
+            "registry_ideas_attempted": len(ideas),
+            "registry_ideas_retested": sum(step["candidate"]["effect_on_own_base"].get("effect")
+                                           in {"neutral", "deleterious"} for step in ideas),
+            "grafts_kept": sum(step["verdict"]["decision"] == "kept" for step in tried)}
+
+
+def _graft_lines(post: dict, loss: dict) -> list[str]:
+    """rapport.md: every best-graft-v1 step with its base, candidate, measures and verdict."""
+    origin = {"tree_best": "meilleur d'un autre arbre", "registry_idea": "idée du registre"}
+    decision = {"kept": "gardé", "rejected": "non gardé"}
+    reasons = {"faster_beyond_threshold": "plus rapide au-delà du seuil", "below_threshold": "sous le seuil",
+               "not_faster": "pas plus rapide", "incorrect": "incorrect", "unmeasured": "non mesuré",
+               "duplicate_without_new_measurement": "doublon, aucune nouvelle mesure"}
+
+    def seconds(value):
+        return "—" if value is None else f"{value:.6f}"
+
+    def share(value):
+        return "—" if value is None else f"{value:.1%}"
+
+    lines = [f"Intégration finale : `{BEST_GRAFT}`, assemblage glouton sur le meilleur programme. "
+             f"Base initiale : `{post.get('initial_base_id')}` ; base finale : `{post.get('base_id')}`. "
+             "Une greffe devient la base seulement si elle est correcte et plus rapide que la base "
+             "au-delà du seuil max(gain minimal, 2 × écart-type relatif des échantillons).", "",
+             "| Étape | Base | Candidat | Origine | Programme | Base (s) | Programme (s) | Gain | Seuil | Verdict |",
+             "|---:|---|---|---|---|---:|---:|---:|---:|---|"]
+    for step in post.get("steps", []):
+        verdict, candidate = step.get("verdict") or {}, step.get("candidate") or {}
+        outcome = decision.get(verdict.get("decision"), "échec, score absent")
+        lines.append(
+            f"| {step['step']} | {step['base_id']} | {candidate.get('id', '—')} "
+            f"| {origin.get(candidate.get('category'), 'aucun candidat')} | {step.get('mission_id', '—')} "
+            f"| {seconds(verdict.get('base_seconds'))} | {seconds(verdict.get('result_seconds'))} "
+            f"| {share(verdict.get('gain'))} | {share(verdict.get('threshold'))} "
+            f"| {outcome}{' (' + reasons[verdict['reason']] + ')' if verdict.get('reason') else ''} |")
+    if post.get("stop_decision"):
+        lines += ["", f"Arrêt de l'assemblage : {post['stop_decision'].get('reason', '')}."]
+    mechanism = graft_mechanism(post)
+    lines += ["", "Mécanisme : meilleurs d'autres arbres essayés "
+              f"{mechanism['tree_bests_attempted']}/{mechanism['tree_bests_queued']} ; idées du registre essayées "
+              f"{mechanism['registry_ideas_attempted']}/{mechanism['registry_ideas_queued']}, dont neutres ou "
+              f"délétères {mechanism['registry_ideas_retested']} ; greffes gardées {mechanism['grafts_kept']}."]
+    if loss["status"] == "available":
+        lines += ["", f"Facteur perdu à l'assemblage : ×{loss['lost_factor']:.3f}, sur le meilleur programme "
+                  "de chaque arbre avant l'assemblage "
+                  f"(meilleur K ×{loss['best_kernel_gain']['value']:.3f} de `{loss['best_kernel_gain']['id']}`, "
+                  f"meilleur √P ×{loss['best_thread_factor']['value']:.3f} de `{loss['best_thread_factor']['id']}`, "
+                  f"gain retenu ×{loss['retained_gain']:.3f} de `{loss['retained_id']}`). "
+                  "Chiffre descriptif, jamais un score."]
+    else:
+        unavailable = {"no_confirmed_program": "aucun programme confirmé dans cette époque",
+                       "no_finalist": "aucun programme correct mesuré avant l'assemblage",
+                       "timing_logs_unavailable": "journaux d'échantillons absents ou illisibles pour "
+                                                  + ", ".join(f"`{i}`" for i in loss.get("program_ids", [])),
+                       "no_thread_configurations": "le protocole n'enregistre pas de configurations "
+                                                   "appariées à 1 et à p threads"}
+        lines += ["", f"Facteur perdu à l'assemblage : indisponible ({unavailable[loss['reason']]})."]
+    return lines + [""]
 
 
 def report(root: Path, output: Path | None = None) -> Path:
@@ -129,6 +254,14 @@ def report(root: Path, output: Path | None = None) -> Path:
             "search_diagnostics": diagnostics(config, db.rows("SELECT * FROM trials ORDER BY created,id")),
         }
         payload["active_architecture"] = export_active(db, output)
+        if best_graft_mother(config):
+            payload["forest_integration"] = {
+                "policy": BEST_GRAFT, "control_contract": db.get("control_contracts", {}).get("integration"),
+                "initial_base_id": (postprocess or {}).get("initial_base_id"),
+                "final_base_id": (postprocess or {}).get("base_id"),
+                "steps": len((postprocess or {}).get("steps", [])),
+                "mechanism": graft_mechanism(postprocess or {}),
+                "assembly_loss": assembly_loss(root, db, db.get("current_epoch", 1))}
         historical = historical_advisor(config, db.get("advisor_totals", {}))
         if historical is not None:
             payload["advisor"] = historical
@@ -218,6 +351,8 @@ def report(root: Path, output: Path | None = None) -> Path:
                 subject, objective = (child[key].replace("|", "\\|").replace("\n", " ") for key in ("subject", "objective"))
                 lines += [f"| {child['role']} | {subject} | {objective} |"]
             lines += [""]
+        if "forest_integration" in payload:
+            lines += _graft_lines(postprocess or {}, payload["forest_integration"]["assembly_loss"])
         if payload["search_topology"]["policy"] == "binary-greedy":
             lines += ["Recherche : `binary-greedy` ; au plus deux enfants par nœud. "
                       "La branche écartée reste archivée et n'est plus développée.", ""]

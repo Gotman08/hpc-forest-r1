@@ -37,6 +37,7 @@ ne les avait comparés à AB-MCTS-A.
 | `spec.json` | GPT-6 Luna, effort max | `cases/` | 30 min | 6 |
 | `spec-deepseek.json` | DeepSeek V4.1 Flash via dsh-romeo, effort max | `cases/` | 60 min | 15 |
 | `spec-v5-deepseek.json` | DeepSeek V4.1 Flash via dsh-romeo, effort max | `cases-v5/` | 90 min | 15 |
+| `spec-melanges-ergo-deepseek.json` | DeepSeek et Ergo selon le bras | `cases-v5/` | 60 min | 12 |
 
 Les études ne se mélangent pas : tâches, budget ou moteur diffèrent. La v5 remplace les tâches
 de la v4, dont les entrées étaient trop petites (section suivante).
@@ -98,6 +99,27 @@ reste possible même avec une Mère lente.
 
 Skills de projet : aucun, pour les trois politiques. Une mission lancée par l'application ne
 pose pas `config.skills`, comme en v4. Le moteur est le commit épinglé par `remote-pipeline`.
+
+## Étude des mélanges de modèles
+
+Question : Mother doit-elle tourner sur un modèle plus fort que les arbres ? Un bras peut
+fixer `model` et `reasoning_effort` (Mother, sa critique, les analystes, l'assemblage final)
+et `generator_pool` (les modèles des arbres). Sans ces clés, le bras garde le modèle de
+l'étude et aucun mélange.
+
+`spec-melanges-ergo-deepseek.json` croise deux facteurs, avec AB-MCTS-A gaussien partout :
+
+| Bras | Mother | Arbres |
+|---|---|---|
+| `mere-ds-arbres-ds` (référence) | DeepSeek V4.1 Flash, max | DeepSeek V4.1 Flash, max |
+| `mere-ergo-arbres-ds` | Amazon Ergo, max | DeepSeek V4.1 Flash, max |
+| `mere-ergo-arbres-ergo` | Amazon Ergo, max | Amazon Ergo, max |
+| `mere-ds-arbres-ergo` | DeepSeek V4.1 Flash, max | Amazon Ergo, max |
+
+Tâches v5, 60 min, graines 23 et 1009 : 24 missions, deux vagues de 12. Les deux modèles
+passent par la même passerelle dsh-romeo. Le lancement refuse une mission si la passerelle
+ne sert pas chacun de ses modèles. Avec deux répétitions par tâche, l'étude décrit un
+comportement. Elle ne tranche pas : des missions identiques varient déjà de x12,8 à x16,5.
 
 ## Commandes
 

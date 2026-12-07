@@ -244,7 +244,10 @@ def test_collect_reads_a_confirmed_campaign_and_checks_its_identity(config, tmp_
             "cases": [{"name": "matmul"}], "analysis": {"minimum_gain": 0.03, "confidence": 0.95,
                                                         "bootstrap_resamples": 1000, "bootstrap_seed": 1}}
     plan = tmp_path / "plan.json"
-    plan.write_text(json.dumps({"schema": ablation.PLAN, "spec": spec, "runs": [run, wrong, missing]}))
+    other_model = {**run, "index": 3, "stage": "matmul-rs-r3", "replicate": 3,
+                   "model": "dsh-ergo-1m", "generator_pool": []}
+    plan.write_text(json.dumps({"schema": ablation.PLAN, "spec": spec,
+                                "runs": [run, wrong, missing, other_model]}))
     rows = json.loads(ablation.collect(plan, tmp_path / "out", tmp_path / "runs").read_text())["runs"]
     assert rows[0]["status"] == "measured" and rows[0]["speedup"] > 0
     assert rows[0]["progress_state"] == "completed" and rows[0]["research"]["trials"] >= 1
@@ -258,10 +261,13 @@ def test_collect_reads_a_confirmed_campaign_and_checks_its_identity(config, tmp_
     assert rows[1]["status"] == "protocol_mismatch" and rows[1]["speedup"] is None
     assert len(rows[1]["identity_problems"]) == 2
     assert rows[2]["status"] == "missing"
+    # A registry whose control model is not the arm's: refused too.
+    assert rows[3]["status"] == "protocol_mismatch"
+    assert rows[3]["identity_problems"] == ["model recipe != planned dsh-ergo-1m"]
     result = ablation.report(tmp_path / "out" / "runs.json", tmp_path / "out")
     assert "Recherches sans mesure confirmée" in result.read_text(encoding="utf8")
     assert json.loads((tmp_path / "out" / "analysis.json").read_text())["statuses"] == {
-        "measured": 1, "protocol_mismatch": 1, "missing": 1}
+        "measured": 1, "protocol_mismatch": 2, "missing": 1}
 
 
 def test_tree_shape_skips_integrations_and_counts_depth_from_each_tree(tmp_path):
@@ -394,3 +400,68 @@ def test_in_place_freeze_writes_each_submitted_command(tmp_path):
         assert Path(run["remote_bundle"]).is_file()
         assert (study / "runs" / (run["stage"] + ".sh")).read_text(encoding="utf8") == run["arguments"]["command"] + "\n"
     assert not (study / "pipeline.json").exists() and not (study / "upload").exists()
+
+
+MIXES = Path(__file__).resolve().parents[1] / "examples" / "ablation" / "spec-melanges-ergo-deepseek.json"
+DSH = {"base_url": "http://romeo1.example:11354/v1", "api_key_file": "/home/test/.config/forest/key"}
+
+
+def test_model_mix_study_is_a_two_by_two_of_mother_and_tree_models():
+    spec = ablation.load_spec(MIXES)
+    v5 = ablation.load_spec(V5)
+    assert spec["cases"] == v5["cases"] and spec["analysis"] == v5["analysis"]
+    assert {json.dumps(a["search"], sort_keys=True) for a in spec["arms"]} == {
+        json.dumps(v5["arms"][0]["search"], sort_keys=True)}
+    models = {arm["name"]: ablation.arm_models(spec, arm) for arm in spec["arms"]}
+    deepseek, ergo = "dsh-deepseek-v4.1-flash-1017-1m", "dsh-ergo-1m"
+    mother = {name: value["model"] for name, value in models.items()}
+    trees = {name: [p["model"] for p in value["generator_pool"]] or [value["model"]]
+             for name, value in models.items()}
+    assert mother == {"mere-ds-arbres-ds": deepseek, "mere-ergo-arbres-ds": ergo,
+                      "mere-ergo-arbres-ergo": ergo, "mere-ds-arbres-ergo": deepseek}
+    assert trees == {"mere-ds-arbres-ds": [deepseek], "mere-ergo-arbres-ds": [deepseek],
+                     "mere-ergo-arbres-ergo": [ergo], "mere-ds-arbres-ergo": [ergo]}
+    runs = ablation.design(spec)
+    assert len(runs) == 24 and max(r["wave"] for r in runs) == 1
+
+
+@pytest.mark.parametrize("arm,message", [
+    ({"name": "x", "search": {"algorithm": "ab-mcts-a"}, "skills": True}, "optionally its models"),
+    ({"name": "x", "search": {"algorithm": "ab-mcts-a"},
+      "generator_pool": [{"model": "dsh-deepseek-v4.1-flash-1017-1m", "reasoning_effort": "max"}]},
+     "control model alone"),
+    ({"name": "x", "search": {"algorithm": "ab-mcts-a"}, "model": "dsh-ergo-1m", "reasoning_effort": "none"},
+     "Arm x"),
+])
+def test_arm_models_are_validated_like_a_mission(tmp_path, arm, message):
+    spec = json.loads(MIXES.read_text(encoding="utf8"))
+    spec["arms"][1] = arm
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(spec), encoding="utf8")
+    with pytest.raises(ForestError, match=message):
+        ablation.load_spec(path)
+
+
+def test_freeze_gives_each_arm_its_mother_and_tree_models(tmp_path):
+    spec = json.loads(MIXES.read_text(encoding="utf8"))
+    spec.update(name="melanges-test", seeds=[23, 1009],
+                cases=[{**c, "folder": str(MIXES.parent / c["folder"])} for c in spec["cases"]
+                       if c["name"] == "matmul"])
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(spec), encoding="utf8")
+    connection = {**copy.deepcopy(CONNECTION), "dsh_romeo": DSH}
+    plan = json.loads(ablation.freeze(path, tmp_path / "work", connection).read_text(encoding="utf8"))
+    assert len(plan["runs"]) == 4 * 2
+    loaded = ablation.load_spec(path)
+    for run in plan["runs"]:
+        arm = next(a for a in loaded["arms"] if a["name"] == run["arm"])
+        wanted = ablation.arm_models(loaded, arm)
+        assert (run["model"], run["reasoning_effort"], run["generator_pool"]) == (
+            wanted["model"], wanted["reasoning_effort"], wanted["generator_pool"])
+        launch = json.loads((tmp_path / "work" / "application" / "missions" / run["mission_id"]
+                             / "launch.json").read_text(encoding="utf8"))
+        assert launch["dsh_romeo"]["base_url"] == DSH["base_url"]
+    report = ablation.render({**ablation.analyse({"schema": ablation.RUNS, "spec": loaded, "runs": [
+        {**r, "status": "absent", "speedup": None} for r in plan["runs"]]})})
+    assert "## Modèles des bras" in report and "| mere-ergo-arbres-ds | dsh-ergo-1m (max) | " \
+        "dsh-deepseek-v4.1-flash-1017-1m (max) |" in report

@@ -2,8 +2,10 @@
 
 Each run is the production pipeline: Mother plans N subjects, N trees search, the best
 programs are assembled and the winner is confirmed. Only `search` (the policy that grows
-each tree) and the TreeQuest seed differ between runs; the seed is shared by every policy
-of one block, so a block compares the policies under the same conditions.
+each tree), the arm's models and the TreeQuest seed differ between runs; the seed is shared
+by every arm of one block, so a block compares the arms under the same conditions. An arm
+may set `model` and `reasoning_effort` (Mother, her critique, the analysts, the assembly)
+and `generator_pool` (the models of the research trees); otherwise it uses the study's model.
 
     python -m hpc_forest.webapp.ablation freeze SPEC --work DIR --connection romeo-public.json
     python -m hpc_forest.webapp.ablation remote-pipeline SPEC --connection romeo-public.json \
@@ -39,7 +41,8 @@ from pathlib import Path
 
 from hpc_forest.search.policy import settings as search_settings
 
-from ..core import ForestError, atomic_json, digest, file_digest
+from ..core import ForestError, InfrastructureError, atomic_json, digest, file_digest
+from ..model_policy import generator_pool
 from ..reliability import read_campaign
 from .execution import freeze_bundle, job_arguments
 from .projects import Projects
@@ -52,8 +55,9 @@ ANALYSIS = "hpc-forest-ablation-analysis-v1"
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 CASE_KEYS = {"name", "folder", "build_command", "test_command", "benchmark_command",
              "editable_paths", "expected_result_file", "statement"}
-# The launch fields that may differ between two runs of one case: identities, policy, seed.
-VARYING = {"id", "session_id", "search", "seed", "input_sha256"}
+# The launch fields that may differ between two runs of one case: identities, policy, models, seed.
+VARYING = {"id", "session_id", "search", "seed", "input_sha256", "model", "effort", "generator_pool"}
+ARM_KEYS = {"name", "search", "model", "reasoning_effort", "generator_pool"}
 EXACT_LIMIT = 20  # Pairs up to which the sign-flip test enumerates every assignment.
 
 
@@ -76,12 +80,22 @@ def load_spec(path: Path) -> dict:
     names = [arm.get("name") if isinstance(arm, dict) else None for arm in arms]
     _require(all(isinstance(n, str) and NAME.fullmatch(n) for n in names)
              and len(set(names)) == len(names), "Each arm needs a unique safe name")
+    _require(all(isinstance(spec.get(key), str) and spec[key] for key in ("model", "reasoning_effort")),
+             "The study needs a default model and its effort")
     for arm in arms:
-        _require(set(arm) == {"name", "search"}, "An arm is a name and a search policy only")
+        _require({"name", "search"} <= set(arm) <= ARM_KEYS,
+                 "An arm is a name, a search policy and optionally its models: " + ", ".join(sorted(ARM_KEYS)))
         # The policy validator owns the allowed values; the arm keeps its normalized form.
         arm["search"] = search_settings({"search": arm["search"]})
-    _require(len({json.dumps(arm["search"], sort_keys=True) for arm in arms}) == len(arms),
-             "Two arms use the same search policy")
+        models = arm_models(spec, arm)
+        try:
+            pool = generator_pool(models)
+        except InfrastructureError as exc:
+            raise ForestError("Arm " + arm["name"] + ": " + str(exc)) from None
+        if "generator_pool" in arm:
+            arm["generator_pool"] = pool if arm["generator_pool"] else []
+    _require(len({json.dumps(_arm_identity(spec, arm), sort_keys=True) for arm in arms}) == len(arms),
+             "Two arms use the same search policy and models")
     _require(spec.get("reference_arm") in names, "The reference arm must be one of the arms")
     cases = spec.get("cases")
     _require(isinstance(cases, list) and len(cases) >= 1, "An ablation needs cases")
@@ -94,8 +108,6 @@ def load_spec(path: Path) -> dict:
              "blocks_per_wave must be a positive integer")
     _require(type(spec.get("duration_minutes")) is int and 1 <= spec["duration_minutes"] <= 1440,
              "duration_minutes must be between 1 and 1440")
-    _require(all(isinstance(spec.get(key), str) and spec[key] for key in ("model", "reasoning_effort")),
-             "The model and its effort are fixed for every run")
     analysis = spec.get("analysis")
     _require(isinstance(analysis, dict) and set(analysis) == {
         "minimum_gain", "confidence", "bootstrap_resamples", "bootstrap_seed"}
@@ -104,6 +116,21 @@ def load_spec(path: Path) -> dict:
         and type(analysis["bootstrap_seed"]) is int,
         "analysis needs minimum_gain, confidence, bootstrap_resamples >= 1000 and bootstrap_seed")
     return spec
+
+
+def arm_models(spec: dict, arm: dict) -> dict:
+    """The control model of an arm (Mother, critique, analysts, assembly) and its tree pool.
+
+    An arm that names no model uses the study's model with no pool: the search-policy
+    ablations keep their meaning. An empty pool means the control model grows the trees.
+    """
+    return {"model": arm.get("model", spec["model"]),
+            "reasoning_effort": arm.get("reasoning_effort", spec["reasoning_effort"]),
+            "generator_pool": arm.get("generator_pool", [])}
+
+
+def _arm_identity(spec: dict, arm: dict) -> dict:
+    return {"search": arm["search"], **arm_models(spec, arm)}
 
 
 def design(spec: dict) -> list[dict]:
@@ -233,6 +260,7 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
     store = Store(work / "application")
     projects = Projects(store)
     searches = {arm["name"]: arm["search"] for arm in spec["arms"]}
+    models = {arm["name"]: arm_models(spec, arm) for arm in spec["arms"]}
     project_ids = {}
     for case in spec["cases"]:
         folder = (spec_path.parent / case["folder"]).resolve(strict=True)
@@ -245,8 +273,7 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
                 "test_command": case["test_command"], "benchmark_command": case["benchmark_command"],
                 "editable_paths": case["editable_paths"], "expected_result": expected,
                 "statement": case["statement"], "target": "cpu",
-                "duration_minutes": spec["duration_minutes"], "model": spec["model"],
-                "reasoning_effort": spec["reasoning_effort"], "search": searches[arm]})
+                "duration_minutes": spec["duration_minutes"], **models[arm], "search": searches[arm]})
     runs = []
     for run in design(spec):
         identifier, contract = project_ids[run["case"], run["arm"]]
@@ -257,6 +284,10 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
         sha = file_digest(bundle)
         _require(launch["search"] == searches[run["arm"]] and launch.get("seed") == run["seed"],
                  "The frozen launch lost the arm's policy or seed")
+        wanted = models[run["arm"]]
+        _require(launch["model"] == wanted["model"] and launch["effort"] == wanted["reasoning_effort"]
+                 and launch["generator_pool"] == (generator_pool(wanted) if wanted["generator_pool"] else []),
+                 "The frozen launch lost the arm's models")
         local = upload / ("forest-app-" + mission["id"] + ".zip")
         shutil.copyfile(bundle, local)
         arguments = job_arguments(mission, settings, launch, sha)
@@ -272,13 +303,16 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
     for case in spec["cases"]:
         same = {digest({k: v for k, v in run["launch"].items() if k not in VARYING | {"engine_files"}})
                 for run in runs if run["case"] == case["name"]}
-        _require(len(same) == 1, "Runs of one case differ beyond policy and seed: " + case["name"])
+        _require(len(same) == 1, "Runs of one case differ beyond policy, models and seed: " + case["name"])
     plan = {"schema": PLAN, "spec": spec, "spec_sha256": file_digest(spec_path),
             "remote_dir": remote_dir, "engine_digest": engines.pop(),
             "engine": {"commit": engine_commit, "clean": True, "source": "pinned archive"}
             if engine_commit else _engine_commit(),
             "runs": [{k: v for k, v in run.items() if k != "launch"}
-                     | {"search": run["launch"]["search"], "duration_minutes": run["launch"]["duration_minutes"],
+                     | {"search": run["launch"]["search"], "model": run["launch"]["model"],
+                        "reasoning_effort": run["launch"]["effort"],
+                        "generator_pool": run["launch"]["generator_pool"],
+                        "duration_minutes": run["launch"]["duration_minutes"],
                         "allocation_seconds": run["launch"]["allocation_seconds"]} for run in runs],
             "preregistration": PREREGISTRATION}
     atomic_json(upload / "plan.json", plan)
@@ -387,6 +421,11 @@ def _verify_registry_identity(run: dict, campaign: dict) -> list[str]:
     algorithm = run["search"]["algorithm"]
     if not str(campaign.get("search_policy", "")).startswith(algorithm):
         problems.append(f"policy {campaign.get('search_policy')} != planned {algorithm}")
+    # Plans frozen before arms could set their models carry no model: nothing to compare.
+    if "model" in run and campaign.get("model") != run["model"]:
+        problems.append(f"model {campaign.get('model')} != planned {run['model']}")
+    if "generator_pool" in run and (campaign.get("generator_pool") or []) != run["generator_pool"]:
+        problems.append(f"generator pool {campaign.get('generator_pool')} != planned {run['generator_pool']}")
     return problems
 
 
@@ -639,7 +678,9 @@ def analyse(document: dict) -> dict:
     statuses = {}
     for run in runs:
         statuses[run["status"]] = statuses.get(run["status"], 0) + 1
+    models = {arm["name"]: arm_models(spec, arm) for arm in spec["arms"]} if "model" in spec else {}
     return {"schema": ANALYSIS, "study": spec["name"], "engine": document.get("engine"),
+            "arm_models": models,
             "confidence": settings["confidence"], "minimum_gain": settings["minimum_gain"],
             "engine_digest": document.get("engine_digest"), "planned_runs": len(runs),
             "statuses": statuses, "cells": cells, "contrasts": contrasts,
@@ -695,6 +736,15 @@ def render(analysis: dict) -> str:
               f"Recherches prévues : {analysis['planned_runs']}. "
               + ", ".join(f"{STATUS.get(k, k)} : {v}" for k, v in sorted(analysis["statuses"].items())) + ".",
               ""]
+    models = analysis.get("arm_models") or {}
+    if len({json.dumps(m, sort_keys=True) for m in models.values()}) > 1:
+        lines += ["## Modèles des bras", "", "| Bras | Mother, critique, analystes, assemblage | Arbres |",
+                  "|---|---|---|"]
+        for name, value in models.items():
+            trees = ", ".join(f"{p['model']} ({p['reasoning_effort']})" for p in value["generator_pool"]) or (
+                f"{value['model']} ({value['reasoning_effort']})")
+            lines.append(f"| {name} | {value['model']} ({value['reasoning_effort']}) | {trees} |")
+        lines.append("")
     lines += ["## Verdict", ""]
     if analysis.get("searched_runs") and not analysis.get("policy_decisions"):
         lines += ["- Attention : aucun arbre n'a reçu de deuxième essai. Les trois politiques ont fait "

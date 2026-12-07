@@ -3,6 +3,7 @@ import copy
 import json
 import math
 import os
+import shlex
 import sqlite3
 import subprocess
 from collections import defaultdict
@@ -292,14 +293,20 @@ def test_tree_shape_skips_integrations_and_counts_depth_from_each_tree(tmp_path)
     assert shape["mother_seconds"] == 1000.0 and shape["second_trial_budget_seconds"] == 1300 + 450 + 300
 
 
-def test_remote_pipeline_freezes_a_pinned_commit_before_the_missions():
+DEEPSEEK = EXAMPLE.with_name("spec-deepseek.json")
+
+
+def deepseek_pipeline(commit: str) -> dict:
     connection = {**copy.deepcopy(CONNECTION),
                   "dsh_romeo": {"base_url": "http://gateway.example:11317/v1",
                                 "api_key_file": "/home/test/.config/forest/romeo-llm.key"}}
+    return ablation.remote_pipeline(DEEPSEEK, connection, commit)
+
+
+def test_remote_pipeline_freezes_a_pinned_commit_before_the_missions():
     commit = "a" * 40
-    deepseek = EXAMPLE.with_name("spec-deepseek.json")
-    pipeline = ablation.remote_pipeline(deepseek, connection, commit)
-    spec = ablation.load_spec(deepseek)
+    pipeline = deepseek_pipeline(commit)
+    spec = ablation.load_spec(DEEPSEEK)
     runs = ablation.design(spec)
     freeze, missions, analyse = pipeline["stages"]
     assert [freeze["name"], missions["name"], analyse["name"]] == ["freeze", "missions", "analyse"]
@@ -312,14 +319,25 @@ def test_remote_pipeline_freezes_a_pinned_commit_before_the_missions():
     assert (missions["depends_on"], missions["condition"]) == (["freeze"], "afterok")
     assert missions["time_limit"] == "01:30:00" and missions["cpus_per_task"] == 2
     assert (analyse["depends_on"], analyse["condition"]) == (["missions"], "afterany")
+    lines = missions["command"].splitlines()
+    assert lines[1].startswith("stages=(") and lines[1].endswith(")")
+    assert shlex.split(lines[1][len("stages=("):-1]) == [run["stage"] for run in runs]
+    assert lines[-1] == f'bash /scratch/test/{spec["name"]}/runs/"$stage".sh'
+    with pytest.raises(ForestError, match="full commit"):
+        deepseek_pipeline("main")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="The array script runs in bash on a SLURM node")
+def test_each_array_task_runs_the_mission_of_its_index():
+    missions = deepseek_pipeline("a" * 40)["stages"][1]
+    spec = ablation.load_spec(DEEPSEEK)
+    runs = ablation.design(spec)
     for run in (runs[0], runs[17], runs[-1]):
         selected = subprocess.run(
             ["bash", "-c", missions["command"].replace("bash /scratch", "echo /scratch")],
-            env={"SLURM_ARRAY_TASK_ID": str(run["index"]), "PATH": os.environ["PATH"]},
+            env={**os.environ, "SLURM_ARRAY_TASK_ID": str(run["index"])},
             capture_output=True, text=True, check=True).stdout.strip()
         assert selected == f"/scratch/test/{spec['name']}/runs/{run['stage']}.sh"
-    with pytest.raises(ForestError, match="full commit"):
-        ablation.remote_pipeline(deepseek, connection, "main")
 
 
 def test_in_place_freeze_writes_each_submitted_command(tmp_path):

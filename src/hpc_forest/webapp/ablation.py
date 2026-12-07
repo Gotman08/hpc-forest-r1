@@ -218,8 +218,9 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
     spec = load_spec(spec_path)
     remote_dir = _remote_dir(spec, connection)
     if in_place:
-        # Compared as written: on ROMEO /scratch_p is a link, and the jobs use this spelling.
-        _require(str(work) == remote_dir, "An in-place freeze writes to the study directory itself")
+        # Compared as written, never resolved: on ROMEO /scratch_p is a link, and the jobs use
+        # this spelling. Path equality still accepts either separator on Windows.
+        _require(Path(work) == Path(remote_dir), "An in-place freeze writes to the study directory itself")
         work = Path(remote_dir)
     else:
         work = Path(work).resolve()

@@ -55,6 +55,18 @@ OPTIONAL_CONTRACT_FIELDS = {"forest_integration"}
 FOREST_INTEGRATIONS = (MEMORY_GUIDED, BEST_GRAFT)  # The first is the application default.
 # Fresh pairs for a search candidate that claims the minimum gain; 0 turns the remeasure off.
 DEFAULT_SEARCH_REMEASURE = CONFIG_DEFAULT["protocol"]["search_remeasure"]
+# A new project measures its program on 16 ROMEO cores (17 reserved: one for the model client).
+# The models may parallelize; a sequential version stays valid (parallelism not required).
+# Historical contracts without execution_validation keep the one-core profile.
+DEFAULT_COMPUTE_CORES = 16
+
+
+def core_preset(cores: int) -> dict | None:
+    """The validation contract behind the form's core choice; one core means none."""
+    return ({"nodes": 1, "cpus_per_task": cores + 1, "required_threads": cores,
+             "parallelism": "not_required"} if cores > 1 else None)
+
+
 DEFAULT_EXPECTED_RESULT = ("La sortie du programme reste identique à celle du code d'origine, "
                            "à 1e-9 près en valeur relative pour les nombres.")
 
@@ -155,6 +167,7 @@ def infer_contract(files: list[tuple[str, bytes]]) -> dict:
         "evolution": evolution_settings({"evolution": {"enabled": True}}),
         "seed": DEFAULT_SEED, "search_remeasure": DEFAULT_SEARCH_REMEASURE,
         "holdout_benchmark_command": "", "tuned_build_command": "",
+        "execution_validation": requirements(core_preset(DEFAULT_COMPUTE_CORES)),
     }
 
 

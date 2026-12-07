@@ -45,6 +45,7 @@ export function syncValidationControls(form) {
 
 export function validationFormValues(values) {
   const result={...values}, config={};
+  delete result.compute_cores; // Mirrored in the validation fields by syncCores.
   const numbers=new Set(["nodes","sockets_per_node","cpus_per_task","threads_per_core",
     "required_threads","min_work_cpu_ns","min_parallel_cpu_ratio","mem_gb"]);
   const optional=new Set(["mem_gb","cpu_vendor","cpu_architecture","gcc_version"]);
@@ -82,4 +83,46 @@ export function validationSummary(value={},title="Configuration et validation") 
   const participation=region?html`<div><dt>Participation</dt><dd>${region.active_threads+" threads avec travail CPU · "+region.distinct_cpus+" CPU distincts"}</dd></div>`:"";
   const limitations=parallel?.limitations?html`<p class="small muted">La mesure du travail CPU ne prouve pas à elle seule sa contribution au résultat ; une revue du code reste nécessaire.</p>`:"";
   return String(html`<section class="card execution-validation"><h2>${title}</h2><dl class="key-values"><div><dt>Demandé</dt><dd>${resourceText}</dd></div>${threads}<div><dt>Allocation</dt><dd>${observed}</dd></div><div><dt>Calcul</dt><dd>${status}</dd></div>${cpu}${participation}</dl><p class="small muted">CPU réservés et threads de calcul sont vérifiés séparément. La justesse reste soumise aux tests protégés.</p>${limitations}<details><summary>Contrat et preuves enregistrées</summary><pre>${safeJSON(value||{})}</pre></details></section>`);
+}
+
+// The simple core choice of the main form. One core keeps the historical sequential profile
+// (no validation contract). N cores reserve N+1 CPUs, one for the model client, and give the
+// program N OpenMP threads without requiring parallel work: a sequential version stays valid.
+export const CORE_CHOICES=[1,4,8,16,32,64,96];
+export function corePreset(cores) {
+  return cores>1?{nodes:1,cpus_per_task:cores+1,required_threads:cores,parallelism:"not_required"}:null;
+}
+const PRESET_DEFAULTS={nodes:1,sockets_per_node:null,threads_per_core:1,parallelism:"not_required",
+  min_work_cpu_ns:5000,min_parallel_cpu_ratio:1.01,omp_proc_bind:"close",omp_places:"cores",omp_wait_policy:"active"};
+// The core count a contract stands for, or "custom" when the advanced settings changed it.
+export function presetCores(contract) {
+  const v=contract.execution_validation;
+  if(!v) return 1;
+  const extra=["mem_gb","cpu_vendor","cpu_architecture","gcc_version"].some(key=>v[key]!==undefined&&v[key]!==null);
+  const plain=Object.entries(PRESET_DEFAULTS).every(([key,value])=>v[key]===undefined||v[key]===value);
+  return !extra&&plain&&CORE_CHOICES.includes(v.required_threads)&&v.cpus_per_task===v.required_threads+1?
+    v.required_threads:"custom";
+}
+export function coresControl(contract) {
+  const chosen=contract.target==="gpu"?1:presetCores(contract);
+  const options=CORE_CHOICES.map(n=>html`<option value="${n}" ${chosen===n?"selected":""}>${n===1?"1 cœur · programme séquentiel":n+" cœurs"}</option>`);
+  return html`<label class="field">Cœurs pour votre programme<select name="compute_cores" ${contract.target==="gpu"?"disabled":""}>${options}<option value="custom" ${chosen==="custom"?"selected":""}>Réglage avancé</option></select><small>Cœurs ROMEO donnés au programme pendant les mesures. Au-delà de 1, les modèles peuvent paralléliser le calcul avec OpenMP ; une version séquentielle reste acceptée. La version d’origine est mesurée dans les mêmes conditions.</small></label>`;
+}
+// Keep the core choice and the advanced validation fields in agreement, whichever was edited.
+export function syncCores(form,target) {
+  const cores=form?.querySelector('[name="compute_cores"]');
+  if(!cores||!target?.name) return;
+  const set=(name,value)=>{ const field=form.querySelector(`[name="validation_${name}"]`); if(field) field.value=value; };
+  if(target.name==="target") {
+    cores.disabled=target.value==="gpu";
+    if(target.value==="gpu") { cores.value="1"; set("enabled","no"); }
+  } else if(target.name==="compute_cores"&&target.value!=="custom") {
+    const preset=corePreset(Number(target.value));
+    set("enabled",preset?"yes":"no");
+    if(preset) {
+      const values={...PRESET_DEFAULTS,...preset,sockets_per_node:"",mem_gb:"",cpu_architecture:"",cpu_vendor:"",gcc_version:""};
+      for(const [key,value] of Object.entries(values)) set(key,value);
+    }
+  } else if(target.name.startsWith("validation_")) cores.value="custom";
+  syncValidationControls(form);
 }

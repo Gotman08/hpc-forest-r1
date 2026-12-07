@@ -6,7 +6,7 @@ import {historyPage, HISTORY_PAGE_SIZES} from "./history.mjs";
 import {resultCharts} from "./result-charts.mjs";
 import {finalReport} from "./final-report.mjs";
 import {modelLabel, modelFields, requiresDsh} from "./models.mjs";
-import {validationControls, validationSummary} from "./validation.mjs";
+import {validationControls, validationSummary, coresControl, presetCores} from "./validation.mjs";
 export {modelLabel} from "./models.mjs";
 
 // Every argument is text unless it is html`` markup; extra takes an html`` attribute fragment.
@@ -66,7 +66,7 @@ function field(name,label,value,extra="",hint="",type="text") {
 // itself when the saved contract already departs from them, so no choice stays out of sight.
 function customizedSettings(c) {
   const search=c.search||{};
-  return Boolean(c.execution_validation||c.holdout_benchmark_command||c.tuned_build_command||
+  return Boolean(presetCores(c)==="custom"||c.holdout_benchmark_command||c.tuned_build_command||
     c.forest_integration||(c.generator_pool||[]).length||
     (search.algorithm&&(search.algorithm!=="ab-mcts-a"||search.distribution!=="gaussian"))||
     (c.seed!==undefined&&c.seed!==23)||(c.search_remeasure!==undefined&&c.search_remeasure!==3));
@@ -96,7 +96,7 @@ export function prepareView(project,info={}) {
   const duration=field("duration_minutes","Durée cible (minutes)",c.duration_minutes,html`min="1" max="1440" required`,"La répartition entre recherche, analyses et confirmation sera vérifiée avant exécution.","number");
   const targetDescription=field("target_description","Matériel cible de l’optimisation",c.target_description||"",html`rows="5" maxlength="6000" placeholder="CPU, threads, mémoire, GPU éventuel…"`,"Transmis à Mother, aux chercheurs et aux analystes. Distinguez la machine visée du matériel de mesure réservé sur ROMEO.","textarea");
   const statement=field("statement","Objectif et contraintes",c.statement,html`rows="5" placeholder="Interfaces à préserver, limites mémoire, formats…"`,"Précisez les fonctions à préserver et les limites à respecter.","textarea");
-  const execution=html`<section class="card">${cardTitle("Exécution")}${target}${duration}${durationNote(c.duration_minutes)}${modelFields(c,info)}<div class="fixed-setting">${icon("refresh")}<div><strong>Mémoire neuve</strong><small>Pour chaque nouvelle mission</small></div></div></section>`;
+  const execution=html`<section class="card">${cardTitle("Exécution")}${target}${coresControl(c)}${duration}${durationNote(c.duration_minutes)}${modelFields(c,info)}<div class="fixed-setting">${icon("refresh")}<div><strong>Mémoire neuve</strong><small>Pour chaque nouvelle mission</small></div></div></section>`;
   const save=html`<div class="sticky-actions"><span id="save-state" class="muted small">Contrat sauvegardé</span><div class="button-row"><button type="submit" class="button secondary">${icon("check")}Enregistrer le contrat</button>${button("Préparer le dossier ROMEO","prepare","arrow","primary",project.ready?html`type="button"`:html`type="button" disabled`)}</div></div>`;
   return html`${heading("Préparer la mission","Définissez ce que le programme doit faire et comment vérifier son résultat.",badge(project.state))}${status}<form id="contract-form"><div class="columns preparation-columns"><div class="column"><section class="card">${cardTitle("Contrat de vérification")}${checks}</section><section class="card">${cardTitle("Périmètre des modifications")}${scope}<p class="inline-note">${icon("lock")}Les fichiers originaux sont conservés.</p></section></div><aside class="column">${execution}<section class="card">${cardTitle("Consignes du projet")}${targetDescription}${statement}</section><section class="card connection-card">${icon("server")}<h3>Soumission ROMEO</h3><p>Le dossier est figé avant la soumission. La recherche continue sur ROMEO même si cet onglet ou le PC est fermé. Une réserve de 30 minutes complète la durée cible pour finaliser.</p></section></aside></div>${advancedSettings(c,info,expert)}${save}</form>`;
 }

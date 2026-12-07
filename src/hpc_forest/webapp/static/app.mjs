@@ -1,5 +1,5 @@
 import {api, html, render, trusted, short, focusKey, restoreFocus} from "./helpers.mjs";
-import {validationFormValues, syncValidationControls} from "./validation.mjs";
+import {validationFormValues, syncValidationControls, syncCores} from "./validation.mjs";
 import {icon} from "./icons.mjs";
 import {searchFormValues, syncGeneratorControls} from "./search.mjs";
 import {setModelCatalog, effortSelection, modelHelp} from "./models.mjs";
@@ -386,6 +386,7 @@ app.addEventListener("input",event=>{
   }
   if(event.target.closest("#contract-form")) {
     const form=document.querySelector("#contract-form");
+    syncCores(form,event.target);
     syncFormControls(form);
     state.dirty=true;
     state.drafts.set(state.project.id,{...Object.fromEntries(new FormData(form)),

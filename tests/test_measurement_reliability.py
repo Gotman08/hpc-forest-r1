@@ -31,7 +31,8 @@ def application(tmp_path):
         ("main.cpp", b"int main(){return 0;}"), ("tests/check.py", b"assert True")])
     contract = {**project["contract"], "build_command": "g++ main.cpp -o program",
                 "test_command": "python3 tests/check.py", "benchmark_command": "./program 123",
-                "expected_result": "Correct on every test", "duration_minutes": 10}
+                "expected_result": "Correct on every test", "duration_minutes": 10,
+                "execution_validation": None}  # The historical one-core profile.
     return store, settings, projects, project, contract
 
 

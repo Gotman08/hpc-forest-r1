@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 from . import dsh_romeo
@@ -79,3 +80,44 @@ def authenticate(executable: str, settings: dict, *, dsh_settings: dict | None =
     return {"authentication": "ChatGPT + dsh-romeo" if hosted and has_dsh else
             "dsh-romeo API key" if has_dsh else "existing-local-ChatGPT",
             "model_weights_on_romeo": has_dsh, "weight_digest_available": False}
+
+
+def verify_hosted_session(executable: str, settings: dict, *, timeout: int = 300) -> dict:
+    """Make one tiny ChatGPT call before the allocation starts its search.
+
+    `codex login status` reads the stored login only. It still reports a ChatGPT
+    login after the refresh token has expired; every model call of the mission
+    then fails with HTTP 401. A short real turn detects that case at launch.
+    """
+    hosted = [item for item in generator_pool(settings) if item["model"] != DSH_MODEL]
+    if not hosted:
+        return {}
+    model = hosted[0]["model"]
+    with tempfile.TemporaryDirectory(prefix="forest-login-") as folder:
+        try:
+            result = subprocess.run(
+                [executable, "exec", "--sandbox", "read-only", "--color", "never", "-C", folder,
+                 "--ignore-user-config", "--skip-git-repo-check", "--ephemeral", "--json",
+                 "--model", model, "--config", 'model_reasoning_effort="low"',
+                 "--config", 'model_provider="openai"', "--config", 'forced_login_method="chatgpt"', "-"],
+                input="Reply with exactly OK.", capture_output=True, text=True, timeout=timeout,
+                env={**os.environ, **environment(model)})
+        except (OSError, subprocess.TimeoutExpired):
+            raise InfrastructureError("The ChatGPT session check did not finish; sign in again "
+                                      "with codex login if it persists") from None
+    if result.returncode or not _turn_completed(result.stdout):
+        expired = "refresh token" in (result.stdout + result.stderr).lower()
+        raise InfrastructureError("ChatGPT authentication is unavailable; sign in again with codex login"
+                                  + (" (the refresh token has expired)" if expired else ""))
+    return {"hosted_session": "verified"}
+
+
+def _turn_completed(events: str) -> bool:
+    for line in events.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "turn.completed":
+            return True
+    return False

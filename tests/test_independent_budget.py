@@ -72,6 +72,8 @@ def test_romeo_852170_forecasts_a_final_g_turn_from_measured_code_turns(db, monk
     # Without a G sample, the research generations of the same model bound a final G turn.
     assert initial["integration_estimate_source"] == "generation:research+exclusive_evaluation"
     assert initial["final_g_seconds"] == pytest.approx(243.2 + 4.5)
+    # Pairwise rounds each combine new programs: no refinement round is forecast lower.
+    assert initial["refinement_g_seconds"] == initial["final_g_seconds"]
     # An intermediate integration of the search is the closest sample of a fusion turn.
     plan = db.get("forest_plan:1")["children"]
     monkeypatch.setattr(independent_budget, "children", lambda db, epoch: [

@@ -13,6 +13,16 @@ from .forest import best_graft_mother, pairwise_mother, research_roles
 from .integration_contract import limits
 from .support.budgets import mandatory_final_g
 
+# Before any G sample, a protected refinement round is a targeted change of the measured
+# assembly: it is budgeted at this share of the research generation median, the first turn at
+# the whole median. ROMEO job 853178 read 131 memory-guided missions (2026-12-07): in 30 of the
+# 32 missions with two or more G turns, every later turn took at most 0.6 of that median, while
+# first turns reached 1.24 of it at the 90th percentile. Replayed on those missions, the reserve
+# still covers the whole final phase in 124 of 131 (130 with a whole median per round) and frees
+# a median 4.5 minutes for research. The seven shortfalls come from long memory selection turns
+# and first turns, which this share does not forecast.
+REFINEMENT_SHARE = 0.6
+
 
 def required_assembly_rounds(config):
     # A guarded active search reserves one measured assembly and one further targeted
@@ -87,6 +97,7 @@ def forecast_independent(db, roles=(), *, now=None):
     intermediate = generations(c["role"] for c in children(db, epoch)
                                if c.get("kind") == "intermediate_integration")
     research = generations(research_roles(db))
+    refinement_g = None
     if history.get("generation:G"):
         final_g = generation("G") + evaluation("G")
         integration_source = "generation:G+evaluation_work:G"
@@ -99,9 +110,14 @@ def forecast_independent(db, roles=(), *, now=None):
     elif research and median(research) > bootstrap:
         final_g = median(research) + generic_evaluation
         integration_source = "generation:research+exclusive_evaluation"
+        if guided(config):
+            share = settings.get("refinement_share", REFINEMENT_SHARE)
+            refinement_g = max(bootstrap, share * median(research)) + generic_evaluation
     else:
         final_g = bootstrap + generic_evaluation
         integration_source = "initial_model_seconds+exclusive_evaluation"
+    # A measured G turn, an intermediate integration or the initial guess budgets every round alike.
+    refinement_g = final_g if refinement_g is None else min(final_g, refinement_g)
     integration_steps = max(1, len(research_roles(db)) - 1) if pairwise_mother(config) else 1
     integration = integration_steps * final_g
 
@@ -125,7 +141,7 @@ def forecast_independent(db, roles=(), *, now=None):
         # refinement of that combined program. Additional rounds stay optional.
         integration_steps = min(bounds["rounds"], required_assembly_rounds(config))
         call_seconds, calls, selection_seconds = typical_selection(bounds, integration_steps)
-        integration = integration_steps * final_g + selection_seconds
+        integration = final_g + (integration_steps - 1) * refinement_g + selection_seconds
         integration_source = "memory-guided-typical-selection+code+evaluation"
         selection_estimate = {"selection_call_seconds": call_seconds,
             "selection_calls_per_round": calls,
@@ -188,7 +204,8 @@ def forecast_independent(db, roles=(), *, now=None):
         "observed_at": observed, "target_deadline": deadline,
         "remaining_seconds": remaining, "reserve_seconds": reserve,
         "mother_seconds": typical("mother", bootstrap) if db.get("mother_enabled", False) else 0,
-        "final_g_seconds": final_g, "integration_steps": integration_steps,
+        "final_g_seconds": final_g, "refinement_g_seconds": refinement_g,
+        "integration_steps": integration_steps,
         "integration_seconds": integration, "integration_estimate_source": integration_source,
         **({"selection_seconds": selection_seconds, **selection_estimate} if guided(config) else {}),
         **graft_estimate,
@@ -220,7 +237,10 @@ def assembly_admission(db, *, now=None):
     call = estimate["selection_call_seconds"]
     completed = len(db.get(f"postprocess:{db.get('current_epoch')}", {}).get("steps", []))
     future = max(0, required_assembly_rounds(db.get("config")) - completed - 1)
-    future_seconds = safety * future * (step + call)
+    # Protected refinements are forecast as in the reserve, so the gate never refuses a round
+    # that the reserve kept time for.
+    refinement = estimate["refinement_g_seconds"] + estimate.get("graft_remeasure_seconds", 0.0)
+    future_seconds = safety * future * (refinement + call)
     finish += future_seconds
     read_required = finish + safety * 2 * call  # This read, then a selection decision.
     # A new round needs one decision. Additional reads are admitted separately;

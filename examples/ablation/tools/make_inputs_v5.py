@@ -95,6 +95,7 @@ def main() -> int:
     for name, build in (("byte_distance", byte_distance), ("graph_distances", graph_distances)):
         data = build(random.Random(f"{SEED}-{name}"))
         target = root / name / "data" / "benchmark.bin"
+        target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         print(f"{target}: {len(data)} octets")
     return 0

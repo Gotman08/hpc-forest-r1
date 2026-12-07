@@ -42,6 +42,7 @@ from pathlib import Path
 from hpc_forest.search.policy import settings as search_settings
 
 from ..core import ForestError, InfrastructureError, atomic_json, digest, file_digest
+from ..forest import MOTHER_PLANNINGS
 from ..model_policy import generator_pool
 from ..reliability import read_campaign
 from .execution import freeze_bundle, job_arguments
@@ -56,8 +57,9 @@ NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 CASE_KEYS = {"name", "folder", "build_command", "test_command", "benchmark_command",
              "editable_paths", "expected_result_file", "statement"}
 # The launch fields that may differ between two runs of one case: identities, policy, models, seed.
-VARYING = {"id", "session_id", "search", "seed", "input_sha256", "model", "effort", "generator_pool"}
-ARM_KEYS = {"name", "search", "model", "reasoning_effort", "generator_pool"}
+VARYING = {"id", "session_id", "search", "seed", "input_sha256", "model", "effort", "generator_pool",
+           "mother_planning"}
+ARM_KEYS = {"name", "search", "model", "reasoning_effort", "generator_pool", "mother_planning"}
 EXACT_LIMIT = 20  # Pairs up to which the sign-flip test enumerates every assignment.
 
 
@@ -87,6 +89,8 @@ def load_spec(path: Path) -> dict:
                  "An arm is a name, a search policy and optionally its models: " + ", ".join(sorted(ARM_KEYS)))
         # The policy validator owns the allowed values; the arm keeps its normalized form.
         arm["search"] = search_settings({"search": arm["search"]})
+        _require(arm.get("mother_planning", MOTHER_PLANNINGS[0]) in MOTHER_PLANNINGS,
+                 "Arm " + arm["name"] + ": mother_planning must be " + " or ".join(MOTHER_PLANNINGS))
         models = arm_models(spec, arm)
         try:
             pool = generator_pool(models)
@@ -95,7 +99,7 @@ def load_spec(path: Path) -> dict:
         if "generator_pool" in arm:
             arm["generator_pool"] = pool if arm["generator_pool"] else []
     _require(len({json.dumps(_arm_identity(spec, arm), sort_keys=True) for arm in arms}) == len(arms),
-             "Two arms use the same search policy and models")
+             "Two arms use the same search policy, models and Mother planning")
     _require(spec.get("reference_arm") in names, "The reference arm must be one of the arms")
     cases = spec.get("cases")
     _require(isinstance(cases, list) and len(cases) >= 1, "An ablation needs cases")
@@ -130,7 +134,12 @@ def arm_models(spec: dict, arm: dict) -> dict:
 
 
 def _arm_identity(spec: dict, arm: dict) -> dict:
-    return {"search": arm["search"], **arm_models(spec, arm)}
+    return {"search": arm["search"], **arm_models(spec, arm), "mother_planning": mother_planning_of(arm)}
+
+
+def mother_planning_of(arm: dict) -> str:
+    """How the arm's Mother prepares the forest; the application default when unnamed."""
+    return arm.get("mother_planning", MOTHER_PLANNINGS[0])
 
 
 def design(spec: dict) -> list[dict]:
@@ -261,6 +270,7 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
     projects = Projects(store)
     searches = {arm["name"]: arm["search"] for arm in spec["arms"]}
     models = {arm["name"]: arm_models(spec, arm) for arm in spec["arms"]}
+    plannings = {arm["name"]: mother_planning_of(arm) for arm in spec["arms"]}
     project_ids = {}
     for case in spec["cases"]:
         folder = (spec_path.parent / case["folder"]).resolve(strict=True)
@@ -273,7 +283,8 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
                 "test_command": case["test_command"], "benchmark_command": case["benchmark_command"],
                 "editable_paths": case["editable_paths"], "expected_result": expected,
                 "statement": case["statement"], "target": "cpu",
-                "duration_minutes": spec["duration_minutes"], **models[arm], "search": searches[arm]})
+                "duration_minutes": spec["duration_minutes"], **models[arm], "search": searches[arm],
+                "mother_planning": plannings[arm]})
     runs = []
     for run in design(spec):
         identifier, contract = project_ids[run["case"], run["arm"]]
@@ -288,6 +299,8 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
         _require(launch["model"] == wanted["model"] and launch["effort"] == wanted["reasoning_effort"]
                  and launch["generator_pool"] == (generator_pool(wanted) if wanted["generator_pool"] else []),
                  "The frozen launch lost the arm's models")
+        _require(launch.get("mother_planning", MOTHER_PLANNINGS[0]) == plannings[run["arm"]],
+                 "The frozen launch lost the arm's Mother planning")
         local = upload / ("forest-app-" + mission["id"] + ".zip")
         shutil.copyfile(bundle, local)
         arguments = job_arguments(mission, settings, launch, sha)
@@ -312,6 +325,7 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
                      | {"search": run["launch"]["search"], "model": run["launch"]["model"],
                         "reasoning_effort": run["launch"]["effort"],
                         "generator_pool": run["launch"]["generator_pool"],
+                        "mother_planning": run["launch"].get("mother_planning", MOTHER_PLANNINGS[0]),
                         "duration_minutes": run["launch"]["duration_minutes"],
                         "allocation_seconds": run["launch"]["allocation_seconds"]} for run in runs],
             "preregistration": PREREGISTRATION}

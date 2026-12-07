@@ -1,0 +1,93 @@
+# Ablation : AB-MCTS face aux témoins
+
+Question : à budget égal, la politique AB-MCTS-A fait-elle pousser des arbres qui livrent un
+programme plus rapide qu'un échantillonnage répété ou qu'un raffinement séquentiel ?
+Les deux témoins existent dans `search/policy.py` et `search/baselines.py`. Aucune expérience
+ne les avait comparés à AB-MCTS-A.
+
+## Plan
+
+- Unité : une mission ordinaire de l'application. Mother planifie N sujets, N arbres
+  cherchent, les meilleurs programmes sont assemblés, le vainqueur est confirmé.
+  Seule la politique de chaque arbre change entre les bras.
+- Bras : `ab-mcts-a` (gaussien, référence), `repeated-sampling`, `sequential-refinement`.
+- Tâches : `byte_distance` et `graph_distances` (programmes de blind-generalization-20261028,
+  tests publics seulement) et `matmul` (produit de matrices naïf, un cœur, n = 768).
+- Répétitions : 5 graines TreeQuest, 23, 1009, 2027, 3061 et 4093. Un bloc réunit les trois
+  bras d'une tâche avec la même graine et la même vague de lancement.
+- Vagues : les blocs d'une vague tournent ensemble. Une vague démarre quand la précédente a
+  fini, quel que soit son résultat. L'ordre des tâches tourne d'une répétition à l'autre.
+- Mesure : accélération confirmée = temps de la référence / temps du programme retenu, lue
+  dans le reçu de confirmation vérifié du registre (`reliability.read_campaign`).
+- Analyse préenregistrée (`PREREGISTRATION` dans `src/hpc_forest/webapp/ablation.py`) :
+  rapport des moyennes géométriques par paire de bras, intervalle bootstrap à 95 % (paires
+  rééchantillonnées dans chaque tâche), test apparié exact de changement de signe.
+  Une panne garde un score absent. Une analyse de sensibilité compte une recherche absente
+  comme une recherche sans gain.
+
+## Deux études
+
+| Fichier | Modèle | Durée de recherche | Blocs par vague | Vagues |
+|---|---|---:|---:|---:|
+| `spec.json` | GPT-6 Luna, effort max | 30 min | 2 | 8 |
+| `spec-deepseek.json` | DeepSeek V4.1 Flash via dsh-romeo, effort max | 20 min | 3 | 5 |
+
+Le 7 décembre 2026, la connexion ChatGPT de Codex sur ROMEO avait expiré. L'étude DeepSeek
+tourne sur une gateway RomeoLLM déjà allouée et mesure la même question avec un autre modèle.
+
+## Commandes
+
+Geler les 45 missions, sans soumission :
+
+```bash
+python -m hpc_forest.webapp.ablation freeze examples/ablation/spec.json \
+    --work ablation-work --connection romeo-public.json
+```
+
+`romeo-public.json` contient seulement des chemins ROMEO : `base_dir`, `codex_home`,
+`profiles.cpu` (`python`, `codex`, `architecture`, `spack_packages`) et, pour DeepSeek,
+`dsh_romeo` (`base_url`, `api_key_file`). Le gel écrit :
+
+- `upload/` : un paquet `forest-app-<mission>.zip` par mission et `plan.json` ;
+- `transfers.json` : chaque paquet et son empreinte, vers `<base_dir>/<nom de l'étude>/` ;
+- `pipeline.json` : les étapes SLURM par vagues, puis l'étape `analyse`.
+
+Ensuite, envoyer `upload/` vers `<base_dir>/<nom de l'étude>/`, puis préparer et soumettre
+`pipeline.json` avec `job_pipeline_prepare` et `job_pipeline_submit` du connecteur ROMEO.
+
+Sans transfert depuis le PC, un seul pipeline fait tout sur ROMEO :
+
+```bash
+python -m hpc_forest.webapp.ablation remote-pipeline examples/ablation/spec-deepseek.json \
+    --connection romeo-public.json --commit <SHA complet> --output pipeline.json
+```
+
+Sa première étape télécharge le commit épinglé depuis GitHub, gèle les missions sur place
+(`freeze --in-place`) et écrit `runs/<étape>.sh`, la commande exacte que l'application
+soumettrait. La vague 0 démarre seulement si ce gel réussit.
+L'étape `analyse` écrit `results/runs.json`, `results/analysis.json` et `results/RESULTATS.md`
+dans le dossier de l'étude. Sur une copie locale des dossiers `forest-app-*` :
+
+```bash
+python -m hpc_forest.webapp.ablation collect ablation-work/upload/plan.json \
+    --output resultats --runs-root copie-des-missions
+python -m hpc_forest.webapp.ablation report resultats/runs.json --output resultats
+```
+
+## Coût estimé
+
+Les recherches de 20 min de blind-generalization ont occupé leur job de 14 à 17 min, sur 2 cœurs.
+
+- Étude Luna : 45 jobs de 2 cœurs, limite 60 min chacun. Au plus 90 cœur·h réservés,
+  environ 40 cœur·h consommés. Durée murale de 4 à 8 h. Tokens non mesurés par le registre.
+- Étude DeepSeek : 45 jobs de 2 cœurs, limite 50 min chacun. Au plus 75 cœur·h réservés,
+  environ 27 cœur·h consommés. Durée murale d'environ 2 h. Les GPU de la gateway sont
+  partagés avec les autres travaux.
+
+## Limites
+
+- Cinq paires par tâche : un intervalle bootstrap à percentiles est trop étroit avec si peu
+  de paires. Le test exact ne suppose aucune loi.
+- La graine TreeQuest change entre répétitions. La variation dominante vient du modèle.
+- Le résultat vaut pour ces trois tâches, ce modèle, cet effort et cette durée.
+- N-Body CUDA est exclu : le parcours GPU de l'application n'est pas validé.

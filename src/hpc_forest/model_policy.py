@@ -4,27 +4,45 @@ from .core import InfrastructureError
 MODEL = "gpt-6-luna"
 EFFORT = "max"
 DSH_MODEL = "dsh-deepseek-v4.1-flash-1017-1m"
+KIMI_MODEL = "dsh-kimi-k3.1-pro-1m"
+ERGO_MODEL = "dsh-ergo-1m"
+# Served model names of the dsh-romeo fiches, with the efforts its launcher
+# sends (dsh-romeo, 2026-12-03): off/none, low, high, max for every model.
+# Amazon Ergo always reasons; it accepts low to max and the effort changes
+# nothing, so "none" is not offered for it.
+DSH_MODELS = {
+    DSH_MODEL: ("none", "low", "high", "max"),
+    KIMI_MODEL: ("none", "low", "high", "max"),
+    ERGO_MODEL: ("low", "high", "max"),
+}
 MODELS = {
     "gpt-6-luna": "GPT-6 Luna", "gpt-6.1-sol": "GPT-6.1 Sol", "gpt-6-astra": "GPT-6 Astra",
     "gpt-6.1-terra": "GPT-6.1 Terra", "gpt-6-sol": "GPT-6 Sol",
     "gpt-5.6-sol": "GPT-5.6 Sol", "gpt-5.6-terra": "GPT-5.6 Terra", "gpt-5.6-luna": "GPT-5.6 Luna",
     "gpt-daybreak-blue-latest": "GPT Daybreak Blue",
     DSH_MODEL: "DeepSeek V4.1 Flash 1017 · dsh-romeo",
+    KIMI_MODEL: "Kimi K3.1 Pro · dsh-romeo",
+    ERGO_MODEL: "Amazon Ergo · dsh-romeo",
 }
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
+def is_dsh(model) -> bool:
+    """A model served on ROMEO through the dsh-romeo gateway, not by OpenAI."""
+    return isinstance(model, str) and model in DSH_MODELS
+
+
 def efforts(model: str) -> tuple[str, ...]:
     # Codex catalogue and dsh-romeo launcher checked on 2026-10-29.
-    if model == DSH_MODEL:
-        return ("none", "low", "high", "max")
+    if is_dsh(model):
+        return DSH_MODELS[model]
     if model not in MODELS:
         return ()
     return EFFORTS + (() if model in {"gpt-6-luna", "gpt-5.6-luna"} else ("ultra",))
 
 
 def provider(model: str) -> str:
-    return "dsh-romeo" if model == DSH_MODEL else "openai"
+    return "dsh-romeo" if is_dsh(model) else "openai"
 
 
 def catalog() -> list[dict]:

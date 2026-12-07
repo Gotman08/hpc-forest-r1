@@ -42,12 +42,17 @@ tourne sur une gateway RomeoLLM déjà allouée et mesure la même question avec
 
 Pourquoi 60 min. Le pilote DeepSeek à 20 min (v2, annulé) a montré une étude sans objet. Dans
 les 16 registres qui ont atteint la recherche, chaque arbre a reçu un seul essai, toujours
-depuis la racine. Dans trois missions détaillées, sous la charge de 12 missions, la Mère a pris
-de 1 006 à 1 069 s des 1 200 s du budget (l'enquête seule : 1,3 à 5,2 M de tokens). Les arbres
-démarraient de 131 à 194 s avant l'échéance et un essai durait de 215 à 480 s. Or le premier
-pas des trois politiques est le même : générer un enfant de la racine. Elles ne diffèrent qu'à
-partir du deuxième essai d'un arbre. À 60 min, il reste environ 40 min de recherche, soit 4 à
-6 essais par arbre avec 3 essais simultanés par mission.
+depuis la racine. Sous la charge de 12 missions, la Mère a pris de 677 à 1 208 s avant le
+premier essai d'arbre (médiane 993 s, pour 1 200 s de budget). Son enquête a consommé de 0,29
+à 6,1 M de tokens (médiane 1,5 M). Un premier essai durait 322 s en médiane. Un deuxième essai
+n'est admis que si le temps restant couvre la réserve d'assemblage et de confirmation (438 à
+482 s) plus l'essai estimé (150 à 930 s). Il aurait fallu un budget d'environ 24 min pour la
+mission la plus rapide, 35 min en médiane. Or le premier pas des trois politiques est le même :
+générer un enfant de la racine. Elles ne diffèrent qu'à partir du deuxième essai d'un arbre.
+À 60 min, il reste environ 40 min de recherche, soit plusieurs essais par arbre avec 3 essais
+simultanés par mission. Le rapport mesure, mission par mission, le temps de la Mère et le
+budget minimal d'un deuxième essai. L'étude Luna à 30 min peut tomber dans le même cas : lire
+le tableau « Les politiques ont-elles agi ? » avant le verdict.
 
 ## Commandes
 

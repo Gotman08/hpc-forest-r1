@@ -189,11 +189,16 @@ def test_one_pair_per_case_gives_no_interval_and_no_verdict():
 def test_report_says_when_no_tree_got_a_second_trial():
     values = {(c, a, r): 2.0 for c in ("a", "b") for a in ("ref", "ctl") for r in range(1, 5)}
     document = run_doc(values)
-    for run in document["runs"]:
-        run["shape"] = {"trees": 3, "trials_per_tree": [1, 1, 1], "max_depth": 1, "policy_decisions": 0}
+    for index, run in enumerate(document["runs"]):
+        run["shape"] = {"trees": 3, "trials_per_tree": [1, 1, 1], "max_depth": 1, "policy_decisions": 0,
+                        "mother_seconds": 900.0 + 10 * index, "second_trial_budget_seconds": 2100.0}
+    document["spec"]["duration_minutes"] = 20
     text = ablation.render(ablation.analyse(document))
     assert "aucun arbre n'a reçu de deuxième essai" in text
     assert "| a | ref | 4 | 3 | 1 | 1 | 0 |" in text
+    # 16 runs: Mother from 900 s to 1,050 s, median 975 s.
+    assert "la Mère a pris 16,2 min en médiane (de 15 min à 17,5 min, 16 missions), pour un budget de 20 min" in text
+    assert "deuxième essai dans un arbre" in text and "35 min en médiane (de 35 min à 35 min, 16 missions)" in text
     for run in document["runs"]:
         if run["arm"] == "ref":
             run["shape"] = {"trees": 2, "trials_per_tree": [2, 5], "max_depth": 4, "policy_decisions": 5}
@@ -245,6 +250,7 @@ def test_collect_reads_a_confirmed_campaign_and_checks_its_identity(config, tmp_
     assert shape["trees"] >= 1 and shape["max_depth"] == 1
     assert sum(shape["trials_per_tree"]) == rows[0]["research"]["trials"]
     assert shape["policy_decisions"] == rows[0]["research"]["trials"] - shape["trees"]
+    assert shape["mother_seconds"] >= 0
     # The same registry read as another arm's run: refused, never scored for that arm.
     assert rows[1]["status"] == "protocol_mismatch" and rows[1]["speedup"] is None
     assert len(rows[1]["identity_problems"]) == 2

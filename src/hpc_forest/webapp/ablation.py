@@ -391,20 +391,43 @@ def _verify_registry_identity(run: dict, campaign: dict) -> list[str]:
 
 def _tree_shape(registry: Path, epoch: int) -> dict:
     """Trials and depth of each research tree. The three policies first generate a child of
-    the root: they can only differ from a tree's second trial, a policy decision."""
+    the root: they can only differ from a tree's second trial, a policy decision.
+
+    Also the time before the first tree trial (Mother) and the budget that the first decision
+    on a second trial needed: elapsed time + reserve + estimated trial, from the adaptive
+    admission rule. Below that budget, every tree keeps a single trial."""
     connection = sqlite3.connect(Path(registry).resolve().as_uri() + "?mode=ro", uri=True)
     try:
-        rows = connection.execute("SELECT role, mission FROM trials WHERE epoch=? AND role<>'G' "
+        rows = connection.execute("SELECT role, mission, created FROM trials WHERE epoch=? AND role<>'G' "
                                   "AND role NOT LIKE 'G-%'", (epoch,)).fetchall()
+        meta = dict(connection.execute("SELECT key, value FROM metadata WHERE key IN ('started','deadline')"))
+        settled = connection.execute("SELECT min(created) FROM events WHERE kind='research_node_settled'").fetchone()[0]
+        admissions = connection.execute("SELECT created, payload FROM events WHERE kind='adaptive_admission' "
+                                        "ORDER BY created").fetchall()
     finally:
         connection.close()
     trials, depth = {}, {}
-    for role, mission in rows:
+    for role, mission, _ in rows:
         trials[role] = trials.get(role, 0) + 1
         depth[role] = max(depth.get(role, 0), int(json.loads(mission).get("depth") or 0))
-    return {"trees": len(trials), "trials_per_tree": sorted(trials.values()),
-            "max_depth": max(depth.values(), default=0),
-            "policy_decisions": sum(count - 1 for count in trials.values())}
+    shape = {"trees": len(trials), "trials_per_tree": sorted(trials.values()),
+             "max_depth": max(depth.values(), default=0),
+             "policy_decisions": sum(count - 1 for count in trials.values()),
+             "mother_seconds": None, "second_trial_budget_seconds": None}
+    started = json.loads(meta["started"]) if "started" in meta else None
+    if not rows or type(started) not in (int, float):
+        return shape
+    shape["mother_seconds"] = min(created for _, _, created in rows) - started
+    for created, payload in admissions:
+        value = json.loads(payload)
+        roles = value.get("pending_roles") or []
+        if (settled is not None and created >= settled and len(roles) == 1 and roles[0] in trials
+                and type(value.get("reserve_seconds")) in (int, float)
+                and type(value.get("next_work_seconds")) in (int, float)):
+            shape["second_trial_budget_seconds"] = (created - started + value["reserve_seconds"]
+                                                    + value["next_work_seconds"])
+            break
+    return shape
 
 
 def collect(plan_path: Path, output: Path, runs_root: Path | None = None) -> Path:
@@ -600,6 +623,11 @@ def analyse(document: dict) -> dict:
                               sum(x["trials_per_tree"]) / x["trees"] for x in shapes) if shapes else None,
                           "median_max_depth": statistics.median(x["max_depth"] for x in shapes) if shapes else None,
                           "policy_decisions": sum(x["policy_decisions"] for x in shapes)})
+    shapes = [r["shape"] for r in runs if (r.get("shape") or {}).get("trees")]
+    timing = {}
+    for key in ("mother_seconds", "second_trial_budget_seconds"):
+        values = sorted(x[key] for x in shapes if type(x.get(key)) in (int, float))
+        timing[key] = [values[0], statistics.median(values), values[-1], len(values)] if values else None
     contrasts = {mode: [_contrast(runs, spec, cases, reference, control, mode == "absent_as_no_gain")
                         for control in arms if control != reference]
                  for mode in ("complete_pairs", "absent_as_no_gain")}
@@ -611,6 +639,8 @@ def analyse(document: dict) -> dict:
             "engine_digest": document.get("engine_digest"), "planned_runs": len(runs),
             "statuses": statuses, "cells": cells, "contrasts": contrasts,
             "searched_runs": sum(c["searched"] for c in cells),
+            "budget_seconds": spec["duration_minutes"] * 60 if "duration_minutes" in spec else None,
+            "timing": timing,
             "policy_decisions": sum(c["policy_decisions"] for c in cells),
             "failures": [{k: r.get(k) for k in ("stage", "status", "progress_state", "error", "identity_problems")}
                          for r in runs if r["status"] != "measured"],
@@ -621,6 +651,10 @@ def analyse(document: dict) -> dict:
 
 def _x(value, digits=2):
     return "—" if value is None else f"{value:.{digits}f}".replace(".", ",") + "×"
+
+
+def _minutes(seconds):
+    return _number(round(seconds / 60, 1)) + " min"
 
 
 def _number(value):
@@ -688,6 +722,18 @@ def render(analysis: dict) -> str:
                          f"| {_number(cell['median_max_depth'])} | {cell['policy_decisions']} |")
         lines += ["", "Une décision de politique est un essai après le premier d'un arbre. Avant, les trois "
                   "politiques génèrent un enfant de la racine. L'échantillonnage répété reste à la profondeur 1."]
+        timing, budget = analysis.get("timing") or {}, analysis.get("budget_seconds")
+        mother, second = timing.get("mother_seconds"), timing.get("second_trial_budget_seconds")
+        if mother:
+            lines += ["", f"Avant le premier essai d'arbre, la Mère a pris {_minutes(mother[1])} en médiane "
+                      f"(de {_minutes(mother[0])} à {_minutes(mother[2])}, {mother[3]} missions)"
+                      + (f", pour un budget de {_minutes(budget)}" if budget else "") + "."]
+        if second:
+            lines += ["", f"Budget minimal pour un deuxième essai dans un arbre, selon la règle d'admission "
+                      f"(temps écoulé, réserve d'assemblage et de confirmation, essai estimé) : "
+                      f"{_minutes(second[1])} en médiane (de {_minutes(second[0])} à {_minutes(second[2])}, "
+                      f"{second[3]} missions). En dessous, chaque idée reçoit un seul essai et les politiques "
+                      "ne décident rien."]
     for mode, title in (("complete_pairs", "Comparaisons appariées, paires complètes"),
                         ("absent_as_no_gain", "Sensibilité : recherche absente comptée sans gain (1,00×)")):
         lines += ["", f"## {title}", "",

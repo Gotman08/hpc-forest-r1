@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,9 @@ from hpc_forest.webapp.runner_support import editable_files, extract_verified, p
 from hpc_forest.webapp.store import Store
 
 RUNNER = Path(__file__).parents[1] / "src/hpc_forest/webapp/project_protocol.py"
+# The protected runner runs on ROMEO: bash commands and POSIX interpreter wrappers.
+POSIX = os.name == "posix" and shutil.which("bash") is not None
+posix_runner = pytest.mark.skipif(not POSIX, reason="The protected runner needs POSIX bash")
 
 
 def files(mapping: dict[str, str]) -> list[tuple[str, bytes]]:
@@ -200,6 +204,7 @@ RUN = ("import os\nfrom model.physics import energy\nos.makedirs('out', exist_ok
        "open('out/energy.dat', 'w').write('%.12f\\n' % energy(20000))\nprint('done')\n")
 
 
+@posix_runner
 def test_a_python_project_runs_with_forest_interpreter_and_compares_result_files(tmp_path):
     original = {"run.py": RUN, "model/physics.py": PHYSICS, "model/__init__.py": "", "check.py": "import run\n",
                 "out/.keep": ""}
@@ -215,6 +220,7 @@ def test_a_python_project_runs_with_forest_interpreter_and_compares_result_files
     assert (build / "forest-bin/python3").read_text().count(sys.executable) == 1
 
 
+@posix_runner
 def test_a_script_with_a_shebang_runs_although_the_upload_lost_its_mode(tmp_path):
     spec = python_spec(test_command="./check.sh", benchmark_command="./run.py")
     original = {"run.py": "#!/usr/bin/env python3\n" + RUN, "model/physics.py": PHYSICS, "model/__init__.py": "",
@@ -225,6 +231,7 @@ def test_a_script_with_a_shebang_runs_although_the_upload_lost_its_mode(tmp_path
     assert phase("benchmark").returncode == 0
 
 
+@posix_runner
 def test_a_python_program_that_rewrites_its_own_module_is_refused(tmp_path):
     tamper = RUN + "open('model/physics.py', 'w').write('def energy(n):\\n    return 1.6448\\n')\n"
     original = {"run.py": RUN, "model/physics.py": PHYSICS, "model/__init__.py": "", "check.py": ""}
@@ -245,7 +252,7 @@ def test_a_candidate_makefile_with_a_new_command_is_refused_before_building(tmp_
     phase, _ = protected(tmp_path, spec, original, candidate)
     result = phase("build")
     assert result.returncode == 1 and "beyond compiler and linker flags" in result.stderr
-    if shutil.which("cc"):
+    if POSIX and shutil.which("cc"):
         flags = {"Makefile": original["Makefile"].replace("-O2", "-O3 -fopenmp"), "main.c": original["main.c"]}
         phase, _ = protected(tmp_path / "flags", spec, original, flags)
         assert phase("build").returncode == 0

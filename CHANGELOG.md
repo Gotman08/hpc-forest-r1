@@ -2,6 +2,33 @@
 
 ## À venir
 
+- Dépendances, nouveaux fichiers et MPI d'un projet complet. Nouveaux champs
+  `libraries` (FFTW, BLAS et LAPACK, HDF5, NetCDF, GSL, Eigen, Boost, MPI) et
+  `python_packages`, proposés à l'import d'après les sources. Le job ROMEO
+  charge chaque bibliothèque avec Spack avant la compilation et ouvre ses
+  en-têtes et bibliothèques à un Makefile ordinaire (`CPATH`, `LIBRARY_PATH`,
+  `LD_LIBRARY_PATH`, `<NOM>_ROOT`) ; `-lblas` et `-llapack` désignent OpenBLAS.
+  Les paquets pip sont installés dans le dossier de mission, numpy et scipy
+  restant ceux de Forest. Le profil ROMEO peut fixer les spécifications
+  (`library_specs`). Une version peut ajouter jusqu'à 8 sources dans les
+  dossiers modifiables et les nommer dans une liste de sources du Makefile ou
+  du CMake ; la livraison les contient. La commande mesurée peut commencer par
+  `mpirun -np N` : les processus tournent sur le nœud de la mission.
+- Projet complet : l'application accepte un dossier entier en C, C++, CUDA,
+  Fortran ou Python et livre la même arborescence. Un dossier du périmètre
+  rend modifiables ses sources et ses fichiers de compilation, ses données et
+  ses tests restent protégés ; l'import propose les dossiers de premier niveau
+  et trouve un `Makefile` ou un `CMakeLists.txt` dans un sous-dossier. Une
+  version ne peut changer dans un fichier de compilation que des options
+  (`-O3`, `-march=native`, `-fopenmp`, `find_package(OpenMP)`…) : toute autre
+  modification est refusée avant compilation. Un programme Python se mesure
+  par `python3 script.py`, avec l'interpréteur de Forest (numpy, scipy), et un
+  programme qui réécrit ses propres modules est refusé. Le garde anti-triche
+  lit Fortran et Python. Nouveaux champs de contrat : `run_timeout_seconds`
+  (120 s par défaut, 3 600 au plus), `build_timeout_seconds` (300 s) et
+  `output_files`, fichiers de résultat comparés à ceux de l'original après
+  chaque exécution mesurée. Un script `#!` retrouve son droit d'exécution dans
+  la copie compilée.
 - Rapport de fin : une section « Fiabilité des mesures » rapporte la remesure
   des essais qui annoncent le gain minimal pendant la recherche (réglage,
   nombre d'essais remesurés, gain gardé, gain moyen au tri puis après

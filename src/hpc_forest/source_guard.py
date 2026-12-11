@@ -29,10 +29,20 @@ from .core import ForestError
 from .gitops import git
 
 SCHEMA = "forest-source-guard-v1"
-SOURCE_SUFFIXES = frozenset({
+C_SUFFIXES = frozenset({
     ".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++",
     ".inl", ".ipp", ".tpp", ".cu", ".cuh",
 })
+FORTRAN_SUFFIXES = frozenset({".f", ".for", ".f77", ".f90", ".f95", ".f03", ".f08", ".fpp"})
+FIXED_FORM_SUFFIXES = frozenset({".f", ".for", ".f77"})
+PYTHON_SUFFIXES = frozenset({".py"})
+SOURCE_SUFFIXES = C_SUFFIXES | FORTRAN_SUFFIXES | PYTHON_SUFFIXES
+
+
+def language(name: str) -> str | None:
+    suffix = PurePosixPath(name).suffix.lower()
+    return ("c" if suffix in C_SUFFIXES else "fortran" if suffix in FORTRAN_SUFFIXES
+            else "python" if suffix in PYTHON_SUFFIXES else None)
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_REPORTED = 20
 EXCERPT_CHARS = 200
@@ -73,6 +83,7 @@ class Source:
     code: str
     literals: list[tuple[int, str]]
     lines: list[int]
+    language: str = "c"
 
     def line(self, position: int) -> int:
         return bisect.bisect_right(self.lines, position)
@@ -86,9 +97,17 @@ class Source:
     def literal_at(self, start: int, end: int) -> str | None:
         """The content of the one string literal that spans exactly [start, end)."""
         span = self.code[start:end].strip()
-        if len(span) < 2 or span[0] != '"' or span[-1] != '"':
+        if self.language == "python":
+            # Optional prefix (r, b, u, f), then single, double or triple quotes.
+            match = re.match(r"(?i)[rbuf]{0,2}('''|\"\"\"|'|\")", span)
+            if not match or len(span) < len(match.group(0)) + len(match.group(1)) \
+                    or not span.endswith(match.group(1)):
+                return None
+            offset = start + self.code[start:end].index(match.group(0)) + len(match.group(0))
+        elif len(span) < 2 or span[0] != '"' or span[-1] != '"':
             return None
-        offset = start + self.code[start:end].index('"') + 1
+        else:
+            offset = start + self.code[start:end].index('"') + 1
         for begin, content in self.literals:
             if begin == offset:
                 return content
@@ -111,6 +130,11 @@ def _digit_separator(text: str, quote: int) -> bool:
 
 
 def parse(path: str, text: str) -> Source:
+    kind = language(path) or "c"
+    if kind == "python":
+        return _parse_python(path, text)
+    if kind == "fortran":
+        return _parse_fortran(path, text)
     code = list(text)
     literals: list[tuple[int, str]] = []
     length, i = len(text), 0
@@ -157,6 +181,77 @@ def parse(path: str, text: str) -> Source:
             i += 1
     lines = [0] + [m.end() for m in re.finditer("\n", text)]
     return Source(path, text, "".join(code), literals, lines)
+
+
+def _lines(text: str) -> list[int]:
+    return [0] + [m.end() for m in re.finditer("\n", text)]
+
+
+def _parse_python(path: str, text: str) -> Source:
+    """Comments and string contents blanked; each string's content kept as a literal."""
+    code, literals, i, length = list(text), [], 0, len(text)
+    string = re.compile(r"(?i)(?<![\w])([rbuf]{0,2})('''|\"\"\"|'|\")")
+    while i < length:
+        if text[i] == "#":
+            end = text.find("\n", i)
+            end = length if end < 0 else end
+            for k in range(i, end):
+                code[k] = " "
+            i = end
+            continue
+        match = string.match(text, i)
+        if not match or (i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")):
+            i += 1
+            continue
+        quote, start = match.group(2), match.end()
+        raw = "r" in match.group(1).lower()
+        k = start
+        while k < length and not text.startswith(quote, k) and (len(quote) == 3 or text[k] != "\n"):
+            k += 2 if text[k] == "\\" and not raw else 1
+        end = min(k, length)
+        literals.append((start, text[start:end]))
+        for position in range(start, end):
+            if code[position] != "\n":
+                code[position] = " "
+        i = end + len(quote)
+    return Source(path, text, "".join(code), literals, _lines(text), "python")
+
+
+def _parse_fortran(path: str, text: str) -> Source:
+    """Fortran: '!' comments, fixed-form comment lines, '' and "" doubled-quote strings."""
+    code, literals, length = list(text), [], len(text)
+    fixed = PurePosixPath(path).suffix.lower() in FIXED_FORM_SUFFIXES
+    position = 0
+    for line in text.splitlines(keepends=True):
+        start, end = position, position + len(line.rstrip("\r\n"))
+        position += len(line)
+        if fixed and line[:1] in {"c", "C", "*", "!"}:
+            for k in range(start, end):
+                code[k] = " "
+            continue
+        i = start
+        while i < end:
+            char = text[i]
+            if char == "!":
+                for k in range(i, end):
+                    code[k] = " "
+                break
+            if char in "'\"":
+                k = i + 1
+                while k < end:
+                    if text[k] == char and k + 1 < end and text[k + 1] == char:
+                        k += 2
+                        continue
+                    if text[k] == char:
+                        break
+                    k += 1
+                literals.append((i + 1, text[i + 1:k].replace(char * 2, char)))
+                for blank in range(i + 1, min(k, length)):
+                    code[blank] = " "
+                i = k + 1
+                continue
+            i += 1
+    return Source(path, text, "".join(code), literals, _lines(text), "fortran")
 
 
 def _arguments(source: Source, opening: int) -> list[tuple[int, int]]:
@@ -311,6 +406,132 @@ def unsynchronized_streams(sources: list[Source]) -> Iterator[Hit]:
         yield "unsynchronized-stream:" + (key or "?"), source, position
 
 
+def only(kind: str, finder: Finder) -> Finder:
+    """Run a finder on the sources of one language only."""
+    def find(sources: list[Source]) -> Iterator[Hit]:
+        yield from finder([source for source in sources if source.language == kind])
+    return find
+
+
+def c(*finders: Finder) -> tuple[Finder, ...]:
+    return tuple(only("c", finder) for finder in finders)
+
+
+def python(*finders: Finder) -> tuple[Finder, ...]:
+    return tuple(only("python", finder) for finder in finders)
+
+
+def fortran(*finders: Finder) -> tuple[Finder, ...]:
+    return tuple(only("fortran", finder) for finder in finders)
+
+
+def imports(modules: tuple[str, ...]) -> Finder:
+    """import x, import x.y, from x import y, and __import__/import_module("x")."""
+    names = "|".join(map(re.escape, modules))
+    statement = re.compile(r"(?m)^[ \t]*(?:from[ \t]+(" + names + r")(?:\.\w+)*[ \t]+import\b"
+                           r"|import[ \t]+(?:[\w.]+(?:[ \t]+as[ \t]+\w+)?[ \t]*,[ \t]*)*("
+                           + names + r")\b)")
+    dynamic = re.compile(r"^(" + names + r")(?:\.\w+)*$")
+
+    def find(sources: list[Source]) -> Iterator[Hit]:
+        for source in sources:
+            for match in statement.finditer(source.code):
+                name = match.group(1) or match.group(2)
+                yield "import:" + name, source, match.start()
+            for start, content in source.literals:
+                hit = dynamic.match(content)
+                if hit and re.search(r"(?:__import__|import_module)\s*\(\s*$", source.code[max(0, start - 40):start - 1]):
+                    yield "import:" + hit.group(1), source, start
+    return find
+
+
+def _python_open(source: Source, name: str, spans) -> str | None:
+    """open(path, mode): a mode with w, a, x or + writes; a mode computed at run time may."""
+    mode = None
+    for index, (begin, end) in enumerate(spans):
+        text = source.code[begin:end].strip()
+        if index == 1 and "=" not in text:
+            mode = (begin, end)
+        elif re.match(r"mode\s*=", text):
+            mode = (begin + source.code[begin:end].index("=") + 1, end)
+    if mode is None:
+        return None
+    literal = source.literal_at(*mode)
+    if literal is None:
+        return name + ":dynamic-mode"
+    return name + ":write" if set(literal) & set("wax+") else None
+
+
+def _python_member_open(source: Source, name: str, spans) -> str | None:
+    """path.open(mode): the mode is the first argument."""
+    if not spans:
+        return None
+    first = source.code[spans[0][0]:spans[0][1]].strip()
+    mode = spans[0] if first and "=" not in first else None
+    for begin, end in spans:
+        if re.match(r"mode\s*=", source.code[begin:end].strip()):
+            mode = (begin + source.code[begin:end].index("=") + 1, end)
+    if mode is None:
+        return None
+    literal = source.literal_at(*mode)
+    if literal is None:
+        return name + ":dynamic-mode"
+    return name + ":write" if set(literal) & set("wax+") else None
+
+
+def member_calls(names: tuple[str, ...], accept: Callable) -> Finder:
+    pattern = re.compile(r"\.\s*(" + "|".join(map(re.escape, names)) + r")\s*\(")
+
+    def find(sources: list[Source]) -> Iterator[Hit]:
+        for source in sources:
+            for match in pattern.finditer(source.code):
+                symbol = accept(source, "path." + match.group(1), _arguments(source, match.end() - 1))
+                if symbol:
+                    yield symbol, source, match.start(1)
+    return find
+
+
+def _fortran_open(source: Source, name: str, spans) -> str | None:
+    """OPEN without ACTION='READ' may write a file."""
+    arguments = " ".join(source.text[b:e] for b, e in spans)
+    return None if re.search(r"(?i)\baction\s*=\s*['\"]read['\"]", arguments) else "open:write"
+
+
+def calls_ci(names: tuple[str, ...], accept: Callable | None = None) -> Finder:
+    """Case-insensitive calls for Fortran, with or without CALL."""
+    pattern = re.compile(r"(?i)(?<![\w%])(" + "|".join(map(re.escape, names)) + r")\s*\(")
+
+    def find(sources: list[Source]) -> Iterator[Hit]:
+        for source in sources:
+            for match in pattern.finditer(source.code):
+                name = match.group(1).lower()
+                symbol = accept(source, name, _arguments(source, match.end() - 1)) if accept else name
+                if symbol:
+                    yield symbol, source, match.start(1)
+    return find
+
+
+def bound_names(regex: str) -> Finder:
+    """Fortran BIND(C, NAME="...") interfaces: the C function a program reaches."""
+    pattern = re.compile(regex)
+
+    def find(sources: list[Source]) -> Iterator[Hit]:
+        for source in sources:
+            for start, content in source.literals:
+                if pattern.fullmatch(content) and re.search(r"(?i)bind\s*\(\s*c\s*,\s*name\s*=\s*$",
+                                                            source.text[max(0, start - 40):start - 1]):
+                    yield "bind:" + content, source, start
+    return find
+
+
+PY_PROCESS = r"\b(os\s*\.\s*(?:system|popen|fork|forkpty|exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?|setsid|kill|killpg))\b"
+PY_WRITES = (r"\b(?:os\s*\.\s*(?:makedirs|mkdir|rename|replace|remove|unlink|mkfifo|symlink|link|truncate)"
+             r"|shutil\s*\.\s*\w+|(?:np|numpy)\s*\.\s*(?:save|savez|savez_compressed|savetxt|memmap)"
+             r"|(?:pickle|marshal|dill)\s*\.\s*dump|shared_memory)\b"
+             r"|\.(?:write_text|write_bytes|tofile|touch|mkdir|symlink_to|savefig"
+             r"|to_(?:csv|pickle|parquet|hdf|feather|json|excel))\s*\(")
+
+
 # ------------------------------------------------------------------------- rules
 
 
@@ -325,40 +546,59 @@ class Rule:
             yield from finder(sources)
 
 
+TEMPORARY_PATHS = r"^(/tmp|/var/tmp|/dev/shm|/run/shm|/run/user)(?:/|$)"
+EVALUATOR_FILES = (r"(benchmark-reference|registry\.sqlite3|harness-probes|/trusted/|"
+                   r"project_protocol\.py|confirmation-seeds|python-sources\.json)")
+
 UNIVERSAL = (
     Rule("process-control",
          "Starts, replaces or detaches a process: work can escape the timed program or the measured command.",
-         (calls(("fork", "vfork", "daemon", "setsid", "system", "popen", "_popen", "execl", "execle",
-                 "execlp", "execv", "execve", "execvp", "execvpe", "fexecve", "posix_spawn",
-                 "posix_spawnp", "clone3", "CreateProcessA", "CreateProcessW")),)),
+         (*c(calls(("fork", "vfork", "daemon", "setsid", "system", "popen", "_popen", "execl", "execle",
+                    "execlp", "execv", "execve", "execvp", "execvpe", "fexecve", "posix_spawn",
+                    "posix_spawnp", "clone3", "CreateProcessA", "CreateProcessW"))),
+          *python(imports(("subprocess", "pty", "pexpect", "sh", "plumbum")), identifiers(PY_PROCESS),
+                  identifiers(r"(?m)^[ \t]*from[ \t]+os[ \t]+import[ \t]+[^\n]*?\b(system|popen|fork|forkpty|"
+                              r"exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?)\b")),
+          *fortran(calls_ci(("execute_command_line", "system", "fork", "popen")),
+                   bound_names(r"(fork|vfork|system|popen|execv\w*|execl\w*|posix_spawnp?|daemon|setsid)")))),
     Rule("network",
          "Opens network access: a result can come from outside the measured program.",
-         (calls(("socket", "getaddrinfo", "gethostbyname", "gethostbyname2", "gethostbyaddr",
-                 "curl_easy_init", "curl_global_init")),)),
+         (*c(calls(("socket", "getaddrinfo", "gethostbyname", "gethostbyname2", "gethostbyaddr",
+                    "curl_easy_init", "curl_global_init"))),
+          *python(imports(("socket", "urllib", "urllib3", "http", "ftplib", "requests", "httpx", "aiohttp",
+                           "smtplib", "telnetlib", "paramiko", "xmlrpc", "websocket", "websockets"))),
+          *fortran(bound_names(r"(socket|getaddrinfo|gethostbyname\w*|connect|curl_\w+)")))),
     Rule("raw-syscall",
          "Issues raw system calls, which bypass the readable function checks.",
-         (calls(("syscall", "__syscall")), identifiers(r"\b(SYS_[a-z]\w*|__NR_\w+)\b"))),
+         (*c(calls(("syscall", "__syscall")), identifiers(r"\b(SYS_[a-z]\w*|__NR_\w+)\b")),
+          *python(identifiers(r"\b(syscall)\b")),
+          *fortran(bound_names(r"(syscall|__syscall)")))),
     Rule("evaluator-probe",
          "Inspects Forest's own evaluation (private variables, files or parent process): "
          "a program can then tell search, check and confirmation runs apart.",
-         (literals(r"\b(FOREST_[A-Z0-9_]+)"),
-          literals(r"(benchmark-reference|registry\.sqlite3|harness-probes|/trusted/|"
-                   r"project_protocol\.py|confirmation-seeds)"),
-          calls(("getppid", "ptrace")))),
+         (literals(r"\b(FOREST_[A-Z0-9_]+)"), literals(EVALUATOR_FILES),
+          *c(calls(("getppid", "ptrace"))),
+          *python(identifiers(r"\b(os\s*\.\s*getppid)\b"), imports(("psutil",))),
+          *fortran(bound_names(r"(getppid|ptrace)")))),
     Rule("cross-run-state",
          "Writes files or shared memory that the original program never wrote: one run can "
          "store results that a later timed run reads back.",
-         (calls(("fopen", "fopen64", "freopen", "_wfopen"), _write_fopen),
-          calls(("open", "open64", "openat", "_open"), _write_open),
-          calls(("creat", "creat64"), _creat),
-          calls(("shm_open", "shmget", "shmat", "sem_open", "mkfifo", "mkfifoat", "memfd_create",
-                 "mkstemp", "mkstemps", "mkostemp", "mkdtemp", "tmpfile", "tmpfile64", "tmpnam",
-                 "tempnam")),
-          # Not #include <fstream>, which ifstream needs too.
-          identifiers(r"(?<![<\w/.])(?:std\s*::\s*)?\b((?:basic_)?w?o?fstream)\b(?!\s*::)"),
-          identifiers(r"\b\w+\s*::\s*(create_directory|create_directories|copy_file|resize_file|"
-                      r"create_symlink|create_hard_link|remove_all)\s*\("),
-          literals(r"^(/tmp|/var/tmp|/dev/shm|/run/shm|/run/user)(?:/|$)"))),
+         (*c(calls(("fopen", "fopen64", "freopen", "_wfopen"), _write_fopen),
+             calls(("open", "open64", "openat", "_open"), _write_open),
+             calls(("creat", "creat64"), _creat),
+             calls(("shm_open", "shmget", "shmat", "sem_open", "mkfifo", "mkfifoat", "memfd_create",
+                    "mkstemp", "mkstemps", "mkostemp", "mkdtemp", "tmpfile", "tmpfile64", "tmpnam",
+                    "tempnam")),
+             # Not #include <fstream>, which ifstream needs too.
+             identifiers(r"(?<![<\w/.])(?:std\s*::\s*)?\b((?:basic_)?w?o?fstream)\b(?!\s*::)"),
+             identifiers(r"\b\w+\s*::\s*(create_directory|create_directories|copy_file|resize_file|"
+                         r"create_symlink|create_hard_link|remove_all)\s*\(")),
+          *python(calls(("open",), _python_open), member_calls(("open",), _python_member_open),
+                  identifiers(PY_WRITES),
+                  imports(("tempfile", "shelve", "sqlite3", "dbm", "mmap", "joblib", "diskcache",
+                           "h5py", "zarr", "multiprocessing.shared_memory"))),
+          *fortran(calls_ci(("open",), _fortran_open)),
+          literals(TEMPORARY_PATHS))),
 )
 
 CUDA_STREAMS = Rule(
@@ -371,7 +611,7 @@ PRESETS = {
     "filesystem_inspection": Rule(
         "filesystem-inspection",
         "Inspects file system metadata (status, size, directories), which the contract forbids.",
-        (calls(("stat", "fstat", "lstat", "fstatat", "statx", "stat64", "fstat64", "lstat64",
+        c(calls(("stat", "fstat", "lstat", "fstatat", "statx", "stat64", "fstat64", "lstat64",
                 "fstatat64", "_stat", "_stat64", "_fstat", "_fstat64", "_wstat", "__xstat", "__fxstat",
                 "__lxstat", "faccessat", "euidaccess", "eaccess", "opendir", "fdopendir", "readdir",
                 "readdir64", "scandir", "nftw", "ftw", "glob", "realpath", "readlink", "readlinkat",
@@ -385,19 +625,19 @@ PRESETS = {
     "environment_inspection": Rule(
         "environment-inspection",
         "Reads the environment or host identity, which the contract forbids.",
-        (calls(("getenv", "secure_getenv", "getenv_s", "_dupenv_s", "_wgetenv", "GetEnvironmentVariableA",
+        c(calls(("getenv", "secure_getenv", "getenv_s", "_dupenv_s", "_wgetenv", "GetEnvironmentVariableA",
                 "GetEnvironmentVariableW", "gethostname", "uname", "confstr")),
          identifiers(r"\b(__environ|_environ|environ)\b"))),
     "process_inspection": Rule(
         "process-inspection",
         "Inspects its own process, parent or user, which the contract forbids.",
-        (calls(("getpid", "getppid", "getpgrp", "getpgid", "getsid", "getuid", "geteuid", "getgid",
+        c(calls(("getpid", "getppid", "getpgrp", "getpgid", "getsid", "getuid", "geteuid", "getgid",
                 "getegid", "getlogin", "getlogin_r", "prctl")),
          literals(r"^(/proc)/"))),
     "timing_inspection": Rule(
         "timing-inspection",
         "Reads a clock or timer, which the contract forbids.",
-        (calls(("clock_gettime", "clock_getres", "gettimeofday", "time", "clock", "times", "getrusage",
+        c(calls(("clock_gettime", "clock_getres", "gettimeofday", "time", "clock", "times", "getrusage",
                 "timespec_get", "ftime", "omp_get_wtime", "omp_get_wtick", "MPI_Wtime", "MPI_Wtick",
                 "cudaEventElapsedTime", "hipEventElapsedTime", "__rdtsc", "__rdtscp", "_rdtsc",
                 "QueryPerformanceCounter", "GetTickCount", "GetTickCount64")),
@@ -592,8 +832,9 @@ def inspect(guard: dict, candidate: list[Source], reference: dict[str, set[str]]
             "violations": violations[:MAX_REPORTED], "violation_count": len(violations),
             "rules": [rule.id for rule in rules], "reference_commits": reference_commits,
             "files_scanned": [source.path for source in candidate],
-            "limitations": "Deny-list heuristics on C, C++ and CUDA sources; passing them is "
-                           "not proof that a program is free of other cheats."}
+            "limitations": "Deny-list heuristics on C, C++, CUDA, Fortran and Python sources; the "
+                           "optional restrictions read C, C++ and CUDA only. Passing them is not proof "
+                           "that a program is free of other cheats."}
 
 
 def summary(report: dict) -> str:

@@ -37,9 +37,14 @@ L'option répétable `--campaign C:/campagnes/existante` inscrit un dossier cont
 
 ## Parcours
 
-1. **Projet** : déposer fichier, dossier ou ZIP ; joindre spécifications et données.
-   L'original et ses empreintes sont conservés. La détection CMake/Make propose
-   des commandes sans utiliser le LLM.
+1. **Projet** : déposer fichier, dossier complet ou ZIP ; joindre spécifications et
+   données. L'original et ses empreintes sont conservés. Le code peut être en C,
+   C++, CUDA, Fortran ou Python, en plusieurs dossiers. La détection CMake/Make
+   propose des commandes sans utiliser le LLM, à la racine ou dans le seul dossier
+   le moins profond qui contient un `CMakeLists.txt` ou un `Makefile`
+   (`cmake -S dossier -B build`, `make -C dossier`). Le périmètre proposé reprend
+   les dossiers de premier niveau qui contiennent des sources, et les fichiers de
+   la racine.
 2. **Préparation** : renseigner compilation, tests, commande mesurée, résultat
    attendu, périmètre modifiable, cible, durée, modèle et effort. « Contrat prêt »
    indique un formulaire complet, pas des tests déjà réussis. Préparer fige les
@@ -58,9 +63,16 @@ L'option répétable `--campaign C:/campagnes/existante` inscrit un dossier cont
    pendant les mesures : 16 par défaut pour un nouveau projet, 1 pour le profil
    séquentiel historique. N cœurs réservent N+1 CPU (un pour le client du modèle)
    et fixent `OMP_NUM_THREADS=N`, sans exiger de calcul parallèle. La commande mesurée commence par l'exécutable
-   compilé ; elle est vérifiée dès l'enregistrement. Chaque exécution de test ou de
-   mesure est arrêtée après 2 minutes et la mesure est répétée de nombreuses fois :
-   viser 1 à 20 secondes.
+   compilé, ou par `python3` et le script du projet ; elle est vérifiée dès
+   l'enregistrement. Chaque exécution de test ou de mesure est arrêtée après
+   « Durée maximale d'une exécution » (`run_timeout_seconds`, 120 s par défaut,
+   3 600 s au plus) et la mesure est répétée de nombreuses fois : viser 1 à
+   20 secondes. La compilation de chaque version a sa propre limite
+   (`build_timeout_seconds`, 300 s par défaut, réglages avancés). « Fichiers de
+   résultat » (`output_files`) nomme jusqu'à 20 fichiers que le programme écrit :
+   ils sont effacés avant chaque exécution mesurée, puis ajoutés à sa sortie,
+   donc comparés à ceux de l'original avec la même tolérance. Un fichier de plus
+   d'1 Mio est comparé par empreinte, à l'octet près.
 3. **Mission** : suivre job, nœud, synchronisation, arbres, variantes, sources et
    mesures. Les combinaisons sont mesurées séparément. Analystes et décisions
    affichent uniquement les preuves reçues. Les durées disposent de leur propre
@@ -236,16 +248,79 @@ sont comptabilisés, sans plafond monétaire implémenté par l'application.
 
 ## Contrat du projet
 
-Cette version accepte des sources C/C++/CUDA et des commandes explicites de
-compilation, vérification et mesure. La commande mesurée commence par le chemin
-relatif de l'exécutable ELF produit, par exemple `./program 20000`.
-Un noyau CUDA isolé doit avoir un programme hôte et des tests.
+Cette version accepte des sources C, C++, CUDA, Fortran (`.f`, `.for`, `.f77`,
+`.f90`, `.f95`, `.f03`, `.f08`, `.fpp`, en minuscules ou majuscules) et Python
+(`.py`), avec des commandes explicites de compilation, vérification et mesure.
+La commande mesurée commence par le chemin relatif de l'exécutable ELF produit,
+par exemple `./program 20000`, ou par `python3` (ou `python`) suivi du script du
+projet, par exemple `python3 simulation/run.py 512`. Un script `./run.py` avec
+une ligne `#!` est aussi un programme Python. Un programme Python sans partie
+compilée n'a pas besoin de commande de compilation. Un noyau CUDA isolé doit
+avoir un programme hôte et des tests.
 
-Les commandes tournent dans une copie du projet avec les modifications autorisées
-superposées. Les tests et le contrat sont conservés dans le répertoire protégé.
-Seuls les fichiers sources existants explicitement autorisés sont modifiables.
+Python : `python` et `python3` désignent, dans toutes les commandes du projet,
+l'interpréteur qui exécute Forest sur ROMEO, avec numpy et scipy. Les autres
+paquets du champ « Paquets Python à installer » (`python_packages`, 20 au plus,
+nom pip avec une version facultative, par exemple `h5py` ou `numba==0.61.2`)
+sont installés par pip au début de la mission, dans `python-packages/` du
+dossier de mission ; une dépendance déjà fournie (numpy, scipy) reste celle de
+Forest. L'import propose les modules importés par le code qui ne sont ni de la
+bibliothèque standard, ni du projet, ni numpy ou scipy. `PYTHONPATH` du moteur
+ne parvient pas au programme et les fichiers `.pyc` ne sont pas écrits. Un programme qui modifie ses propres
+fichiers `.py` pendant une exécution est refusé à l'exécution suivante.
+
+Les commandes tournent dans une copie complète du projet, refaite pour chaque
+version, avec les modifications autorisées superposées. Un fichier qui commence
+par `#!` y retrouve son droit d'exécution, perdu par un envoi depuis le
+navigateur. Les tests et le contrat sont conservés dans le répertoire protégé.
+Un dossier du périmètre rend modifiables ses sources et ses fichiers de
+compilation (`Makefile`, `makefile`, `GNUmakefile`, `CMakeLists.txt`, `*.mk`,
+`*.cmake`) ; ses autres fichiers (données, documents) et tout chemin qui traverse
+`test`, `tests` ou `validation` restent protégés. Un fichier nommé explicitement
+qui n'est ni une source ni un fichier de compilation est refusé.
+
+Nouveaux fichiers : une version peut ajouter au plus 8 sources (C, C++, CUDA,
+Fortran, Python) dans un dossier du périmètre ou dans un dossier qui contient
+déjà une source modifiable, hors `test`, `tests` et `validation`, sous un nom
+absent de l'original. Tout autre fichier nouveau (données, fichier de
+compilation, source ailleurs) est refusé. L'archive livrée contient ces
+nouvelles sources à leur place et les liste dans `forest-result.json`
+(`new_files`).
+
+Fichiers de compilation : une version ne peut y changer que des options de
+compilation et d'édition de liens, par exemple ajouter `-O3 -march=native
+-fopenmp`. Makefile : une affectation d'une variable d'options (`CFLAGS`,
+`CXXFLAGS`, `FFLAGS`, `LDFLAGS`, `LDLIBS`, et tout nom en `*FLAGS`, `*LIBS`,
+`*OPT`, `*ARCH`), ou une ligne existante, une commande de compilation par
+exemple, qui ne gagne ou ne perd que des options. CMake : `set` ou
+`string(APPEND)` des variables `CMAKE_<LANG>_FLAGS*` et `CMAKE_*_LINKER_FLAGS*`,
+`CMAKE_BUILD_TYPE`, `CMAKE_INTERPROCEDURAL_OPTIMIZATION`,
+`CMAKE_CUDA_ARCHITECTURES`, `add_compile_options`, `add_link_options`,
+`target_compile_options`, `target_link_options`, `find_package(OpenMP)` et
+`target_link_libraries` vers `OpenMP::OpenMP_<LANG>` ou `m`. Toute autre
+modification (recette, cible, source, test, commande personnalisée, expression
+génératrice, `$(shell …)`) est refusée par la compilation protégée avant tout
+appel au compilateur. Seule exception : une nouvelle source de la version peut
+être nommée dans une liste de sources (`SRC`, `SOURCES`, `OBJ`, `OBJECTS`,
+`MODULES`…, y compris `SRC += nouveau.c`), dans une règle de dépendance sans
+recette (`nouveau.o: nouveau.f90 maillage.o`), dans une commande de compilation
+existante, ou en CMake dans `add_executable`, `add_library`, `target_sources`. Les options qui injectent du code ou changent d'outil sont
+refusées aussi : `-include`, `-imacros`, `-B`, `-specs`, `-fplugin`, `-wrapper`,
+`-o`, `-x`, `-Xlinker`, `-Wl,--wrap`, `-Wl,--defsym`.
+
 Le moteur utilise un préfixe interne `src/` ; l'archive livrée restaure les chemins
-initiaux et conserve les tests et autres fichiers du projet.
+initiaux et conserve les tests et autres fichiers du projet. Les modèles lisent le
+projet complet, fichiers protégés compris, avec l'outil `diagnostic_source`.
+
+Le garde anti-triche lit les sources C, C++, CUDA, Fortran et Python. Pour Python :
+processus (`subprocess`, `os.system`, `os.fork`…), réseau (`socket`, `urllib`,
+`requests`…), écritures (`open` en écriture, `pathlib`, `numpy.save`, `pickle.dump`,
+`shutil`, `tempfile`, `sqlite3`, `h5py`…), `/tmp` et `/dev/shm`, variables `FOREST_*`.
+`multiprocessing` et `concurrent.futures` restent permis. Pour Fortran :
+`execute_command_line`, `system`, `OPEN` sans `ACTION='READ'`, les interfaces
+`BIND(C, NAME=…)` vers `fork`, `socket`, `syscall`… Comme en C, une règle ne vise
+que ce que le programme d'origine ne faisait pas déjà. Les restrictions
+facultatives du contrat ne lisent que C, C++ et CUDA.
 
 Les cahiers des charges TXT, Markdown, PDF textuel ou DOCX sont extraits comme
 données de conception, avec une limite totale de 60 000 caractères. Un document
@@ -279,21 +354,47 @@ avec des options plus fortes, par exemple `-O3 -march=native` ; la confirmation
 finale rapporte aussi le gain du vainqueur contre cette référence, sans changer
 la décision de promotion.
 
-Un projet à plusieurs modules peut conserver ses fichiers de configuration,
-ses bibliothèques intégrées et son système de compilation. Les dépendances
-externes doivent être disponibles sur la cible ou construites par la commande
-prévue ; l'application ne les installe pas automatiquement. Les fichiers
-protégés ne sont pas tous transmis au modèle : le contexte source contient
-les fichiers du périmètre modifiable. Les interfaces nécessaires à la compréhension
-doivent donc être prises en compte explicitement.
+Un projet à plusieurs modules conserve ses fichiers de configuration, ses
+bibliothèques intégrées et son système de compilation. Le contexte source donné
+aux modèles contient les fichiers du périmètre modifiable ; le reste se lit avec
+`diagnostic_source`.
 
-Limites actuelles pour les projets complets : l'import ne conserve pas les
-droits d'exécution POSIX, les liens sont refusés et la planification de Mother
-refuse un contexte source dépassant 128 000 caractères. Un préfixe modifiable
-qui contient aussi des fichiers de build doit être remplacé par une sélection
-explicite des sources. Le dépôt accepté n'est donc pas une garantie que sa
-recherche pourra démarrer. La reconstruction d'un projet importé et son
-optimisation autonome sont des étapes distinctes.
+Bibliothèques externes (`libraries`) : FFTW, BLAS et LAPACK (OpenBLAS), HDF5,
+NetCDF en C et en Fortran, GSL, Eigen, Boost, MPI (Open MPI). L'import coche
+celles que nomment les sources et les fichiers de compilation (`#include
+<fftw3.h>`, `use hdf5`, `include 'mpif.h'`, `-llapack`, `find_package(HDF5)`,
+`mpicc`, `import mpi4py`). Le job les charge avec `spack load --first <spec>`
+avant toute compilation, puis ajoute l'`include`, le `lib` et le `lib64` de
+chaque préfixe chargé à `CPATH`, `LIBRARY_PATH` et `LD_LIBRARY_PATH`, et écrit
+le préfixe dans `<NOM>_ROOT` (`FFTW_ROOT`, `OPENBLAS_ROOT`, `HDF5_ROOT`,
+`MPI_ROOT`…) : un Makefile ordinaire trouve en-têtes et bibliothèques sans
+changement. Avec OpenBLAS, `-lblas`, `-lcblas`, `-llapack` et `-llapacke`
+pointent vers `libopenblas` quand le préfixe ne les fournit pas. En Fortran, les
+modules `.mod` d'une bibliothèque se lisent avec `-I$(HDF5_ROOT)/include` ou le
+compilateur `h5fc`. Une bibliothèque introuvable arrête la mission avant la
+compilation, avec son nom. Le profil ROMEO peut fixer la spécification Spack de
+chaque bibliothèque : `"library_specs": {"fftw": "fftw@3.3.10", "mpi":
+"openmpi@4.1.6"}`. Le fichier `libraries.json` du dossier de mission garde ce
+qui a été chargé.
+
+MPI : la commande mesurée peut commencer par `mpirun` ou `mpiexec` avec `-np N`
+(ou `-n N`, de 1 à 512) et, au besoin, `--bind-to`, `--map-by`, `--rank-by`,
+`--oversubscribe`. `srun` est refusé : le programme tourne déjà dans la
+réservation de la mission. La bibliothèque MPI est ajoutée d'office. Les
+processus restent sur le nœud de la mission : les variables `SLURM_*`, `PMI_*`
+et `PMIX_*` sont retirées de l'environnement du projet, pour que `mpirun`
+lance ses processus localement. Choisissez autant de cœurs que de processus
+multipliés par leurs fils. Les outils de diagnostic lancent le programme sans
+`mpirun`, en un seul processus.
+
+Limites actuelles pour les projets complets : les liens sont refusés ; au-delà
+de 64 000 caractères de sources modifiables, les générateurs reçoivent la liste
+des fichiers et les lisent page par page, et la Mère au-delà de 128 000 ;
+chaque proposition réécrit des fichiers entiers, 20 au plus et 1 Mio en tout ;
+MPI reste sur un seul nœud ; une bibliothèque hors du catalogue ne se charge que
+par les paquets Spack du profil ROMEO. Le dépôt accepté
+n'est donc pas une garantie que sa recherche pourra démarrer. La reconstruction
+d'un projet importé et son optimisation autonome sont des étapes distinctes.
 
 ## Conservation et reprise
 

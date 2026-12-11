@@ -24,6 +24,7 @@ from ..execution_validation import allocation_evidence
 from ..model_runtime import authenticate, verify_hosted_session
 from ..request_pool import RequestPool
 from ..support.budgets import FINISH_STARTED, OBSERVE_TOKENS, pipeline_complete
+from .libraries import install_python_packages, load_libraries
 from .runner_support import (
     SharedFiles,
     export_view,
@@ -124,6 +125,12 @@ def supervise(root: Path):
     auth = authenticate(launch["codex"], models, dsh_settings=launch.get("dsh_romeo"), check_catalog=True)
     auth.update(verify_hosted_session(launch["codex"], models))
     phase(root, "preparing", model=launch["model"], effort=launch["effort"], **auth)
+    # The project's libraries reach every later build and run: the controller, the model
+    # worker and the protected protocol all inherit this environment.
+    loaded = load_libraries(root, launch.get("libraries", []), os.environ)
+    packages = install_python_packages(root, launch.get("python_packages", []))
+    atomic_json(root / "libraries.json", {"libraries": loaded, "python_packages": launch.get("python_packages", []),
+                                         "python_path": packages})
     config = prepare_project(root, launch)
     # Fail before initialization if optional dependencies are missing.
     make_algorithm(search_settings(config))

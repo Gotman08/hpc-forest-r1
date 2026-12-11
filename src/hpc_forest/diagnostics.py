@@ -397,7 +397,9 @@ class Diagnostics:
             command = shlex.split(spec["contract"]["benchmark_command"])
             if any(any(c in arg for c in "|;&<>`$\n") for arg in command):
                 raise DiagnosticFailure("unavailable", "Profiler adapter requires a direct executable command; compound shell workloads need a new adapter")
-            command[0] = str(binary)
+            # A Python program keeps its interpreter: the one that runs Forest, as in the
+            # protected runner; the script path stays relative to the project.
+            command[0] = sys.executable if spec.get("runtime") == "python" else str(binary)
             cwd = build / "project"
         atomic_json(directory / "build-provenance.json", {
             "binary_sha256": file_digest(binary), "source": source, "variables": variables,

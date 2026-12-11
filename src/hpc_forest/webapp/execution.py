@@ -23,6 +23,7 @@ from ..evolution_archive import settings as evolution_settings
 from ..execution_validation import requirements as execution_requirements
 from ..model_policy import generator_pool, require_identity
 from .campaigns import Campaigns, _read
+from .libraries import specs as library_specs
 from .paths import AppError, contained, filesystem_path
 from .projects import validate_contract
 from .runner_support import editable_files, executable, extract_verified
@@ -195,6 +196,11 @@ def freeze_bundle(store: Store, mission: dict, settings: dict) -> tuple[Path, di
     manifest["web_research"] = selected["contract"].get("web_research", True) is not False
     if "mother_planning" in selected["contract"]:
         manifest["mother_planning"] = selected["contract"]["mother_planning"]
+    contract = validate_contract(selected["contract"])
+    if contract["libraries"]:
+        manifest["libraries"] = library_specs(contract["libraries"], profile)
+    if contract["python_packages"]:
+        manifest["python_packages"] = contract["python_packages"]
     folder = contained(store.root, "missions/" + mission["id"])
     folder.mkdir(parents=True, exist_ok=True)
     atomic_json(folder / "launch.json", manifest)

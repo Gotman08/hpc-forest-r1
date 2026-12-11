@@ -77,6 +77,18 @@
   sous x20 ou qu'un candidat est à moins de x2 du plancher. À lancer sur le
   nœud de mesure avant une étude.
 
+- Dépendances, nouveaux fichiers et MPI d'un projet complet. Nouveaux champs
+  `libraries` (FFTW, BLAS et LAPACK, HDF5, NetCDF, GSL, Eigen, Boost, MPI) et
+  `python_packages`, proposés à l'import d'après les sources. Le job ROMEO
+  charge chaque bibliothèque avec Spack avant la compilation et ouvre ses
+  en-têtes et bibliothèques à un Makefile ordinaire (`CPATH`, `LIBRARY_PATH`,
+  `LD_LIBRARY_PATH`, `<NOM>_ROOT`) ; `-lblas` et `-llapack` désignent OpenBLAS.
+  Les paquets pip sont installés dans le dossier de mission, numpy et scipy
+  restant ceux de Forest. Le profil ROMEO peut fixer les spécifications
+  (`library_specs`). Une version peut ajouter jusqu'à 8 sources dans les
+  dossiers modifiables et les nommer dans une liste de sources du Makefile ou
+  du CMake ; la livraison les contient. La commande mesurée peut commencer par
+  `mpirun -np N` : les processus tournent sur le nœud de la mission.
 - Projet complet : l'application accepte un dossier entier en C, C++, CUDA,
   Fortran ou Python et livre la même arborescence. Un dossier du périmètre
   rend modifiables ses sources et ses fichiers de compilation, ses données et

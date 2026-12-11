@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 def execution_environment(inherited: dict[str, str]) -> dict[str, str]:
@@ -143,36 +143,108 @@ def cmake_flag_statement(statement: str) -> bool:
     return False
 
 
-def build_changes(name: str, original: str, candidate: str) -> str | None:
-    """The first change that is not a flags statement, or None when only flags changed."""
+def build_changes(name: str, original: str, candidate: str, added=()) -> str | None:
+    """The first change that is not a flags statement, or None when only flags changed.
+
+    added holds the candidate's new source files, relative to the build file's folder: a
+    source list, a dependency rule or a compiler call may name them, and nothing else.
+    """
     from difflib import SequenceMatcher
 
     cmake = Path(name).name.casefold() == "cmakelists.txt" or name.casefold().endswith(".cmake")
     parse, allowed = (cmake_statements, cmake_flag_statement) if cmake else (make_statements, make_flag_statement)
+    new = new_file_tokens(added)
     before, after = parse(original), parse(candidate)
     for tag, i1, i2, j1, j2 in SequenceMatcher(a=before, b=after, autojunk=False).get_opcodes():
         if tag == "equal":
             continue
-        if tag == "replace" and i2 - i1 == j2 - j1 and not cmake:
+        if tag == "replace" and i2 - i1 == j2 - j1:
             # A command line, such as a compiler call in a recipe, may gain or lose flags.
             pairs = list(zip(before[i1:i2], after[j1:j2], strict=True))
-            if all(flags_only(old, new) or (allowed(old) and allowed(new)) for old, new in pairs):
+            if all((cmake_sources_only(old, candidate_line, new) if cmake else flags_only(old, candidate_line, new))
+                   or (allowed(old) and allowed(candidate_line)) for old, candidate_line in pairs):
                 continue
-        for statement in [*before[i1:i2], *after[j1:j2]]:
+        for statement in before[i1:i2]:
             if not allowed(statement):
+                return statement
+        for statement in after[j1:j2]:
+            if not allowed(statement) and not new_source_statement(statement, new, cmake):
                 return statement
     return None
 
 
-def flags_only(before: str, after: str) -> bool:
-    """The two lines differ only by inserted, removed or replaced compiler flags."""
+def flags_only(before: str, after: str, new=frozenset()) -> bool:
+    """The two lines differ only by compiler flags, or by names of the candidate's new sources."""
     from difflib import SequenceMatcher
 
     if before[:1].isspace() != after[:1].isspace():
         return False
-    old, new = before.split(), after.split()
-    for tag, i1, i2, j1, j2 in SequenceMatcher(a=old, b=new, autojunk=False).get_opcodes():
-        if tag != "equal" and not _flags([*old[i1:i2], *new[j1:j2]]):
+    old, candidate = before.split(), after.split()
+    for tag, i1, i2, j1, j2 in SequenceMatcher(a=old, b=candidate, autojunk=False).get_opcodes():
+        if tag == "equal" or _flags([*old[i1:i2], *candidate[j1:j2]]):
+            continue
+        if not (tag == "insert" and new and all(names_new_file(t, new) for t in candidate[j1:j2])):
+            return False
+    return True
+
+
+# A new source file may appear in the build file under its name, its path or its object.
+SOURCE_LIST_VARIABLE = re.compile(r"(?i)(?:SRC|SOURCE|OBJ|OBJECT|FILE|MODULE|MOD)S?")
+OBJECT_TOKEN = re.compile(r"^(?:[A-Za-z0-9_.$(){}-]+/)*[A-Za-z0-9_.+-]+$")
+
+
+def new_file_tokens(added) -> frozenset:
+    names = set()
+    for path in added:
+        pure = PurePosixPath(path)
+        names.update({pure.name, pure.stem + ".o", pure.stem + ".mod"})
+    return frozenset(names)
+
+
+def names_new_file(token: str, new) -> bool:
+    token = token.strip('"')
+    return bool(OBJECT_TOKEN.fullmatch(token)) and token.rsplit("/", 1)[-1] in new
+
+
+def _object(token: str) -> bool:
+    return bool(OBJECT_TOKEN.fullmatch(token)) and "." in token.rsplit("/", 1)[-1]
+
+
+def new_source_statement(statement: str, new, cmake: bool) -> bool:
+    """An added Make append, dependency rule or CMake target_sources that names new files only."""
+    if not new:
+        return False
+    if cmake:
+        name, _, rest = statement.partition("(")
+        args = [a for a in rest[:-1].split(ARGUMENT_SEPARATOR) if a]
+        files = [a for a in args[1:] if a not in CMAKE_SCOPES]
+        return name == "target_sources" and bool(files) and all(names_new_file(a, new) for a in files)
+    if statement.startswith("\t"):
+        return False
+    match = MAKE_ASSIGNMENT.match(statement)
+    if match:
+        values = match.group(2).split()
+        return (bool(SOURCE_LIST_VARIABLE.search(match.group(1))) and bool(values)
+                and all(names_new_file(v, new) for v in values))
+    targets, colon, prerequisites = statement.partition(":")
+    if not colon or "=" in statement or ";" in statement:
+        return False
+    # A dependency rule without a recipe: its targets are new objects, its prerequisites objects.
+    return (bool(targets.split()) and all(names_new_file(t, new) for t in targets.split())
+            and all(_object(p) for p in prerequisites.split()))
+
+
+def cmake_sources_only(before: str, after: str, new) -> bool:
+    """A CMake statement that gains new source files of the candidate, and nothing else."""
+    from difflib import SequenceMatcher
+
+    old_name, _, old_rest = before.partition("(")
+    name, _, rest = after.partition("(")
+    if not new or name != old_name or name not in {"add_executable", "add_library", "target_sources", "set", "list"}:
+        return False
+    old, candidate = old_rest[:-1].split(ARGUMENT_SEPARATOR), rest[:-1].split(ARGUMENT_SEPARATOR)
+    for tag, _, _, j1, j2 in SequenceMatcher(a=old, b=candidate, autojunk=False).get_opcodes():
+        if tag != "equal" and not (tag == "insert" and all(names_new_file(a, new) for a in candidate[j1:j2])):
             return False
     return True
 
@@ -180,18 +252,21 @@ def flags_only(before: str, after: str) -> bool:
 # ------------------------------------------------------------------- Python
 
 
-def interpreter_directory(build: Path) -> Path:
+def interpreter_directory(build: Path, packages: str | None = None) -> Path:
     """python and python3 for the project: the interpreter that runs Forest (numpy, scipy).
 
     A wrapper, not a link: a virtual environment is found from the path the interpreter
     is started with, so a link would start Python without the environment's packages.
+    packages is the folder where the job installed the project's own pip packages.
     """
     folder = build / "forest-bin"
     folder.mkdir(exist_ok=True)
+    path = "export PYTHONPATH=" + shlex_quote(packages) + "\n" if packages else ""
     for name in ("python", "python3"):
         wrapper = folder / name
         if not wrapper.is_file():
-            wrapper.write_text("#!/bin/sh\nexec " + shlex_quote(sys.executable) + ' "$@"\n', encoding="utf8")
+            wrapper.write_text("#!/bin/sh\n" + path + "exec " + shlex_quote(sys.executable) + ' "$@"\n',
+                               encoding="utf8")
             wrapper.chmod(0o755)
     return folder
 
@@ -243,6 +318,20 @@ def append_outputs(project: Path, names: list[str], log: Path) -> None:
 
 # ------------------------------------------------------------------ the runner
 
+PROTECTED_PARTS = {"test", "tests", "validation"}
+
+
+def new_file_allowed(rules: dict | None, name: str, original: Path) -> bool:
+    """A new source file inside an editable folder, outside tests, that the original lacks."""
+    if not rules:
+        return False
+    path = PurePosixPath(name)
+    parent = path.parent.as_posix() if path.parent.as_posix() != "." else ""
+    return (path.suffix.lower() in rules["suffixes"] and not (original / name).exists()
+            and not any(part.casefold() in PROTECTED_PARTS for part in path.parts)
+            and (parent in rules["folders"] or any(name.startswith(tree + "/") for tree in rules["trees"])))
+
+
 
 def executable_scripts(project: Path) -> None:
     """A browser upload loses execution rights: a file that starts with #! runs again as ./script."""
@@ -263,23 +352,38 @@ def run(phase: str, trusted: Path, worktree: Path, build: Path, evaluation_phase
     for name in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"):
         env.pop(name, None)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    env["PATH"] = str(interpreter_directory(build)) + os.pathsep + env.get("PATH", os.defpath)
+    env["PATH"] = str(interpreter_directory(build, spec.get("python_path"))) + os.pathsep + env.get("PATH", os.defpath)
+    if spec.get("mpi"):
+        # mpirun starts the processes on this node: inside Slurm's step it would ask Slurm
+        # for slots the mission's single task does not have.
+        for name in [key for key in env if key.startswith(("SLURM_", "PMI_", "PMIX_"))]:
+            env.pop(name)
     if phase in ("build", "tuned-build"):
         project.mkdir(parents=True, exist_ok=False)
         shutil.copytree(trusted / "original", project, dirs_exist_ok=True)
         allowed = set(spec["editable_files"])
         build_files = set(spec.get("build_files", []))
-        for source in (worktree / "src").rglob("*"):
+        names = []
+        for source in sorted((worktree / "src").rglob("*")):
             if source.is_symlink():
                 raise ValueError("Candidate symlink refused")
-            if not source.is_file():
-                continue
-            name = source.relative_to(worktree / "src").as_posix()
-            if name not in allowed:
+            if source.is_file():
+                names.append(source.relative_to(worktree / "src").as_posix())
+        added = [name for name in names if name not in allowed]
+        rules = spec.get("new_files")
+        for name in added:
+            if not new_file_allowed(rules, name, trusted / "original"):
                 raise ValueError("Candidate changed an unapproved file: " + name)
+        if added and len(added) > rules["max"]:
+            raise ValueError(f"Candidate added {len(added)} files; at most {rules['max']} new files are accepted")
+        for name in names:
+            source = worktree / "src" / name
             if name in build_files:
+                folder = PurePosixPath(name).parent.as_posix()
+                local = [PurePosixPath(n).relative_to(folder).as_posix() if folder != "." else n
+                         for n in added if folder == "." or n.startswith(folder + "/")]
                 change = build_changes(name, (trusted / "original" / name).read_text(encoding="utf8", errors="replace"),
-                                       source.read_text(encoding="utf8", errors="replace"))
+                                       source.read_text(encoding="utf8", errors="replace"), local)
                 if change is not None:
                     raise ValueError("Candidate changed " + name + " beyond compiler and linker flags: "
                                      + change[:300])

@@ -7,6 +7,7 @@ from ... import __version__
 from ...model_policy import catalog
 from .. import connection_setup
 from ..execution import Missions
+from ..libraries import CATALOG as LIBRARIES
 from ..paths import MAX_FILES, MAX_UPLOAD, AppError
 from ..projects import APP_EFFORT, APP_MODEL, TIME_LINES
 
@@ -25,6 +26,7 @@ def info_router(missions: Missions) -> APIRouter:
                              "campaign_read", "source_diff", "confirmed_download"],
             "limits": {"upload_bytes": MAX_UPLOAD, "file_count": MAX_FILES},
             "time_lines_pattern": TIME_LINES,
+            "libraries": [{"key": key, "label": library.label} for key, library in LIBRARIES.items()],
         }
 
     return router

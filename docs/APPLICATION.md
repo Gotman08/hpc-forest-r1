@@ -287,9 +287,14 @@ compilée n'a pas besoin de commande de compilation. Un noyau CUDA isolé doit
 avoir un programme hôte et des tests.
 
 Python : `python` et `python3` désignent, dans toutes les commandes du projet,
-l'interpréteur qui exécute Forest sur ROMEO, avec numpy et scipy. Aucun autre
-paquet n'est installé. `PYTHONPATH` du moteur ne parvient pas au programme et
-les fichiers `.pyc` ne sont pas écrits. Un programme qui modifie ses propres
+l'interpréteur qui exécute Forest sur ROMEO, avec numpy et scipy. Les autres
+paquets du champ « Paquets Python à installer » (`python_packages`, 20 au plus,
+nom pip avec une version facultative, par exemple `h5py` ou `numba==0.61.2`)
+sont installés par pip au début de la mission, dans `python-packages/` du
+dossier de mission ; une dépendance déjà fournie (numpy, scipy) reste celle de
+Forest. L'import propose les modules importés par le code qui ne sont ni de la
+bibliothèque standard, ni du projet, ni numpy ou scipy. `PYTHONPATH` du moteur
+ne parvient pas au programme et les fichiers `.pyc` ne sont pas écrits. Un programme qui modifie ses propres
 fichiers `.py` pendant une exécution est refusé à l'exécution suivante.
 
 Les commandes tournent dans une copie complète du projet, refaite pour chaque
@@ -300,8 +305,15 @@ Un dossier du périmètre rend modifiables ses sources et ses fichiers de
 compilation (`Makefile`, `makefile`, `GNUmakefile`, `CMakeLists.txt`, `*.mk`,
 `*.cmake`) ; ses autres fichiers (données, documents) et tout chemin qui traverse
 `test`, `tests` ou `validation` restent protégés. Un fichier nommé explicitement
-qui n'est ni une source ni un fichier de compilation est refusé. Une version ne
-crée aucun fichier : un fichier nouveau est refusé.
+qui n'est ni une source ni un fichier de compilation est refusé.
+
+Nouveaux fichiers : une version peut ajouter au plus 8 sources (C, C++, CUDA,
+Fortran, Python) dans un dossier du périmètre ou dans un dossier qui contient
+déjà une source modifiable, hors `test`, `tests` et `validation`, sous un nom
+absent de l'original. Tout autre fichier nouveau (données, fichier de
+compilation, source ailleurs) est refusé. L'archive livrée contient ces
+nouvelles sources à leur place et les liste dans `forest-result.json`
+(`new_files`).
 
 Fichiers de compilation : une version ne peut y changer que des options de
 compilation et d'édition de liens, par exemple ajouter `-O3 -march=native
@@ -316,7 +328,11 @@ exemple, qui ne gagne ou ne perd que des options. CMake : `set` ou
 `target_link_libraries` vers `OpenMP::OpenMP_<LANG>` ou `m`. Toute autre
 modification (recette, cible, source, test, commande personnalisée, expression
 génératrice, `$(shell …)`) est refusée par la compilation protégée avant tout
-appel au compilateur. Les options qui injectent du code ou changent d'outil sont
+appel au compilateur. Seule exception : une nouvelle source de la version peut
+être nommée dans une liste de sources (`SRC`, `SOURCES`, `OBJ`, `OBJECTS`,
+`MODULES`…, y compris `SRC += nouveau.c`), dans une règle de dépendance sans
+recette (`nouveau.o: nouveau.f90 maillage.o`), dans une commande de compilation
+existante, ou en CMake dans `add_executable`, `add_library`, `target_sources`. Les options qui injectent du code ou changent d'outil sont
 refusées aussi : `-include`, `-imacros`, `-B`, `-specs`, `-fplugin`, `-wrapper`,
 `-o`, `-x`, `-Xlinker`, `-Wl,--wrap`, `-Wl,--defsym`.
 
@@ -367,17 +383,44 @@ finale rapporte aussi le gain du vainqueur contre cette référence, sans change
 la décision de promotion.
 
 Un projet à plusieurs modules conserve ses fichiers de configuration, ses
-bibliothèques intégrées et son système de compilation. Les dépendances externes
-doivent être disponibles sur la cible (paquets Spack du profil ROMEO) ou
-construites par la commande prévue ; l'application ne les installe pas. Le
-contexte source donné aux modèles contient les fichiers du périmètre
-modifiable ; le reste se lit avec `diagnostic_source`.
+bibliothèques intégrées et son système de compilation. Le contexte source donné
+aux modèles contient les fichiers du périmètre modifiable ; le reste se lit avec
+`diagnostic_source`.
+
+Bibliothèques externes (`libraries`) : FFTW, BLAS et LAPACK (OpenBLAS), HDF5,
+NetCDF en C et en Fortran, GSL, Eigen, Boost, MPI (Open MPI). L'import coche
+celles que nomment les sources et les fichiers de compilation (`#include
+<fftw3.h>`, `use hdf5`, `include 'mpif.h'`, `-llapack`, `find_package(HDF5)`,
+`mpicc`, `import mpi4py`). Le job les charge avec `spack load --first <spec>`
+avant toute compilation, puis ajoute l'`include`, le `lib` et le `lib64` de
+chaque préfixe chargé à `CPATH`, `LIBRARY_PATH` et `LD_LIBRARY_PATH`, et écrit
+le préfixe dans `<NOM>_ROOT` (`FFTW_ROOT`, `OPENBLAS_ROOT`, `HDF5_ROOT`,
+`MPI_ROOT`…) : un Makefile ordinaire trouve en-têtes et bibliothèques sans
+changement. Avec OpenBLAS, `-lblas`, `-lcblas`, `-llapack` et `-llapacke`
+pointent vers `libopenblas` quand le préfixe ne les fournit pas. En Fortran, les
+modules `.mod` d'une bibliothèque se lisent avec `-I$(HDF5_ROOT)/include` ou le
+compilateur `h5fc`. Une bibliothèque introuvable arrête la mission avant la
+compilation, avec son nom. Le profil ROMEO peut fixer la spécification Spack de
+chaque bibliothèque : `"library_specs": {"fftw": "fftw@3.3.10", "mpi":
+"openmpi@4.1.6"}`. Le fichier `libraries.json` du dossier de mission garde ce
+qui a été chargé.
+
+MPI : la commande mesurée peut commencer par `mpirun` ou `mpiexec` avec `-np N`
+(ou `-n N`, de 1 à 512) et, au besoin, `--bind-to`, `--map-by`, `--rank-by`,
+`--oversubscribe`. `srun` est refusé : le programme tourne déjà dans la
+réservation de la mission. La bibliothèque MPI est ajoutée d'office. Les
+processus restent sur le nœud de la mission : les variables `SLURM_*`, `PMI_*`
+et `PMIX_*` sont retirées de l'environnement du projet, pour que `mpirun`
+lance ses processus localement. Choisissez autant de cœurs que de processus
+multipliés par leurs fils. Les outils de diagnostic lancent le programme sans
+`mpirun`, en un seul processus.
 
 Limites actuelles pour les projets complets : les liens sont refusés ; au-delà
 de 64 000 caractères de sources modifiables, les générateurs reçoivent la liste
 des fichiers et les lisent page par page, et la Mère au-delà de 128 000 ;
 chaque proposition réécrit des fichiers entiers, 20 au plus et 1 Mio en tout ;
-MPI à plusieurs processus n'est pas prévu (une tâche SLURM). Le dépôt accepté
+MPI reste sur un seul nœud ; une bibliothèque hors du catalogue ne se charge que
+par les paquets Spack du profil ROMEO. Le dépôt accepté
 n'est donc pas une garantie que sa recherche pourra démarrer. La reconstruction
 d'un projet importé et son optimisation autonome sont des étapes distinctes.
 

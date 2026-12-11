@@ -149,11 +149,12 @@ async function showRoute() {
       const form=document.querySelector("#contract-form");
       effortOptions(draft.model,draft.reasoning_effort);
       for(const [key,value] of Object.entries(draft)) {
-        const field=form.elements.namedItem(key);
+        const field=key==="libraries"?null:form.elements.namedItem(key);
         if(field&&field.type!=="checkbox") field.value=value;
       }
       for(const [key,value] of Object.entries(draft.__checks||{})) {
-        const field=form.elements.namedItem(key); if(field) field.checked=value;
+        const field=key.startsWith("libraries:")?form.querySelector('input[name="libraries"][value="'+key.slice(10)+'"]'):form.elements.namedItem(key);
+        if(field) field.checked=value;
       }
       state.dirty=true;
       document.querySelector("#save-state").textContent="Brouillon restauré · à enregistrer";
@@ -263,6 +264,8 @@ function formContract() {
   data.build_timeout_seconds=Number(data.build_timeout_seconds);
   data.editable_paths=data.editable_paths.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
   data.output_files=(data.output_files||"").split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  data.libraries=[...form.querySelectorAll('input[name="libraries"]:checked')].map(input=>input.value);
+  data.python_packages=(data.python_packages||"").split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
   return data;
 }
 async function saveContract() {
@@ -431,7 +434,8 @@ app.addEventListener("input",event=>{
     syncFormControls(form);
     state.dirty=true;
     state.drafts.set(state.project.id,{...Object.fromEntries(new FormData(form)),
-      __checks:Object.fromEntries([...form.querySelectorAll('input[type="checkbox"]')].map(el=>[el.name,el.checked]))});
+      // The library boxes share one name: each is kept under its own value.
+      __checks:Object.fromEntries([...form.querySelectorAll('input[type="checkbox"]')].map(el=>[el.name==="libraries"?"libraries:"+el.value:el.name,el.checked]))});
     document.querySelector("#save-state").textContent="Modifications à enregistrer";
     // Saving validates readiness; preparing remains disabled until that validation.
     document.querySelector('[data-action="prepare"]').disabled=true;

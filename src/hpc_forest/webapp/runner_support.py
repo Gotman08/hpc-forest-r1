@@ -25,9 +25,11 @@ from ..execution_validation import environment
 from ..gitops import git
 from ..model_policy import generator_pool
 from ..model_skills import policy as skills_policy
+from .libraries import CATALOG as LIBRARY_CATALOG
 from .paths import MAX_EXPANDED, MAX_FILES, AppError, contained, regular_zip_entry, relative_name
 from .projects import (
     DEFAULT_SEED,
+    SOURCE_SUFFIXES,
     build_file,
     editable_file,
     program,
@@ -120,6 +122,16 @@ def prepare_attachments(unpacked: Path, validation: Path, manifest: dict) -> str
     return json.dumps(documents, ensure_ascii=False)
 
 
+MAX_NEW_FILES = 8
+
+
+def new_file_rules(paths: list[str], files: list[str], sources: list[str]) -> dict:
+    """Where a candidate may add a source: in an editable folder, or beside an editable source."""
+    trees = sorted({p.rstrip("/") for p in paths if any(f.startswith(p.rstrip("/") + "/") for f in files)})
+    folders = sorted({name.rsplit("/", 1)[0] if "/" in name else "" for name in sources if not build_file(name)})
+    return {"trees": trees, "folders": folders, "suffixes": sorted(SOURCE_SUFFIXES), "max": MAX_NEW_FILES}
+
+
 def prepare_project(root: Path, launch: dict) -> dict:
     require_current(launch)
     if file_digest(root / "input.zip") != launch["input_sha256"]:
@@ -146,6 +158,9 @@ def prepare_project(root: Path, launch: dict) -> dict:
     if contract.get("mother_planning") != launch.get("mother_planning"):
         raise InfrastructureError("Mother planning differs from the prepared input")
     sources = editable_files({**manifest, "contract": contract})
+    if [entry["name"] for entry in launch.get("libraries", [])] != contract["libraries"] \
+            or launch.get("python_packages", []) != contract["python_packages"]:
+        raise InfrastructureError("The frozen libraries differ from the prepared input")
     measured = program(contract["benchmark_command"])
     binary = measured["path"]
     if measured["runtime"] == "python" and binary not in {item["path"] for item in manifest["files"]}:
@@ -167,7 +182,11 @@ def prepare_project(root: Path, launch: dict) -> dict:
         "contract": contract, "editable_files": sources, "binary": binary, "runtime": measured["runtime"],
         # Build files a candidate may change only in their compiler and linker flags.
         "build_files": [name for name in sources if build_file(name)],
-        "output_files": contract["output_files"]})
+        "output_files": contract["output_files"],
+        # An MPI program starts its processes with mpirun on this node, outside Slurm's step.
+        "mpi": "launcher" in measured or "mpi" in contract["libraries"],
+        "new_files": new_file_rules(contract["editable_paths"], [item["path"] for item in manifest["files"]], sources),
+        **({"python_path": str(root / "python-packages")} if contract["python_packages"] else {})})
     shutil.copyfile(Path(__file__).with_name("project_protocol.py"), validation / "project_protocol.py")
     (source / "README.md").write_text("Editable files use a src/ storage prefix. Original layout is restored for every build.\n")
     config = load_config()
@@ -194,14 +213,27 @@ def prepare_project(root: Path, launch: dict) -> dict:
                         "Only the provided tests establish correctness. Inputs and benchmark arguments remain fixed. "
                         "Source files are stored under src/ plus their original relative path; "
                         "the protected build restores the original project layout. "
-                        "Only the files already present under src/ can change: a new file is refused. "
+                        "You may add at most " + str(MAX_NEW_FILES) + " new source files (C, C++, CUDA, Fortran or "
+                        "Python) inside the folders that hold editable sources, outside tests; any other new file "
+                        "is refused. A build file may name a new source only in a source list, a dependency rule "
+                        "without recipe, a compiler call or a CMake target_sources. "
                         "Build files (Makefile, CMakeLists.txt, *.mk, *.cmake) under src/ accept changes to "
                         "compiler and linker flags only, such as -O3, -march=native or -fopenmp: the protected "
                         "build refuses any other change to them. The full original project, including files "
                         "you cannot change, is readable with the diagnostic_source tool. "
                         + ("The measured program is the Python script " + binary + ", run by Forest's Python on "
-                           "ROMEO, which provides numpy and scipy; no other package can be installed. "
+                           "ROMEO, which provides numpy and scipy"
+                           + (", plus these pip packages installed for this project: "
+                              + ", ".join(contract["python_packages"]) if contract["python_packages"] else "")
+                           + "; no other package can be installed. "
                            if measured["runtime"] == "python" else "")
+                        + ("External libraries loaded with Spack on ROMEO before every build: "
+                           + ", ".join(LIBRARY_CATALOG[key].label + " (" + key + ")" for key in contract["libraries"])
+                           + ". Their headers and libraries are on CPATH, LIBRARY_PATH and LD_LIBRARY_PATH; "
+                           "<NAME>_ROOT gives each prefix (FFTW_ROOT, OPENBLAS_ROOT, HDF5_ROOT...). "
+                           "No other library can be added. " if contract["libraries"] else "")
+                        + ("The program is an MPI program started as `" + contract["benchmark_command"]
+                           + "`: its process count and the node stay fixed. " if "launcher" in measured else "")
                         + ("Result files written by the measured run are compared with the original's: "
                            + ", ".join(contract["output_files"]) + ". "
                            if contract["output_files"] else "")
@@ -269,9 +301,16 @@ def package_project(root: Path, campaign: Path, best: dict) -> Path:
             content = git(campaign / "repo", "show", best["commit"] + ":src/" + name, binary=True) \
                 if name in spec["editable_files"] else path.read_bytes()
             archive.writestr(name, content)
+        # Sources the best version added, in the folders where the protected build accepted them.
+        listed = git(campaign / "repo", "ls-tree", "-r", "-z", "--name-only", best["commit"], "--", "src",
+                     binary=True)
+        added = sorted(name.decode("utf8").removeprefix("src/") for name in listed.split(b"\0") if name)
+        added = [name for name in added if not (original / name).exists()]
+        for name in added:
+            archive.writestr(name, git(campaign / "repo", "show", best["commit"] + ":src/" + name, binary=True))
         archive.writestr("forest-result.json", json.dumps({
             "best_confirmed": best, "contract": spec["contract"],
-            "metric": "benchmark_command_wall_seconds",
+            "metric": "benchmark_command_wall_seconds", "new_files": added,
             "original_layout_preserved": True}, ensure_ascii=False, indent=2))
     temporary.replace(destination)
     return destination

@@ -25,6 +25,8 @@ from ..memory.contract import POLICY as MEMORY_GUIDED
 from ..model_policy import DSH_MODEL, EFFORT, MODEL, generator_pool, require_identity
 from ..remeasure import MAX_SEARCH_REMEASURE
 from ..storage.files import atomic_bytes
+from .libraries import detect as detect_libraries
+from .libraries import validate as validate_libraries
 from .paths import (
     MAX_EXPANDED,
     MAX_FILE,
@@ -61,11 +63,11 @@ CONTRACT_FIELDS = {
     "model", "reasoning_effort", "search", "generator_pool", "evolution",
     "execution_validation", "target_description", "seed", "search_remeasure",
     "holdout_benchmark_command", "tuned_build_command", "output_ignore_pattern",
-    "run_timeout_seconds", "build_timeout_seconds", "output_files",
+    "run_timeout_seconds", "build_timeout_seconds", "output_files", "libraries", "python_packages",
 }
 # Defaults of the fields added after the first contracts: an older saved contract keeps them.
 LATER_FIELDS = {"run_timeout_seconds": DEFAULT_RUN_TIMEOUT, "build_timeout_seconds": DEFAULT_BUILD_TIMEOUT,
-                "output_files": []}
+                "output_files": [], "libraries": [], "python_packages": []}
 # A contract without a seed keeps the historical campaign seed.
 DEFAULT_SEED = CONFIG_DEFAULT["seed"]
 # Present only for a non-default final integration: the default contract stays unchanged.
@@ -243,6 +245,8 @@ def infer_contract(files: list[tuple[str, bytes]]) -> dict:
         entry = name.split("/", 1)[0] + "/" if "/" in name else name
         if entry not in editable:
             editable.append(entry)
+    # External libraries named by the sources: loaded with Spack on ROMEO before the build.
+    libraries, python_packages = detect_libraries(files)
     return {
         "build_command": build, "test_command": test, "benchmark_command": "",
         # What the evaluator checks anyway: each measured output against the original's.
@@ -255,12 +259,45 @@ def infer_contract(files: list[tuple[str, bytes]]) -> dict:
         "seed": DEFAULT_SEED, "search_remeasure": DEFAULT_SEARCH_REMEASURE,
         "holdout_benchmark_command": "", "tuned_build_command": "", "output_ignore_pattern": "",
         "execution_validation": requirements(core_preset(DEFAULT_COMPUTE_CORES)), **LATER_FIELDS,
+        "libraries": libraries, "python_packages": python_packages,
     }
 
 
 PYTHON_COMMAND = re.compile(r"python(?:3(?:\.\d+)?)?")
 # Interpreter options that keep the script's folder on sys.path and take no value.
 PYTHON_OPTIONS = {"-O", "-OO", "-u", "-B", "-s", "-E"}
+# An MPI program runs on the mission's node: mpirun starts its processes there.
+MPI_LAUNCHERS = {"mpirun", "mpiexec"}
+MPI_RANKS = {"-n", "-np", "--np", "--n"}
+MPI_VALUE_OPTIONS = MPI_RANKS | {"--map-by", "--bind-to", "--rank-by"}
+MPI_FLAGS = {"--oversubscribe", "--report-bindings", "--use-hwthread-cpus"}
+MAX_RANKS = 512
+
+
+def _launcher(words: list[str]) -> tuple[list[str], dict]:
+    """The program after mpirun's options, and the number of processes."""
+    if words[0] in {"srun", "salloc", "sbatch"}:
+        raise AppError("Lancez vos processus avec mpirun -np 4 ./programme : Forest exécute déjà votre programme "
+                       "dans sa réservation ROMEO.")
+    if words[0] not in MPI_LAUNCHERS:
+        return words, {}
+    index, ranks = 1, None
+    while index < len(words) and words[index].startswith("-"):
+        option = words[index]
+        if option in MPI_VALUE_OPTIONS and index + 1 < len(words):
+            if option in MPI_RANKS:
+                ranks = int(words[index + 1]) if words[index + 1].isdigit() else 0
+            index += 2
+        elif option in MPI_FLAGS:
+            index += 1
+        else:
+            raise AppError("Option de mpirun non prise en charge : " + option + ". Acceptées : "
+                           + ", ".join(sorted(MPI_VALUE_OPTIONS | MPI_FLAGS)) + ".")
+    if ranks is None or not 1 <= ranks <= MAX_RANKS:
+        raise AppError(f"Indiquez le nombre de processus, de 1 à {MAX_RANKS} : mpirun -np 4 ./programme.")
+    if index >= len(words):
+        raise AppError("Après mpirun et ses options, indiquez votre programme : mpirun -np 4 ./programme.")
+    return words[index:], {"launcher": "mpirun", "ranks": ranks}
 
 
 def program(command: str) -> dict:
@@ -271,9 +308,11 @@ def program(command: str) -> dict:
     """
     try:
         words = shlex.split(command)
-        first = words[0]
+        words[0]
     except (ValueError, IndexError) as exc:
         raise AppError("Indiquez le chemin de l'exécutable dans la commande à mesurer.") from exc
+    words, launcher = _launcher(words)
+    first = words[0]
     if PYTHON_COMMAND.fullmatch(first):
         index = 1
         while index < len(words) and words[index] in PYTHON_OPTIONS:
@@ -281,14 +320,16 @@ def program(command: str) -> dict:
         if index >= len(words) or words[index].startswith("-"):
             raise AppError("Après python3, indiquez le script de votre projet, par exemple "
                            "python3 simulation.py 512 ou python3 src/main.py.")
-        return {"runtime": "python", "path": relative_name(words[index].removeprefix("./"))}
-    if first.startswith("./"):
+        return {"runtime": "python", "path": relative_name(words[index].removeprefix("./")), **launcher}
+    explicit = first.startswith("./")
+    if explicit:
         first = first[2:]
-    if "/" not in first and not command.lstrip().startswith("./"):
+    if "/" not in first and not explicit:
         raise AppError("La commande à mesurer doit commencer par votre exécutable, par exemple "
                        "./programme 512 ou ./build/programme 512, ou par python3 et votre script.")
     path = relative_name(first)
-    return {"runtime": "python" if Path(path).suffix.lower() in PYTHON_SUFFIXES else "native", "path": path}
+    return {"runtime": "python" if Path(path).suffix.lower() in PYTHON_SUFFIXES else "native", "path": path,
+            **launcher}
 
 
 def executable(contract: dict) -> str:
@@ -380,11 +421,16 @@ def validate_contract(value: dict) -> dict:
         raise AppError("L'expression des lignes ignorées est invalide : " + str(exc)) from exc
     holdout = value["holdout_benchmark_command"]
     if holdout.strip() and (not value["benchmark_command"].strip()
-                            or program(holdout) != program(value["benchmark_command"])):
+                            or program(holdout)["path"] != program(value["benchmark_command"])["path"]):
         raise AppError("La charge réservée doit lancer le même exécutable que la commande à mesurer.")
     value["run_timeout_seconds"] = _timeout(value["run_timeout_seconds"], "La durée maximale d'une exécution")
     value["build_timeout_seconds"] = _timeout(value["build_timeout_seconds"], "La durée maximale de compilation")
     value["output_files"] = _output_files(value["output_files"])
+    value["libraries"], value["python_packages"] = validate_libraries(value["libraries"], value["python_packages"])
+    if value["benchmark_command"].strip() and "launcher" in program(value["benchmark_command"]) \
+            and "mpi" not in value["libraries"]:
+        # mpirun comes with the MPI library that the job loads.
+        value["libraries"] = validate_libraries([*value["libraries"], "mpi"], [])[0]
     if type(value["seed"]) is not int or not 0 <= value["seed"] <= MAX_SEED:
         raise AppError("La graine doit être un entier entre 0 et 1 000 000 000.")
     pairs = value["search_remeasure"]

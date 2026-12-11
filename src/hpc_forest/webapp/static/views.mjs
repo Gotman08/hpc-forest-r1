@@ -57,6 +57,12 @@ export function projectView(project,uploads=[],allProjects=[],defaults={}) {
   return html`${heading(project?"Votre projet":"Déposer votre projet","Votre code, vos tests et les informations utiles. Nous conservons une copie de l’original.",select)}<div class="columns project-columns"><section class="column">${source}${contents}<div class="action-bar">${actions}</div></section><aside class="column"><section class="card">${cardTitle("Documents complémentaires")}<p class="muted small">Cahier des charges et données de test.</p>${documents}${attached}<input id="attachment-input" type="file" hidden></section><section class="card">${cardTitle("Votre mission")}<dl class="key-values"><div><dt>${icon("settings")}Moteur</dt><dd>Forest</dd></div><div><dt>${icon("chip")}Modèle</dt><dd>${project?modelLabel(project.model,project.effort):modelLabel(defaults.model,defaults.effort)}</dd></div><div><dt>${icon("server")}Calcul</dt><dd>ROMEO</dd></div></dl></section><div class="quiet-note">${icon("lock")}<p>Vos fichiers sont conservés dans votre espace local. L’import ne lance aucun calcul.</p></div></aside></div>`;
 }
 
+// Libraries found in the sources are ticked at import; the job loads them with Spack on ROMEO.
+function librariesControl(c,info={}) {
+  const chosen=new Set(c.libraries||[]);
+  const items=(info.libraries||[]).map(l=>html`<label class="pool-toggle"><input type="checkbox" name="libraries" value="${l.key}" ${chosen.has(l.key)?"checked":""}> ${l.label}</label>`);
+  return html`<fieldset class="field library-choice"><legend>Bibliothèques externes</legend>${items}<small>Cochées d’après vos sources (#include, use, -l, find_package). Forest les charge sur ROMEO avant chaque compilation. Les en-têtes et les bibliothèques sont trouvés sans changer votre Makefile.</small></fieldset>`;
+}
 function field(name,label,value,extra="",hint="",type="text") {
   const control=type==="textarea"?html`<textarea name="${name}" ${extra}>${value}</textarea>`:
     html`<input type="${type}" name="${name}" value="${value}" ${extra}>`;
@@ -90,6 +96,8 @@ export function prepareView(project,info={}) {
     field("run_timeout_seconds","Durée maximale d’une exécution (secondes)",c.run_timeout_seconds??120,html`min="1" max="3600" step="1" required`,"Au-delà, l’exécution est arrêtée et la version écartée. Une exécution longue laisse moins d’essais dans la durée de la mission.","number"),
     field("expected_result","Résultat attendu",c.expected_result,html`rows="3" required placeholder="Sortie attendue, jeu de tests, tolérance numérique…"`,"Guide les modèles. La correction est établie par la commande de test et par la comparaison de la sortie avec celle du code d’origine.","textarea"),
     field("output_files","Fichiers de résultat (facultatif)",(c.output_files||[]).join("\n"),html`rows="2" spellcheck="false" placeholder="resultats/energie.dat"`,"Un chemin par ligne, relatif au projet. Après chaque exécution mesurée, ces fichiers sont comparés à ceux du code d’origine, avec la même tolérance que la sortie.","textarea"),
+    librariesControl(c,info),
+    field("python_packages","Paquets Python à installer (facultatif)",(c.python_packages||[]).join("\n"),html`rows="2" spellcheck="false" placeholder="h5py"`,"Un paquet pip par ligne, avec une version facultative (numba==0.61.2). Le Python de Forest fournit déjà numpy et scipy. Les autres sont installés sur ROMEO au début de la mission.","textarea"),
     html`<label class="pool-toggle"><input type="checkbox" name="output_ignore_times" data-pattern="${info.time_lines_pattern||""}" ${c.output_ignore_pattern?"checked":""}> Ignorer les lignes qui affichent un temps</label><p class="muted small">À cocher si votre programme affiche son temps de calcul : sans cela, sa sortie change à chaque exécution et la comparaison avec l’original est impossible.</p>`,
   ];
   const expert=[

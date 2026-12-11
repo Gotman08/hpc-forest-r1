@@ -92,6 +92,34 @@
   `output_files`, fichiers de résultat comparés à ceux de l'original après
   chaque exécution mesurée. Un script `#!` retrouve son droit d'exécution dans
   la copie compilée.
+- Recherche web : le serveur MCP `hpc_web` donne à Mother (enquête, plan),
+  aux missions de recherche et à l'assemblage `web_search` (web, articles
+  OpenAlex et arXiv, questions Stack Overflow), `web_read` et `web_find`.
+  Seule une URL rendue par une recherche de la mission, liée par une page
+  déjà lue ou tirée du catalogue officiel de `hpc_docs` se lit. Requêtes
+  bornées (300 caractères, 16 recherches et 24 pages par requête modèle),
+  HTTPS vers adresses publiques, cache et journal par campagne. Activée par
+  défaut dans l'application ; seul le refus (`web_research: false`) entre dans
+  le contrat, figé au lancement. Les requêtes quittent ROMEO, sans code ni
+  données du projet.
+- Application, premier utilisateur sans compétence HPC : un lancement
+  impossible dit pourquoi, la commande à mesurer est vérifiée à
+  l'enregistrement, les réglages d'expert passent dans un bloc replié.
+  Paramètres, « Connexion à ROMEO » : seul l'identifiant est demandé, les
+  chemins en sont déduits, « Tester la connexion » vérifie compte, runtime et
+  passerelle DeepSeek en lecture seule. Un nouveau projet prend DeepSeek V4.1
+  Flash et 16 cœurs. `output_ignore_pattern` retire les lignes de temps avant
+  de comparer les sorties ; une sortie d'origine instable est signalée.
+- Mother bornée (`forest.mother_planning = "bounded"`, défaut `"complete"`) :
+  pas de tour d'enquête séparé, le plan reçoit le prédiagnostic et son temps
+  restant, la critique ne part que si sa prévision tient dans
+  `forest.mother_share` (0,10) de la durée. Étude ROMEO de 3 paires : Mother
+  environ moitié moins longue avant le premier essai, gain non tranché.
+- Réserve d'admission : `completion.refinement_share` (0,6) prévoit le tour
+  de raffinement protégé sur sa part observée des générations de recherche,
+  le premier tour G garde la prévision complète. Rejeu sur 131 missions :
+  phase finale couverte 124 fois sur 131, réserve médiane 1 344 s au lieu de
+  1 615 s.
 - Rapport de fin : une section « Fiabilité des mesures » rapporte la remesure
   des essais qui annoncent le gain minimal pendant la recherche (réglage,
   nombre d'essais remesurés, gain gardé, gain moyen au tri puis après

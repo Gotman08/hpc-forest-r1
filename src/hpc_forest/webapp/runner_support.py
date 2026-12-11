@@ -25,7 +25,17 @@ from ..execution_validation import environment
 from ..gitops import git
 from ..model_policy import generator_pool
 from .paths import MAX_EXPANDED, MAX_FILES, AppError, contained, regular_zip_entry, relative_name
-from .projects import DEFAULT_SEED, SOURCE_SUFFIXES, executable, validate_contract
+from .projects import (
+    DEFAULT_SEED,
+    build_file,
+    editable_file,
+    program,
+    protected_path,
+    validate_contract,
+)
+from .projects import (
+    executable as executable,
+)
 
 
 def extract_verified(archive: Path, destination: Path) -> None:
@@ -49,13 +59,24 @@ def extract_verified(archive: Path, destination: Path) -> None:
 
 
 def editable_files(manifest: dict) -> list[str]:
-    prefixes = manifest["contract"]["editable_paths"]
-    selected = [item["path"] for item in manifest["files"]
-                if any(item["path"] == p or item["path"].startswith(p.rstrip("/") + "/") for p in prefixes)]
-    if not selected or any(Path(p).suffix.lower() not in SOURCE_SUFFIXES for p in selected):
-        raise AppError("Le périmètre modifiable doit contenir uniquement des sources C/C++/CUDA.")
-    if any(any(s.lower() in {"tests", "test", "validation"} for s in Path(p).parts) for p in selected):
+    """The project files a model may change: sources and build files under the editable paths.
+
+    A folder in the scope selects its sources and build files only. Its data, documents
+    and tests stay protected, as every file of the project outside the scope does.
+    """
+    prefixes = [p.rstrip("/") for p in manifest["contract"]["editable_paths"]]
+    paths = [item["path"] for item in manifest["files"]]
+    for prefix in prefixes:
+        if prefix in paths and not editable_file(prefix):
+            raise AppError("Ce fichier ne peut pas être modifiable : " + prefix + ". Le périmètre accepte "
+                           "les sources C, C++, CUDA, Fortran et Python, et les fichiers de compilation.")
+    selected = [path for path in paths if editable_file(path)
+                and any(path == p or path.startswith(p + "/") for p in prefixes)]
+    if any(protected_path(p) for p in selected):
         raise AppError("Les tests doivent rester hors du périmètre modifiable.")
+    if not any(not build_file(p) for p in selected):
+        raise AppError("Le périmètre modifiable doit contenir au moins un fichier source "
+                       "C, C++, CUDA, Fortran ou Python.")
     return selected
 
 
@@ -119,7 +140,10 @@ def prepare_project(root: Path, launch: dict) -> dict:
     if contract.get("forest_integration") != launch.get("forest_integration"):
         raise InfrastructureError("Final integration policy differs from the prepared input")
     sources = editable_files({**manifest, "contract": contract})
-    binary = executable(contract)
+    measured = program(contract["benchmark_command"])
+    binary = measured["path"]
+    if measured["runtime"] == "python" and binary not in {item["path"] for item in manifest["files"]}:
+        raise AppError("Le script Python à mesurer est absent du projet : " + binary)
     validation = root / "validation"
     validation.mkdir()
     shutil.copytree(unpacked / "source", validation / "original")
@@ -133,7 +157,11 @@ def prepare_project(root: Path, launch: dict) -> dict:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(validation / "original" / name, target)
     # Forest sees editable source snapshots only; the full project and test scripts are protected.
-    atomic_json(validation / "project.json", {"contract": contract, "editable_files": sources, "binary": binary})
+    atomic_json(validation / "project.json", {
+        "contract": contract, "editable_files": sources, "binary": binary, "runtime": measured["runtime"],
+        # Build files a candidate may change only in their compiler and linker flags.
+        "build_files": [name for name in sources if build_file(name)],
+        "output_files": contract["output_files"]})
     shutil.copyfile(Path(__file__).with_name("project_protocol.py"), validation / "project_protocol.py")
     (source / "README.md").write_text("Editable files use a src/ storage prefix. Original layout is restored for every build.\n")
     config = load_config()
@@ -160,7 +188,18 @@ def prepare_project(root: Path, launch: dict) -> dict:
                         "Only the provided tests establish correctness. Inputs and benchmark arguments remain fixed. "
                         "Source files are stored under src/ plus their original relative path; "
                         "the protected build restores the original project layout. "
-                        "Do not change tests, benchmark conditions or runtime resources. "
+                        "Only the files already present under src/ can change: a new file is refused. "
+                        "Build files (Makefile, CMakeLists.txt, *.mk, *.cmake) under src/ accept changes to "
+                        "compiler and linker flags only, such as -O3, -march=native or -fopenmp: the protected "
+                        "build refuses any other change to them. The full original project, including files "
+                        "you cannot change, is readable with the diagnostic_source tool. "
+                        + ("The measured program is the Python script " + binary + ", run by Forest's Python on "
+                           "ROMEO, which provides numpy and scipy; no other package can be installed. "
+                           if measured["runtime"] == "python" else "")
+                        + ("Result files written by the measured run are compared with the original's: "
+                           + ", ".join(contract["output_files"]) + ". "
+                           if contract["output_files"] else "")
+                        + "Do not change tests, benchmark conditions or runtime resources. "
                         "Target: ROMEO " + launch["target"] + (
                             ", execution resources and validation requirements are frozen below.\n"
                             if contract.get("execution_validation") else ", one CPU core for program execution.\n")
@@ -195,7 +234,8 @@ def prepare_project(root: Path, launch: dict) -> dict:
     config["protocol"]["search_remeasure"] = contract["search_remeasure"]
     config["protocol"].update(environment={"OMP_NUM_THREADS": "1", "OMP_DYNAMIC": "FALSE",
                                             "OPENBLAS_NUM_THREADS": "1"},
-                               timeout_seconds=120, build_timeout_seconds=300)
+                               timeout_seconds=contract["run_timeout_seconds"],
+                               build_timeout_seconds=contract["build_timeout_seconds"])
     if contract.get("execution_validation"):
         if launch.get("execution_validation") != contract["execution_validation"]:
             raise InfrastructureError("Frozen execution validation differs from launch resources")

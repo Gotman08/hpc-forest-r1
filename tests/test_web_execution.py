@@ -420,7 +420,8 @@ def test_worker_dependency_gate_checks_the_application_authorization(application
         check_dependencies(receipt, {mission["id"]})
 
 
-@pytest.mark.parametrize("command", ["/usr/bin/program", "../program", "python3 script.py", ""])
+@pytest.mark.parametrize("command", ["/usr/bin/program", "../program", "python3", "python3 -m package",
+                                     "python3 ../outside.py", "perl script.pl", ""])
 def test_benchmark_requires_a_project_executable(command):
     with pytest.raises(AppError):
         executable({"benchmark_command": command})

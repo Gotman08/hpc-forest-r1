@@ -116,12 +116,16 @@ def program(seconds, *, value="value 1", counter=None, fast_runs=0, fail_after=N
     return "\n".join(lines) + "\n"
 
 
-def remeasure_setup(tmp_path, reference_program=None, **protocol):
+def remeasure_setup(tmp_path, reference_program=None, *, guard=True, **protocol):
     from test_protocol_v2 import evaluator_for
 
     from hpc_forest.gitops import git
 
     root, base, evaluator = evaluator_for(tmp_path, reference_program or program(SLOW), **protocol)
+    if not guard:
+        # The workload counts its own runs in a file: the cross-run state that the source
+        # guard refuses in a Python candidate. The guard is not under test here.
+        evaluator.guard = None
     reference = evaluator.evaluate("baseline-e1", 1, root / "repo", base, None)
     assert reference.correct is True
     path = root / "worktrees" / "reference"
@@ -159,7 +163,7 @@ def test_a_promising_candidate_is_scored_on_fresh_interleaved_samples(tmp_path):
 
 
 def test_a_lucky_screening_does_not_reach_the_tree(tmp_path):
-    root, evaluator, reference, spec = remeasure_setup(tmp_path)
+    root, evaluator, reference, spec = remeasure_setup(tmp_path, guard=False)
     lucky = program(SLOW, counter=tmp_path / "runs", fast_runs=3)
     outcome = candidate(root, evaluator, reference, spec, lucky)
     record = outcome.search_remeasure
@@ -184,7 +188,7 @@ def test_remeasurement_is_off_without_pairs_or_before_protocol_2(tmp_path, proto
 
 
 def test_a_fresh_sample_failure_is_the_candidate_fault(tmp_path):
-    root, evaluator, reference, spec = remeasure_setup(tmp_path)
+    root, evaluator, reference, spec = remeasure_setup(tmp_path, guard=False)
     failing = program(FAST, counter=tmp_path / "runs", fail_after=4)
     outcome = candidate(root, evaluator, reference, spec, failing)
     assert outcome.status == "runtime_failed" and outcome.correct is False and outcome.score == 0.0

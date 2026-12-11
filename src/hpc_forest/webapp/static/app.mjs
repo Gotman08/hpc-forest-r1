@@ -259,7 +259,10 @@ function formContract() {
   const data=validationFormValues(searchFormValues(Object.fromEntries(new FormData(form))));
   delete data.output_ignore_times; // Mirrored in output_ignore_pattern.
   data.duration_minutes=Number(data.duration_minutes);
+  data.run_timeout_seconds=Number(data.run_timeout_seconds);
+  data.build_timeout_seconds=Number(data.build_timeout_seconds);
   data.editable_paths=data.editable_paths.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  data.output_files=(data.output_files||"").split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
   return data;
 }
 async function saveContract() {

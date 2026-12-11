@@ -8,7 +8,9 @@ from importlib.resources import files
 
 from .core import CandidateRejected, InfrastructureError, digest
 
-SHARED = ("inspecter-environnement", "consulter-documentation-technique", "evaluer-performances")
+SHARED = ("inspecter-environnement", "consulter-documentation-technique", "evaluer-performances",
+          # Optimization knowledge, written for this project: diagnosis, then techniques.
+          "diagnostiquer-goulots", "catalogue-techniques-hpc")
 PHASE_SKILLS = {
     "planning": "planifier-optimisation",
     "research": "conduire-experience-optimisation",
@@ -36,7 +38,7 @@ def _documents() -> dict[str, tuple[dict, str]]:
 
 
 def policy() -> dict:
-    """Freeze all six assets, including those loaded in a later Mother turn."""
+    """Freeze every asset, including those loaded in a later Mother turn."""
     entries = [entry for entry, _ in _documents().values()]
     return {"enabled": True, "version": VERSION, "bundle_sha256": digest(entries)}
 
@@ -81,7 +83,7 @@ def _instructions(manifest: dict) -> str:
 
 
 def bind(system: str, schema: dict, settings: dict | None, *, role: str, phase: str) -> tuple:
-    """Embed only the phase-specific skill and the three shared skills."""
+    """Embed only the phase-specific skill and the shared skills."""
     validate_settings(settings)
     if not settings or not settings["enabled"]:
         return system, schema, {}

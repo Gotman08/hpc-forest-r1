@@ -50,6 +50,33 @@
   syntaxes restantes (tube, liste, expansion) sont refusées avec leur raison,
   et les collecteurs statiques (`compiler`, `disassembly`, `maqao-cqa`) ne
   sont plus bloqués par elles.
+- Application : les missions lancées depuis l'interface chargent enfin les
+  skills du projet. `prepare_project` ne posait pas `skills`, et aucune
+  valeur par défaut ne l'activait : seule `init --mother-trees` le faisait.
+  Mother, les arbres et l'assemblage d'une mission de l'application les
+  reçoivent maintenant dans leurs instructions, comme en ligne de commande.
+
+- Connaissances d'optimisation pour les modèles : deux skills partagés
+  rejoignent ceux que chaque tour charge (Mother, arbres, assemblage).
+  `diagnostiquer-goulots` donne l'ordre de travail (plafond de gain, classe
+  de complexité, profil, classe de goulot, une transformation à la fois) et
+  la lecture des compteurs, du passage à l'échelle en threads et d'un profil
+  GPU. `catalogue-techniques-hpc` donne les familles de transformations
+  (exactitude des flottants, algorithme, entrées-sorties, mémoire,
+  vectorisation sous options figées, OpenMP, CUDA, portabilité).
+  `planifier-optimisation` demande d'estimer le gain encore possible et des
+  arbres de classes différentes ; `conduire-experience-optimisation` vise
+  d'abord le plus grand gain attendu. Textes écrits pour Forest, sans copie
+  d'un document tiers. L'empreinte du paquet de skills change : une campagne
+  préparée avant ce changement se reprend avec l'ancien moteur.
+- `hpc-forest-r1 plancher` mesure le plancher de lancement d'une tâche : la
+  même commande de mesure, avec un programme C vide à la place de
+  l'exécutable, entrelacée avec la référence et d'éventuels candidats. Il
+  donne le plafond de la référence (gain si le calcul devenait gratuit), la
+  part du plancher dans chaque temps et prévient quand une tâche plafonne
+  sous x20 ou qu'un candidat est à moins de x2 du plancher. À lancer sur le
+  nœud de mesure avant une étude.
+
 - Rapport de fin : une section « Fiabilité des mesures » rapporte la remesure
   des essais qui annoncent le gain minimal pendant la recherche (réglage,
   nombre d'essais remesurés, gain gardé, gain moyen au tri puis après

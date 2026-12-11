@@ -9,6 +9,9 @@ Formuler une hypothèse expliquant le coût visé et le mécanisme attendu.
 Choisir une modification dont les effets pourront être interprétés.
 Adapter son ampleur au problème : une transformation algorithmique peut nécessiter
 plusieurs changements cohérents.
+Viser d’abord le gain attendu le plus grand, souvent un changement de classe
+de complexité, avant les réglages. Si le programme approche déjà le coût fixe
+de la commande mesurée, le dire plutôt que chercher un gain sous le bruit.
 
 Consulter les outils et références lorsque l’hypothèse dépend de faits techniques
 non vérifiés.

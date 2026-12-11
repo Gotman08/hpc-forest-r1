@@ -15,6 +15,7 @@ from hpc_forest.completion import finalize
 from hpc_forest.config import validate
 from hpc_forest.core import BudgetExhausted, ForestError, InfrastructureError
 from hpc_forest.gitops import git, initialize_source
+from hpc_forest.model_skills import SHARED
 from hpc_forest.reporting import package, report
 from hpc_forest.support.sources import committed_source_snapshot
 
@@ -53,7 +54,7 @@ def test_parallel_forest_then_measured_pairs_in_original_mother_and_final_confir
             assert 1 <= len(context["sources"]) <= 2
             assert len(context["sources"]) == len(payload["integration_source_ids"])
             assert call["expires_at"] is call["token_ceiling"] is None
-            assert len(call["model_skills"]["loaded"]) == 4
+            assert len(call["model_skills"]["loaded"]) == len(SHARED) + 1
             assert call["model_skills"]["phase"] == "assembly"
             for source in context["sources"]:
                 assert "diff" not in source
@@ -142,7 +143,7 @@ def test_mcp_docs_and_project_skills_remain_loaded_for_every_pair(tmp_path, monk
         post = controller.run()["postprocess"]
         assert post["status"] == "complete" and len(post["steps"]) == 2
         assemblies = [call for call in fixture.calls if call.get("conversation", {}).get("phase") == "assembly"]
-        assert len(assemblies) == 2 and all(len(call["model_skills"]["loaded"]) == 4 for call in assemblies)
+        assert len(assemblies) == 2 and all(len(call["model_skills"]["loaded"]) == len(SHARED) + 1 for call in assemblies)
         controller.confirm()
         assert controller.status()["final_g_confirmation"]["status"] == "confirmed"
 

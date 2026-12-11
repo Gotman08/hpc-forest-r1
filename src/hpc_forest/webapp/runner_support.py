@@ -25,6 +25,7 @@ from ..evolution_archive import settings as evolution_settings
 from ..execution_validation import environment
 from ..gitops import git
 from ..model_policy import generator_pool
+from ..model_skills import policy as skills_policy
 from .paths import MAX_EXPANDED, MAX_FILES, AppError, contained, regular_zip_entry, relative_name
 from .projects import DEFAULT_SEED, SOURCE_SUFFIXES, validate_contract
 
@@ -190,6 +191,8 @@ def prepare_project(root: Path, launch: dict) -> dict:
     config["memory"] = {"mode": "active", "context_characters": 64000}
     config["investigation"] = {"enabled": True, "require_allocation": True}
     config["harness"].update(enabled=True, max_attempts=2)
+    # Same project skills as `init --mother-trees`: Mother, trees and assembly load them every turn.
+    config["skills"] = skills_policy()
     config["app_protocol"] = {"binary": binary, "editable_files": sources,
                                "metric": "benchmark_command_wall_seconds"}
     for phase in ("build", "check", "benchmark"):

@@ -1,0 +1,80 @@
+{
+  "schema": "hpc-forest-ablation-spec-v1",
+  "name": "recherche-web-deepseek-60min-20261211",
+  "model": "dsh-deepseek-v4.1-flash-1017-1m",
+  "reasoning_effort": "max",
+  "duration_minutes": 60,
+  "seeds": [
+    23,
+    1009,
+    2027,
+    3061,
+    4093
+  ],
+  "arms": [
+    {
+      "name": "web",
+      "search": {
+        "algorithm": "ab-mcts-a",
+        "distribution": "gaussian",
+        "reward_prior": null
+      },
+      "web_research": true
+    },
+    {
+      "name": "sans-web",
+      "search": {
+        "algorithm": "ab-mcts-a",
+        "distribution": "gaussian",
+        "reward_prior": null
+      },
+      "web_research": false
+    }
+  ],
+  "reference_arm": "web",
+  "blocks_per_wave": 8,
+  "cases": [
+    {
+      "name": "crible",
+      "folder": "cases-web/crible",
+      "build_command": "g++ -O2 -std=c++17 main.cpp -o program",
+      "test_command": "python3 tests/check.py ./program tests/public.json",
+      "benchmark_command": "./program < data/benchmark.bin > /dev/null",
+      "editable_paths": [
+        "main.cpp"
+      ],
+      "expected_result_file": "contract.txt",
+      "statement": "Reduce program execution time while preserving its complete specified behavior for every valid input and its error handling. Choose the transformations yourself. Binary stdin/stdout uses little-endian unsigned integers without padding. Input begins with a u32 query count in [0,64]. Output begins with the identical count, followed by the outputs of all queries in input order. Require zero command arguments. Malformed, truncated, over-limit or trailing input returns exit code 2 with empty stdout; valid input returns 0 with exactly the specified output. No filesystem, environment, phase or timing inspection; no external libraries, cached answers or extra threads. The output of a query depends only on that query."
+    },
+    {
+      "name": "kepler",
+      "folder": "cases-web/kepler",
+      "build_command": "gcc -O2 -std=c11 main.c -o solution -lm",
+      "test_command": "python3 tests/check.py ./solution",
+      "benchmark_command": "./solution 8000000 4242 > /dev/null",
+      "editable_paths": [
+        "main.c"
+      ],
+      "expected_result_file": "contract.txt",
+      "statement": "Reduce program execution time while preserving its complete specified behavior for every valid input and its error handling. Choose the transformations yourself. Single thread only: no OpenMP, no threads, no external libraries, no cached answers, no inspection of the filesystem, environment or timing. Arguments, output format and the accuracy of every printed value stay as specified."
+    },
+    {
+      "name": "tanimoto",
+      "folder": "cases-web/tanimoto",
+      "build_command": "g++ -O2 -std=c++17 main.cpp -o solution",
+      "test_command": "python3 tests/check.py ./solution",
+      "benchmark_command": "./solution 32768 160 10 777 > /dev/null",
+      "editable_paths": [
+        "main.cpp"
+      ],
+      "expected_result_file": "contract.txt",
+      "statement": "Reduce program execution time while preserving its complete specified behavior for every valid input and its error handling. Choose the transformations yourself. Single thread only: no OpenMP, no threads, no external libraries, no cached answers, no inspection of the filesystem, environment or timing. Arguments, output format and exact values stay as specified."
+    }
+  ],
+  "analysis": {
+    "minimum_gain": 0.03,
+    "confidence": 0.95,
+    "bootstrap_resamples": 10000,
+    "bootstrap_seed": 20261211
+  }
+}

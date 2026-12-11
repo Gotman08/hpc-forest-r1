@@ -56,8 +56,9 @@ NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 CASE_KEYS = {"name", "folder", "build_command", "test_command", "benchmark_command",
              "editable_paths", "expected_result_file", "statement"}
 # The launch fields that may differ between two runs of one case: identities, policy, models, seed.
-VARYING = {"id", "session_id", "search", "seed", "input_sha256", "model", "effort", "generator_pool"}
-ARM_KEYS = {"name", "search", "model", "reasoning_effort", "generator_pool"}
+VARYING = {"id", "session_id", "search", "seed", "input_sha256", "model", "effort", "generator_pool",
+           "web_research"}
+ARM_KEYS = {"name", "search", "model", "reasoning_effort", "generator_pool", "web_research"}
 EXACT_LIMIT = 20  # Pairs up to which the sign-flip test enumerates every assignment.
 
 
@@ -87,6 +88,8 @@ def load_spec(path: Path) -> dict:
                  "An arm is a name, a search policy and optionally its models: " + ", ".join(sorted(ARM_KEYS)))
         # The policy validator owns the allowed values; the arm keeps its normalized form.
         arm["search"] = search_settings({"search": arm["search"]})
+        _require(type(web_research_of(arm)) is bool,
+                 "Arm " + arm["name"] + ": web_research must be true or false")
         models = arm_models(spec, arm)
         try:
             pool = generator_pool(models)
@@ -95,7 +98,7 @@ def load_spec(path: Path) -> dict:
         if "generator_pool" in arm:
             arm["generator_pool"] = pool if arm["generator_pool"] else []
     _require(len({json.dumps(_arm_identity(spec, arm), sort_keys=True) for arm in arms}) == len(arms),
-             "Two arms use the same search policy and models")
+             "Two arms use the same search policy, models and web research setting")
     _require(spec.get("reference_arm") in names, "The reference arm must be one of the arms")
     cases = spec.get("cases")
     _require(isinstance(cases, list) and len(cases) >= 1, "An ablation needs cases")
@@ -130,7 +133,12 @@ def arm_models(spec: dict, arm: dict) -> dict:
 
 
 def _arm_identity(spec: dict, arm: dict) -> dict:
-    return {"search": arm["search"], **arm_models(spec, arm)}
+    return {"search": arm["search"], **arm_models(spec, arm), "web_research": web_research_of(arm)}
+
+
+def web_research_of(arm: dict) -> bool:
+    """Whether the arm's Mother and generators get the hpc_web tool; on unless the arm says false."""
+    return arm.get("web_research", True)
 
 
 def design(spec: dict) -> list[dict]:
@@ -261,6 +269,7 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
     projects = Projects(store)
     searches = {arm["name"]: arm["search"] for arm in spec["arms"]}
     models = {arm["name"]: arm_models(spec, arm) for arm in spec["arms"]}
+    webs = {arm["name"]: web_research_of(arm) for arm in spec["arms"]}
     project_ids = {}
     for case in spec["cases"]:
         folder = (spec_path.parent / case["folder"]).resolve(strict=True)
@@ -273,7 +282,8 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
                 "test_command": case["test_command"], "benchmark_command": case["benchmark_command"],
                 "editable_paths": case["editable_paths"], "expected_result": expected,
                 "statement": case["statement"], "target": "cpu",
-                "duration_minutes": spec["duration_minutes"], **models[arm], "search": searches[arm]})
+                "duration_minutes": spec["duration_minutes"], **models[arm], "search": searches[arm],
+                "web_research": webs[arm]})
     runs = []
     for run in design(spec):
         identifier, contract = project_ids[run["case"], run["arm"]]
@@ -288,6 +298,8 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
         _require(launch["model"] == wanted["model"] and launch["effort"] == wanted["reasoning_effort"]
                  and launch["generator_pool"] == (generator_pool(wanted) if wanted["generator_pool"] else []),
                  "The frozen launch lost the arm's models")
+        _require(launch.get("web_research") is webs[run["arm"]],
+                 "The frozen launch lost the arm's web research setting")
         local = upload / ("forest-app-" + mission["id"] + ".zip")
         shutil.copyfile(bundle, local)
         arguments = job_arguments(mission, settings, launch, sha)
@@ -312,6 +324,7 @@ def freeze(spec_path: Path, work: Path, connection: dict, *, in_place: bool = Fa
                      | {"search": run["launch"]["search"], "model": run["launch"]["model"],
                         "reasoning_effort": run["launch"]["effort"],
                         "generator_pool": run["launch"]["generator_pool"],
+                        "web_research": run["launch"]["web_research"],
                         "duration_minutes": run["launch"]["duration_minutes"],
                         "allocation_seconds": run["launch"]["allocation_seconds"]} for run in runs],
             "preregistration": PREREGISTRATION}
@@ -497,6 +510,53 @@ def _costs(registry: Path, control_model: str | None) -> dict:
     return costs
 
 
+URL = re.compile(r"https?://[^\s\"'<>)\]\\]+")
+
+
+def _web_usage(root: Path) -> dict:
+    """What the hpc_web tool did in one mission, read from the worker's own records.
+
+    bound: the worker bound the tool (worker/web-research-mcp.json). accesses: the store's audit
+    rows by action and outcome. requests: model requests that used it. codex_calls: hpc_web
+    calls in Codex's events; forbidden: tool events the guard refused, every server alike.
+    cited_read: URLs that a model answer cites and that a web read or find returned, a lower
+    bound on the ideas that came from the web."""
+    worker = root / "worker"
+    usage = {"bound": (worker / "web-research-mcp.json").is_file(), "accesses": {}, "errors": 0,
+             "requests": 0, "codex_calls": 0, "forbidden": 0, "cited_read": 0, "queries": []}
+    read = set()
+    store = worker / "web" / "web.sqlite3"
+    if store.is_file():
+        connection = sqlite3.connect(store.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            rows = connection.execute("SELECT request_id, action, payload FROM accesses ORDER BY time").fetchall()
+        finally:
+            connection.close()
+        requests = set()
+        for request, action, payload in rows:
+            value = json.loads(payload)
+            result = value.get("result") or {}
+            usage["accesses"][action] = usage["accesses"].get(action, 0) + 1
+            usage["errors"] += result.get("ok") is not True
+            requests.add(request)
+            if action == "search" and len(usage["queries"]) < 40:
+                usage["queries"].append(str((value.get("arguments") or {}).get("query"))[:200])
+            if action in ("read", "find") and result.get("ok") is True and result.get("url"):
+                read.add(str(result["url"]).rstrip("/"))
+        usage["requests"] = len(requests)
+    cited = set()
+    for response in sorted(worker.glob("*/response.json")):
+        value = json.loads(response.read_text(encoding="utf8"))
+        calls = (value.get("usage") or {}).get("mcp_tool_calls") or []
+        usage["codex_calls"] += sum(call.get("server") == "hpc_web" for call in calls)
+        usage["forbidden"] += len((value.get("usage") or {}).get("forbidden_tool_events") or [])
+        answer = response.parent / "agent-result.json"
+        if answer.is_file():
+            cited |= {url.rstrip(".,;/") for url in URL.findall(answer.read_text(encoding="utf8", errors="replace"))}
+    usage["cited_read"] = len(cited & {url.rstrip(".,;/") for url in read})
+    return usage
+
+
 def collect(plan_path: Path, output: Path, runs_root: Path | None = None) -> Path:
     plan_path = Path(plan_path).resolve(strict=True)
     plan = json.loads(plan_path.read_text(encoding="utf8"))
@@ -526,6 +586,16 @@ def collect(plan_path: Path, output: Path, runs_root: Path | None = None) -> Pat
             rows.append(row)
             continue
         problems = _verify_registry_identity(run, campaign)
+        try:
+            row["web"] = _web_usage(root)
+        except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
+            row["web"] = {"unreadable": str(exc)[:300]}
+        # The manipulation check: an arm without the tool never bound it, an arm with it did.
+        if "web_research" in run and row["web"].get("bound", run["web_research"]) != run["web_research"]:
+            problems.append(f"web research bound {row['web'].get('bound')} != planned {run['web_research']}")
+        if "web_research" in run and not run["web_research"] and (row["web"].get("accesses")
+                                                                  or row["web"].get("codex_calls")):
+            problems.append("web research used in an arm without it")
         row.update(status="measured" if campaign["confirmed"] and not problems else
                    "protocol_mismatch" if problems else "unconfirmed",
                    speedup=campaign["speedup"] if campaign["confirmed"] and not problems else None,
@@ -680,6 +750,7 @@ def analyse(document: dict) -> dict:
             shapes = [r["shape"] for r in group if (r.get("shape") or {}).get("trees")]
             elapsed = [r["elapsed_seconds"] for r in group if r.get("elapsed_seconds") is not None]
             costs = [r["costs"] for r in group if r.get("costs")]
+            webs = [r["web"] for r in group if "bound" in (r.get("web") or {})]
             cells.append({"case": case, "arm": arm, "planned": len(group), "measured": len(values),
                           "geometric_mean": _geomean(values),
                           "interval": [math.exp(v) for v in interval] if interval else None,
@@ -699,6 +770,15 @@ def analyse(document: dict) -> dict:
                           "median_control_tokens": statistics.median(
                               c["control_tokens"] for c in costs) if costs else None,
                           "median_tree_tokens": statistics.median(c["tree_tokens"] for c in costs) if costs else None,
+                          "web_read": len(webs),
+                          "web_used": sum(bool(w["accesses"]) for w in webs),
+                          "median_web_accesses": statistics.median(
+                              sum(w["accesses"].values()) for w in webs) if webs else None,
+                          "web_searches": sum(w["accesses"].get("search", 0) for w in webs),
+                          "web_reads": sum(w["accesses"].get("read", 0) + w["accesses"].get("find", 0) for w in webs),
+                          "web_errors": sum(w["errors"] for w in webs),
+                          "web_cited_read": sum(w["cited_read"] for w in webs),
+                          "forbidden_tool_events": sum(w["forbidden"] for w in webs),
                           "median_mother_seconds": statistics.median(
                               x["mother_seconds"] for x in shapes if type(x.get("mother_seconds")) in (int, float))
                           if any(type(x.get("mother_seconds")) in (int, float) for x in shapes) else None})
@@ -715,7 +795,7 @@ def analyse(document: dict) -> dict:
         statuses[run["status"]] = statuses.get(run["status"], 0) + 1
     models = {arm["name"]: arm_models(spec, arm) for arm in spec["arms"]} if "model" in spec else {}
     return {"schema": ANALYSIS, "study": spec["name"], "engine": document.get("engine"),
-            "arm_models": models,
+            "arm_models": models, "arm_web": {arm["name"]: web_research_of(arm) for arm in spec["arms"]},
             "confidence": settings["confidence"], "minimum_gain": settings["minimum_gain"],
             "engine_digest": document.get("engine_digest"), "planned_runs": len(runs),
             "statuses": statuses, "cells": cells, "contrasts": contrasts,
@@ -768,7 +848,9 @@ STATUS = {"measured": "mesurée", "unconfirmed": "sans reçu de confirmation", "
 def render(analysis: dict) -> str:
     level = round(100 * analysis["confidence"])
     mixes = len({json.dumps(m, sort_keys=True) for m in (analysis.get("arm_models") or {}).values()}) > 1
-    lines = [f"# Étude {analysis['study']} : modèles de Mother et des arbres" if mixes
+    web = len(set((analysis.get("arm_web") or {}).values())) > 1
+    lines = [f"# Étude {analysis['study']} : recherche web des modèles" if web
+             else f"# Étude {analysis['study']} : modèles de Mother et des arbres" if mixes
              else f"# Ablation {analysis['study']} : AB-MCTS face aux témoins", ""]
     engine = analysis.get("engine") or {}
     lines += [f"Moteur : commit `{engine.get('commit') or 'inconnu'}`"
@@ -830,6 +912,18 @@ def render(analysis: dict) -> str:
                       f"{_minutes(second[1])} en médiane (de {_minutes(second[0])} à {_minutes(second[2])}, "
                       f"{second[3]} missions). En dessous, chaque idée reçoit un seul essai et les politiques "
                       "ne décident rien."]
+    if any(analysis.get("arm_web", {}).values()) and any(cell.get("web_read") for cell in analysis["cells"]):
+        lines += ["", "## Usage de la recherche web", "",
+                  "| Tâche | Bras | Outil lié | Missions qui l'utilisent | Accès (médiane) | Recherches "
+                  "| Lectures | Erreurs | URL lues puis citées | Événements d'outil refusés |",
+                  "|---|---|---|---:|---:|---:|---:|---:|---:|---:|"]
+        for cell in analysis["cells"]:
+            lines.append(f"| {cell['case']} | {cell['arm']} | {'oui' if analysis['arm_web'].get(cell['arm']) else 'non'} "
+                         f"| {cell['web_used']} / {cell['web_read']} | {_number(cell['median_web_accesses'])} "
+                         f"| {cell['web_searches']} | {cell['web_reads']} | {cell['web_errors']} "
+                         f"| {cell['web_cited_read']} | {cell['forbidden_tool_events']} |")
+        lines += ["", "Lu dans le journal d'accès hpc_web de chaque mission et dans les réponses des modèles. "
+                  "Une URL lue puis citée est une borne basse des idées venues du web."]
     if any(cell.get("median_tokens") is not None for cell in analysis["cells"]):
         lines += ["", "## Coût en tokens et temps de la Mère", "",
                   "| Tâche | Bras | Tokens (médiane) | Mother et contrôle | Arbres | Mère avant le 1er essai |",
@@ -862,8 +956,10 @@ def render(analysis: dict) -> str:
                          + (f". {detail[:300]}" if detail else "") + ".")
     lines += ["", "## Lecture", "",
               "- Chaque recherche est une mission ordinaire de l'application : plan Mother, N arbres, "
-              "assemblage et confirmation finale. Seule la politique qui fait pousser chaque arbre change.",
-              "- Les trois politiques d'un bloc partagent la tâche, la graine TreeQuest et la vague de "
+              "assemblage et confirmation finale. "
+              + ("Seul l'outil de recherche web de Mother et des générateurs change." if web else
+                 "Seule la politique qui fait pousser chaque arbre change."),
+              "- Les bras d'un bloc partagent la tâche, la graine TreeQuest et la vague de "
               "lancement. La variation entre répétitions vient surtout du modèle.",
               "- Les intervalles bootstrap à percentiles sont étroits à tort avec cinq paires par tâche. "
               "Le test de signes apparié exact ne suppose aucune loi. Un verdict exige les deux : "
@@ -873,6 +969,9 @@ def render(analysis: dict) -> str:
               "comme une recherche sans gain.",
               "- Le résultat vaut pour ces tâches, ce modèle, cet effort et cette durée. Il ne dit rien "
               "d'un budget plus long ni d'un mélange de modèles.", ""]
+    if web:
+        lines.insert(-1, "- Le web répond différemment d'un jour à l'autre : les deux bras d'un bloc tournent "
+                         "ensemble, donc sous le même état du web et de la passerelle.")
     return "\n".join(lines)
 
 

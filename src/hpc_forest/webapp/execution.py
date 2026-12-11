@@ -32,6 +32,36 @@ LOGGER = logging.getLogger(__name__)
 TERMINAL = {"completed", "failed", "cancelled", "recovery_required"}
 # read_remote_file returns at most `limit` lines and `max_chars` characters per call.
 REMOTE_PAGE_LINES, REMOTE_PAGE_CHARS, REMOTE_PAGES = 1000, 40000, 256
+# Profilers offered to the models through the diagnostics service, by ROMEO
+# architecture. maqao@2026.1.1 is one static binary: `spack load` only adds its
+# bin to PATH (plus MANPATH, CMAKE_PREFIX_PATH), so the official build and
+# measurements keep their environment. Checked on x64cpu and armgpu nodes on
+# 2026-12-07. A profile can replace the list with diagnostic_spack_packages,
+# or disable it with an empty list.
+DIAGNOSTIC_SPACK_PACKAGES = {
+    "x64cpu": ("/inu4pfxxynd7yw3gqabj5xsa27nfv6qk",),
+    "armgpu": ("/ogu2xf5y5p4jpnkb2qyw22wtbum2lqnu",),
+}
+# A spec or a /hash, never an option of `spack load`.
+SPACK_SPEC = re.compile(r"[A-Za-z0-9/@%^+=_.:][A-Za-z0-9/@%^+=_.:-]{0,119}")
+
+
+def diagnostic_loads(packages) -> list[str]:
+    """Shell lines that load each profiler without ever stopping the mission.
+
+    A missing package only leaves its collectors unavailable to the models. The
+    connector's own spack_packages stop the job on a failed load: profilers
+    stay out of that list.
+    """
+    lines = []
+    for spec in packages:
+        quoted = shlex.quote(spec)
+        message = shlex.quote("[forest] outil de diagnostic non chargé : " + spec)
+        lines.append(f"if loaded=$(spack load --sh {quoted}); then eval \"$loaded\" || echo {message} >&2; "
+                     f"else echo {message} >&2; fi")
+    return lines
+
+
 # A ROMEO node's /tmp shares a small system disk with Slurm's spool: filling it drains the
 # node for everyone. A job's temporary files stay in memory, inside its own allocation, and
 # leave with it. Only a SIGKILL skips the trap; they then remain until the node restarts.
@@ -115,6 +145,10 @@ def connection(path: Path) -> dict | None:
         for field in ("python", "codex"):
             if not PurePosixPath(profile[field]).is_absolute():
                 raise AppError("Le profil ROMEO exige des chemins absolus.")
+        tools = profile.get("diagnostic_spack_packages", [])
+        if (not isinstance(tools, list) or len(tools) > 8
+                or any(not isinstance(spec, str) or not SPACK_SPEC.fullmatch(spec) for spec in tools)):
+            raise AppError("diagnostic_spack_packages doit lister au plus huit paquets Spack.")
     return data
 
 
@@ -176,9 +210,11 @@ def job_arguments(mission: dict, settings: dict, launch: dict, bundle_sha: str) 
     bundle = settings["base_dir"].rstrip("/") + "/forest-app-" + mission["id"] + ".zip"
     profile = settings["profiles"][launch["target"]]
     python = quote(profile["python"])
+    arch = "x64cpu" if launch["target"] == "cpu" else "armgpu"
+    tools = profile.get("diagnostic_spack_packages", DIAGNOSTIC_SPACK_PACKAGES[arch])
     extract = "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])"
     command = "\n".join([
-        "set -eu", "umask 077", *JOB_TEMPORARY_FILES,
+        "set -eu", "umask 077", *JOB_TEMPORARY_FILES, *diagnostic_loads(tools),
         f"test ! -e {quote(root)}",
         f"printf '%s\\n' {quote(bundle_sha + '  ' + bundle)} | sha256sum -c -",
         f"mkdir -m 700 {quote(root)}",
@@ -194,7 +230,7 @@ def job_arguments(mission: dict, settings: dict, launch: dict, bundle_sha: str) 
     seconds = launch["allocation_seconds"]
     resources = execution_requirements(launch.get("execution_validation")) or {}
     arguments = {"name": "fa-" + mission["id"][:20], "command": command,
-            "arch": "x64cpu" if launch["target"] == "cpu" else "armgpu",
+            "arch": arch,
             "workdir": settings["base_dir"], "nodes": 1, "ntasks_per_node": 1,
             "cpus_per_task": resources.get("cpus_per_task", 2), "gpus_per_node": int(launch["target"] == "gpu"),
             "mem_gb": resources.get("mem_gb", 8), "time_limit": f"{seconds // 3600:02d}:{seconds // 60 % 60:02d}:00",

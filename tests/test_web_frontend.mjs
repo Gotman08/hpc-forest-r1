@@ -152,14 +152,32 @@ test("Project preparation never links to a running campaign",()=>{
 test("Mixing is explicit and preserves primary model effort",()=>{
   const base={model:"gpt-6-luna",reasoning_effort:"max",search_policy:"ab-mcts-a/beta"};
   assert.deepEqual(searchFormValues(base).generator_pool,[]);
-  const mixed=searchFormValues({...base,mix_generators:"on","generator_gpt-6.1-sol":"on",
+  const mixed=searchFormValues({...base,mix_generators:"on","generator_gpt-6-luna":"on",
+    "generator_effort_gpt-6-luna":"max","generator_gpt-6.1-sol":"on",
     "generator_effort_gpt-6.1-sol":"high",diversity_archive:"on"});
   assert.deepEqual(mixed.generator_pool,[{model:"gpt-6-luna",reasoning_effort:"max"},
     {model:"gpt-6.1-sol",reasoning_effort:"high"}]);
   assert.deepEqual(mixed.search,{algorithm:"ab-mcts-a",distribution:"beta"});
   assert.equal(mixed.evolution.enabled,true);
   assert(!("mix_generators" in mixed));
-  assert.throws(()=>searchFormValues({...base,mix_generators:"on"}),/autre modèle/);
+  assert.throws(()=>searchFormValues({...base,mix_generators:"on"}),/au moins un modèle/);
+  assert.throws(()=>searchFormValues({...base,mix_generators:"on","generator_gpt-6-luna":"on",
+    "generator_effort_gpt-6-luna":"max"}),/modèle principal seul/);
+});
+test("Mother can keep the control model while the trees use another one",()=>{
+  const base={model:"gpt-6-luna",reasoning_effort:"max",search_policy:"ab-mcts-a/gaussian"};
+  const trees=searchFormValues({...base,mix_generators:"on","generator_gpt-6.1-sol":"on",
+    "generator_effort_gpt-6.1-sol":"low"});
+  assert.deepEqual(trees.generator_pool,[{model:"gpt-6.1-sol",reasoning_effort:"low"}]);
+  const lighter=searchFormValues({...base,mix_generators:"on","generator_gpt-6-luna":"on",
+    "generator_effort_gpt-6-luna":"low"});
+  assert.deepEqual(lighter.generator_pool,[{model:"gpt-6-luna",reasoning_effort:"low"}]);
+  const html=searchControls({...base,generator_pool:[{model:"gpt-6.1-sol",reasoning_effort:"low"}]},
+    {models:[{id:"gpt-6-luna",label:"GPT-6 Luna",efforts:["low","max"]},
+      {id:"gpt-6.1-sol",label:"GPT-6.1 Sol",efforts:["low","max"]}]});
+  assert(html.includes('name="generator_gpt-6.1-sol" data-generator="gpt-6.1-sol" checked'));
+  assert(!html.includes('name="generator_gpt-6-luna" data-generator="gpt-6-luna" checked'));
+  assert(html.includes("Mother, sa critique, les analystes"));
 });
 
 test("Optional sampler stays disabled without remote prerequisites and diagnostics escape data",()=>{
@@ -207,6 +225,7 @@ test("Model controls use provider-specific efforts and preserve compatible selec
 });
 test("New models participate in the generator pool without a hardcoded list",()=>{
   const data=searchFormValues({model:deepseek,reasoning_effort:"none",mix_generators:"on",
+    ["generator_"+deepseek]:"on",["generator_effort_"+deepseek]:"none",
     "generator_gpt-6.1-terra":"on","generator_effort_gpt-6.1-terra":"ultra"});
   assert.deepEqual(data.generator_pool,[{model:deepseek,reasoning_effort:"none"},
     {model:"gpt-6.1-terra",reasoning_effort:"ultra"}]);

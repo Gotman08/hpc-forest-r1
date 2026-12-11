@@ -26,15 +26,16 @@ export function searchControls(contract,info) {
   });
   const generators=models.map(m=>{
     const choice=pool.find(p=>p.model===m.id), primary=contract.model===m.id;
-    const efforts=m.efforts.map(v=>html`<option ${v===(choice?.reasoning_effort||"max")?"selected":""}>${v}</option>`);
-    return html`<div class="generator-option"><label><input type="checkbox" name="generator_${m.id}" data-generator="${m.id}" ${choice||primary?"checked":""}> ${m.label}</label><select name="generator_effort_${m.id}" aria-label="Effort ${m.label}">${efforts}</select></div>`;
+    const effort=choice?.reasoning_effort||(primary?contract.reasoning_effort:"")||"max";
+    const efforts=m.efforts.map(v=>html`<option ${v===effort?"selected":""}>${v}</option>`);
+    return html`<div class="generator-option"><label><input type="checkbox" name="generator_${m.id}" data-generator="${m.id}" ${choice||(primary&&!pool.length)?"checked":""}> ${m.label}${primary?" · modèle principal":""}</label><select name="generator_effort_${m.id}" aria-label="Effort ${m.label}">${efforts}</select></div>`;
   });
   const integration=integrationChoices.some(([id])=>id===contract.forest_integration)?contract.forest_integration:integrationChoices[0][0];
   const assembly=integrationChoices.map(([id,label])=>html`<option value="${id}" ${id===integration?"selected":""}>${label}</option>`);
   // Measurement settings of the campaign: they change what a search reward means.
   const seed=contract.seed??23, pairs=contract.search_remeasure??3;
   const measurement=html`<label class="field">Remesure d’un gain annoncé<input type="number" name="search_remeasure" value="${pairs}" min="0" max="20" required><small>Paires neuves, entrelacées avec la référence, pour un essai qui annonce au moins 3 % de gain. Sa récompense vient de cette remesure. 0 la désactive.</small></label><label class="field">Graine<input type="number" name="seed" value="${seed}" min="0" max="1000000000" required><small>Fixe les tirages de la recherche. Une autre graine répète la campagne de façon indépendante.</small></label>`;
-  return html`<section class="card"><h2>Stratégie de recherche</h2><label class="field">Exploration<select name="search_policy">${choices}</select><small>TreeQuest de Sakana AI. Le défaut conserve la recherche actuelle.</small></label><label class="pool-toggle"><input type="checkbox" name="mix_generators" ${pool.length?"checked":""}> Choix adaptatif entre plusieurs modèles</label><p class="muted small">Désactivé : le modèle principal fait tout. Activé : seuls les générateurs changent de modèle ; Mother et les analystes gardent le modèle principal.</p><div id="generator-options" ${pool.length?"":"hidden"}>${generators}<small>Le modèle principal est inclus avec son effort. Choisissez au moins un autre modèle.</small></div><label class="pool-toggle"><input type="checkbox" name="diversity_archive" ${contract.evolution?.enabled?"checked":""}> Conserver des variantes différentes</label><p class="muted small">Garder des codes corrects variés, même moins rapides, comme pistes pour les analyses et combinaisons.</p><label class="field">Assemblage final<select name="forest_integration">${assembly}</select><small>Greffes : Mother améliore le meilleur programme avec une idée d’un autre arbre par étape. Une greffe n’est gardée que si une remesure entrelacée contre la base borne son gain au-dessus du gain minimal.</small></label>${measurement}</section>`;
+  return html`<section class="card"><h2>Stratégie de recherche</h2><label class="field">Exploration<select name="search_policy">${choices}</select><small>TreeQuest de Sakana AI. Le défaut conserve la recherche actuelle.</small></label><label class="pool-toggle"><input type="checkbox" name="mix_generators" ${pool.length?"checked":""}> Modèles des arbres distincts de Mother</label><p class="muted small">Désactivé : le modèle principal fait tout. Activé : Mother, sa critique, les analystes et l’assemblage final gardent le modèle principal ; les arbres de recherche utilisent les modèles cochés. Avec plusieurs modèles cochés, la recherche choisit entre eux.</p><div id="generator-options" ${pool.length?"":"hidden"}>${generators}<small>Décochez le modèle principal pour réserver ce modèle à Mother. Le choix doit différer du modèle principal seul.</small></div><label class="pool-toggle"><input type="checkbox" name="diversity_archive" ${contract.evolution?.enabled?"checked":""}> Conserver des variantes différentes</label><p class="muted small">Garder des codes corrects variés, même moins rapides, comme pistes pour les analyses et combinaisons.</p><label class="field">Assemblage final<select name="forest_integration">${assembly}</select><small>Greffes : Mother améliore le meilleur programme avec une idée d’un autre arbre par étape. Une greffe n’est gardée que si une remesure entrelacée contre la base borne son gain au-dessus du gain minimal.</small></label>${measurement}</section>`;
 }
 
 export function searchFormValues(data) {
@@ -42,12 +43,14 @@ export function searchFormValues(data) {
   const search={algorithm,...(algorithm==="ab-mcts-a"?{distribution}:{} )};
   const generator_pool=[];
   if(data.mix_generators) {
-    generator_pool.push({model:data.model,reasoning_effort:data.reasoning_effort});
-    for(const key of Object.keys(data).filter(key=>key.startsWith("generator_")&&!key.startsWith("generator_effort_"))) {
-      const model=key.slice("generator_".length);
-      if(model!==data.model&&data["generator_"+model]) generator_pool.push({model,reasoning_effort:data["generator_effort_"+model]});
-    }
-    if(generator_pool.length<2) throw new Error("Choisissez au moins un autre modèle pour activer le mélange.");
+    // The control model joins the trees only when its box is checked.
+    const checked=Object.keys(data).filter(key=>key.startsWith("generator_")&&!key.startsWith("generator_effort_")&&data[key])
+      .map(key=>key.slice("generator_".length));
+    for(const model of [...checked.filter(m=>m===data.model),...checked.filter(m=>m!==data.model)])
+      generator_pool.push({model,reasoning_effort:data["generator_effort_"+model]||(model===data.model?data.reasoning_effort:"max")});
+    if(!generator_pool.length) throw new Error("Choisissez au moins un modèle pour les arbres.");
+    if(generator_pool.length===1&&generator_pool[0].model===data.model&&generator_pool[0].reasoning_effort===data.reasoning_effort)
+      throw new Error("Choisissez un autre modèle ou un autre effort que le modèle principal seul.");
   }
   const clean=Object.fromEntries(Object.entries(data).filter(([key])=>
     key!=="search_policy"&&key!=="mix_generators"&&!key.startsWith("generator_")&&key!=="__checks"&&key!=="diversity_archive"));
@@ -62,11 +65,6 @@ export function syncGeneratorControls(form) {
   if(!options) return;
   options.hidden=!enabled;
   for(const item of options.querySelectorAll("input,select")) item.disabled=!enabled;
-  const primary=form.elements.namedItem("model").value;
-  const chosen=options.querySelector('[data-generator="'+primary+'"]');
-  if(chosen) { chosen.checked=true; chosen.disabled=true; }
-  const effort=form.elements.namedItem("generator_effort_"+primary);
-  if(effort) { effort.value=form.elements.namedItem("reasoning_effort").value; effort.disabled=true; }
 }
 
 export function searchSummary(campaign) {

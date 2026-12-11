@@ -80,26 +80,45 @@ Le défaut reste **GPT-6 Luna · max**.
 | GPT-5.6 Luna | low, medium, high, xhigh, max |
 | GPT Daybreak Blue | low, medium, high, xhigh, max, ultra |
 | DeepSeek V4.1 Flash 1017 · dsh-romeo | none, low, high, max |
+| Kimi K3.1 Pro · dsh-romeo | none, low, high, max |
+| Amazon Ergo · dsh-romeo | low, high, max |
 
 Les choix OpenAI suivent le catalogue local Codex consulté le 29 octobre 2026.
 La disponibilité réelle est vérifiée dans le profil distant lors du lancement.
-Les efforts DeepSeek suivent le [lanceur dsh-romeo](https://github.com/wolf75222/dsh-romeo/blob/main/bin/dsh-romeo) ;
-`none` désactive sa réflexion. Les menus proposent les efforts propres au modèle.
-Le choix principal s'applique à Mother, aux analystes et aux intégrations.
-L'option de mélange permet aussi d'ajouter des générateurs OpenAI et DeepSeek,
-chacun avec son effort. Ces choix restent figés dans la mission ; les modifier
-nécessite une nouvelle préparation. Les campagnes historiques gardent leur modèle réel.
+Les efforts dsh-romeo suivent son [lanceur](https://github.com/wolf75222/dsh-romeo/blob/main/bin/dsh-romeo) ;
+`none` désactive la réflexion de DeepSeek et de Kimi. Amazon Ergo raisonne
+toujours : son effort ne change rien. Les menus proposent les efforts propres au modèle.
+Le choix principal s'applique à Mother, à sa critique, aux analystes et aux
+intégrations. L'option « Modèles des arbres distincts de Mother » choisit les
+modèles des arbres de recherche, OpenAI ou dsh-romeo, chacun avec son effort.
+Le modèle principal peut en faire partie ou non : Mother sur Amazon Ergo et
+les arbres sur DeepSeek seul est un choix valide, comme le même modèle avec un
+effort plus bas pour les arbres. Avec plusieurs modèles cochés, la recherche
+choisit entre eux à chaque essai. Ces choix restent figés dans la mission ; les
+modifier nécessite une nouvelle préparation. Les campagnes historiques gardent
+leur modèle réel.
 
-### dsh-romeo : DeepSeek sur ROMEO
+### dsh-romeo : DeepSeek, Kimi et Ergo sur ROMEO
 
 Forest utilise le [fournisseur compatible Codex de dsh-romeo](https://github.com/wolf75222/dsh-romeo/blob/main/docs/clients.md)
 via l'API Responses. Les conversations persistantes, sorties structurées,
 contrôles et outils autorisés de Forest conservent leur chemin habituel.
 Il n'est pas nécessaire d'installer DeepSeek Harness dans le job Forest.
-Le modèle servi est `dsh-deepseek-v4.1-flash-1017-1m`.
+Ces modèles tournent sur les GH200 de ROMEO et ne demandent aucune connexion
+ChatGPT. Codex reste le programme agent ; seul le fournisseur change.
+
+| Modèle | Nom servi | Fiche dsh-romeo | GPU |
+|---|---|---|---|
+| DeepSeek V4.1 Flash 1017 | `dsh-deepseek-v4.1-flash-1017-1m` | `dsh-deepseek-v4.1-flash-1017-1m` | 8 GH200 (2 nœuds) |
+| Kimi K3.1 Pro | `dsh-kimi-k3.1-pro-1m` | `dsh-kimi-k3.1-pro-1m` | 32 GH200 (8 nœuds) |
+| Amazon Ergo | `dsh-ergo-1m` | `dsh-ergo-1m` | 16 GH200 (4 nœuds) |
+
+Les poids de Kimi et d'Ergo sont dans l'espace du projet ROMEO r260105 et
+ne sont lisibles que par ses membres. Une copie personnelle d'une fiche
+(caches de compilation dans son propre dossier projet) garde le même nom servi.
 
 Sur le serveur ROMEO actuel, imposer un schéma JSON dans l'API peut empêcher
-DeepSeek d'appeler les outils MCP. Forest transmet donc le schéma dans les
+le modèle d'appeler les outils MCP. Forest transmet donc le schéma dans les
 consignes du modèle et valide chaque réponse localement avec JSON Schema,
 y compris les champs obligatoires, types, valeurs autorisées et bornes.
 Une réponse invalide n'est pas acceptée comme proposition.
@@ -133,10 +152,11 @@ Une réponse invalide n'est pas acceptée comme proposition.
    rapide, utiliser le nom du nœud login qui l'héberge et son port configuré
    (11320 par défaut). Garder cette passerelle et le modèle actifs jusqu'à la
    finalisation de Forest. La clé elle-même ne doit jamais figurer dans le JSON.
-4. Dans **Préparation → Modèle**, choisir **DeepSeek V4.1 Flash 1017 · dsh-romeo**,
-   puis son effort. Enregistrer, préparer un nouveau dossier et lancer la mission.
+4. Dans **Préparation → Modèle**, choisir un modèle du groupe
+   **ROMEO · dsh-romeo**, puis son effort. Enregistrer, préparer un nouveau dossier et lancer la mission.
    **Paramètres** indique si la connexion dsh-romeo est configurée. Au lancement,
-   Forest vérifie `/v1/models` avec la clé distante. Une connexion indisponible
+   Forest vérifie avec la clé distante que `/v1/models` liste chaque modèle
+   dsh-romeo de la mission. Une connexion indisponible
    reste un échec d'infrastructure, sans score et sans changement de fournisseur.
 
 Une mission exclusivement DeepSeek ne demande pas de connexion ChatGPT.
@@ -170,6 +190,14 @@ pour l'architecture cible. Installer et compiler sur les nœuds de calcul, jamai
 sur le login. Pour les modèles OpenAI, la CLI officielle vérifie la connexion
 ChatGPT au démarrage du job ; les identifiants restent dans le profil privé distant.
 DeepSeek utilise la connexion dsh-romeo décrite ci-dessus.
+
+`spack_packages` liste les paquets dont la mission a besoin : un échec de
+chargement arrête le job. Les profileurs offerts aux modèles en restent
+dehors. Le job charge MAQAO 2026.1.1 de son architecture sans jamais
+s'arrêter : un échec laisse les collecteurs MAQAO indisponibles et une ligne
+`[forest] outil de diagnostic non chargé` dans le journal.
+`diagnostic_spack_packages` remplace cette liste (huit paquets au plus) ; une
+liste vide ne charge rien. Voir [INVESTIGATION.md](INVESTIGATION.md).
 
 Le profil validé est **CPU x86_64, GCC 14.2.0**, deux cœurs et 8 Gio : un cœur
 pour le contrôleur et les programmes, l'autre pour le client du modèle. Les

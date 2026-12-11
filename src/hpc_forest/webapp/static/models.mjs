@@ -13,9 +13,12 @@ export function effortSelection(model,wanted,models=known) {
 }
 export function modelHelp(model,info) {
   const entry=info.models?.find(m=>m.id===model);
-  if(entry?.provider==="dsh-romeo") return info.connection?.dsh_romeo_configured?
-    "DeepSeek sur ROMEO : la passerelle et le modèle doivent déjà fonctionner. Forest vérifie leur accès au lancement. none désactive la réflexion.":
-    "DeepSeek sur ROMEO : renseignez dsh_romeo.base_url et dsh_romeo.api_key_file dans romeo.json. Utilisez une passerelle accessible depuis les nœuds de calcul. none désactive la réflexion.";
+  if(entry?.provider==="dsh-romeo") {
+    const effort=entry.efforts?.includes("none")?" none désactive la réflexion.":" Ce modèle raisonne toujours.";
+    return (info.connection?.dsh_romeo_configured?
+      "Modèle dsh-romeo sur ROMEO, sans connexion ChatGPT : la passerelle et ce modèle doivent déjà fonctionner. Forest vérifie leur accès au lancement.":
+      "Modèle dsh-romeo sur ROMEO : renseignez dsh_romeo.base_url et dsh_romeo.api_key_file dans romeo.json. Utilisez une passerelle accessible depuis les nœuds de calcul.")+effort;
+  }
   return "OpenAI via votre connexion ChatGPT sur ROMEO. La disponibilité du modèle est vérifiée au lancement.";
 }
 export function requiresDsh(contract,models=known) {

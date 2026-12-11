@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+import os
 import shlex
 import shutil
 import sqlite3
@@ -61,7 +62,8 @@ def application(tmp_path):
     projects.update(project["id"], {**project["contract"], "build_command": "g++ main.cpp -o program",
                     "test_command": "python3 tests/check.py", "benchmark_command": "./program 123",
                     "expected_result": "Correct on every test", "duration_minutes": 10,
-                    "statement": "Keep the contract", "model": "gpt-6.1-sol", "reasoning_effort": "ultra"})
+                    "statement": "Keep the contract", "model": "gpt-6.1-sol", "reasoning_effort": "ultra",
+                    "execution_validation": None})  # The historical one-core profile.
     projects.attach(project["id"], "statement", "spec.md", b"Preserve all integer input values.")
     projects.attach(project["id"], "test_data", "cases.txt", b"123")
     prepared = projects.prepare(project["id"])
@@ -112,6 +114,52 @@ def test_bundle_restores_layout_and_protected_contract(application, tmp_path):
     assert arguments["arch"] == "x64cpu" and arguments["cpus_per_task"] == 2
     assert arguments["time_limit"] == "00:40:00"
     assert "PYTHONPATH=" in arguments["command"] and "sha256sum -c" in arguments["command"]
+    # MAQAO reaches the models' diagnostics without stopping the job when absent.
+    assert arguments["spack_packages"] == ["/gcc-hash"]
+    load = "spack load --sh /inu4pfxxynd7yw3gqabj5xsa27nfv6qk"
+    assert load in arguments["command"]
+    assert arguments["command"].index(load) < arguments["command"].index("remote_runner")
+
+
+
+def test_application_missions_load_project_skills_into_mother_and_tree_prompts(application, tmp_path):
+    from hpc_forest.config import validate
+    from hpc_forest.controller import create_workspace
+    from hpc_forest.model_skills import PHASE_SKILLS, SHARED, policy, verify_binding
+    from hpc_forest.mother import render_plan
+    from hpc_forest.registry import Registry
+    from hpc_forest.source_request import proposal_messages
+
+    store, settings, projects, prepared, missions = application
+    mission = missions.launch(prepared["id"])
+    bundle, launch = freeze_bundle(store, mission, settings)
+    root = tmp_path / ("forest-app-" + mission["id"])
+    extract_verified(bundle, root)
+    config = prepare_project(root, launch)
+    assert config["skills"] == policy()
+    validate(config)
+    create_workspace(root / "campaign", config, root / "source", root / "validation")
+    db = Registry(root / "campaign/registry.sqlite3")
+    try:
+        frozen = db.get("config")
+    finally:
+        db.close()
+    assert frozen["skills"] == policy()
+    # Mother and the mailbox render with config.get("skills"): the frozen campaign config.
+    plan = render_plan("preparation", {}, frozen["forest"]["statement"], {}, choose_trees=True,
+                       skills=frozen["skills"])
+    child_mission = Mission("fixture", "e1:T1", "local", 1, "T1", "base", None, "root", 1, 1,
+                            str(root / "source"))
+    child = proposal_messages(root / "source", child_mission,
+                              {"research_tree": {"role": "T1", "objective": "Investigate."},
+                               "automatic_observations": {"node_development": {"attempt": 1}}},
+                              skills=frozen.get("skills"))
+    for rendered, phase in ((plan, "planning"), (child, "research")):
+        request = {"nonce": "a" * 32, "session_id": "b" * 32, "mission_id": "fixture", **rendered}
+        manifest = verify_binding(request)
+        assert {entry["name"] for entry in manifest["loaded"]} == {PHASE_SKILLS[phase], *SHARED}
+        system = rendered["messages"][0]["content"]
+        assert "BEGIN PROJECT SKILLS" in system and "name: catalogue-techniques-hpc" in system
 
 
 def test_prepared_target_description_reaches_controller_without_rewriting_resources(application, tmp_path):
@@ -419,7 +467,8 @@ def test_worker_dependency_gate_checks_the_application_authorization(application
         check_dependencies(receipt, {mission["id"]})
 
 
-@pytest.mark.parametrize("command", ["/usr/bin/program", "../program", "python3 script.py", ""])
+@pytest.mark.parametrize("command", ["/usr/bin/program", "../program", "python3", "python3 -m package",
+                                     "python3 ../outside.py", "perl script.pl", ""])
 def test_benchmark_requires_a_project_executable(command):
     with pytest.raises(AppError):
         executable({"benchmark_command": command})
@@ -728,3 +777,44 @@ def test_protected_project_samples_keep_the_reported_time(tmp_path, monkeypatch)
     assert protected_sample(tmp_path, monkeypatch, None, timed=False) == []
     with pytest.raises(OverflowError):  # math.isfinite overflows; never read as invalid.
         protected_sample(tmp_path, monkeypatch, 10**400)
+
+
+def test_diagnostic_profilers_follow_the_architecture_and_the_profile(application, tmp_path):
+    store, settings, projects, prepared, missions = application
+    mission = missions.launch(prepared["id"])
+    bundle, launch = freeze_bundle(store, mission, settings)
+    digest = file_digest(bundle)
+    gpu = {**settings, "profiles": {"gpu": {**settings["profiles"]["cpu"], "architecture": "aarch64"}}}
+    command = job_arguments(mission, gpu, {**launch, "target": "gpu"}, digest)["command"]
+    assert "spack load --sh /ogu2xf5y5p4jpnkb2qyw22wtbum2lqnu" in command and "inu4pfx" not in command
+    chosen = {**settings, "profiles": {"cpu": {**settings["profiles"]["cpu"],
+                                               "diagnostic_spack_packages": ["maqao@=2026.1.1"]}}}
+    command = job_arguments(mission, chosen, launch, digest)["command"]
+    assert "spack load --sh maqao@=2026.1.1" in command and "inu4pfx" not in command
+    none = {**settings, "profiles": {"cpu": {**settings["profiles"]["cpu"], "diagnostic_spack_packages": []}}}
+    assert "spack load" not in job_arguments(mission, none, launch, digest)["command"]
+    for wrong in ("/hash; rm -rf ~", ["a b"], [7], ["$(id)"], ["--only=dependencies"], ["/h"] * 9):
+        bad = {**settings, "profiles": {"cpu": {**settings["profiles"]["cpu"], "diagnostic_spack_packages": wrong}}}
+        atomic_json(store.root / "romeo.json", bad)
+        with pytest.raises(AppError, match="diagnostic_spack_packages"):
+            missions.settings()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="The mission job runs under bash on a Linux node")
+def test_a_missing_profiler_never_stops_the_job(tmp_path):
+    """The load lines run under the job's `set -eu`: success, refusal and no spack."""
+    import subprocess
+
+    from hpc_forest.webapp.execution import diagnostic_loads
+
+    loads = "\n".join(diagnostic_loads(["/inu4pfxxynd7yw3gqabj5xsa27nfv6qk"]))
+    fakes = {"loaded": 'spack() { echo "export FOREST_FAKE_TOOL=1;"; }',
+             "refused": 'spack() { echo "Error: unknown hash" >&2; return 1; }',
+             "garbled": 'spack() { echo "not ( shell"; }', "absent": ""}
+    for case, fake in fakes.items():
+        script = "\n".join(["set -euo pipefail", "unset -f spack 2>/dev/null || true", "PATH=/nonexistent", fake,
+                            loads, 'echo "continued ${FOREST_FAKE_TOOL:-0}"'])
+        result = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, (case, result.stderr)
+        assert result.stdout.strip() == ("continued 1" if case == "loaded" else "continued 0"), case
+        assert ("non chargé" in result.stderr) is (case != "loaded"), case

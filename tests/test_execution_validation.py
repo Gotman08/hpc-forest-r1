@@ -233,7 +233,11 @@ def test_web_contract_changes_resources_without_editing_old_project():
     value = validate_contract(original | {"execution_validation": contract(192)})
     assert value["execution_validation"]["required_threads"] == 192
     assert original == retained
-    assert validate_contract(original)["execution_validation"] is None
+    # A new project starts on 16 cores without requiring parallel work; None keeps one core.
+    default = validate_contract(original)["execution_validation"]
+    assert (default["required_threads"], default["cpus_per_task"], default["parallelism"]) == (
+        16, 17, "not_required")
+    assert validate_contract(original | {"execution_validation": None})["execution_validation"] is None
 
 
 def test_web_launch_uses_configured_cpu_count():

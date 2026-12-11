@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import random
+import re
 import secrets
 import socket
 import statistics
@@ -809,6 +810,19 @@ class Evaluator(FreshSeries):
         }
 
 
+def ignored_lines(output: bytes, pattern: str | None) -> bytes:
+    """The output without the lines the contract excludes from comparison, such as printed durations.
+
+    Applied alike to the original and to every candidate, before the tolerant comparison.
+    """
+    if not pattern:
+        return output
+    expression = re.compile(pattern)
+    lines = output.decode("utf-8", errors="surrogateescape").splitlines(keepends=True)
+    return "".join(line for line in lines if not expression.search(line)).encode(
+        "utf-8", errors="surrogateescape")
+
+
 class ProjectEvaluator(Evaluator):
     RUNNER_OWNED_BENCHMARK = True  # project_protocol.py exits 70 only for its own failures.
 
@@ -817,7 +831,7 @@ class ProjectEvaluator(Evaluator):
         path = Path(item[1]["build"]) / ("benchmark-run.log" if self.workload is None else "holdout-run.log")
         if not path.is_file() or path.stat().st_size > MAX_VERIFIED_OUTPUT:
             return None
-        return path.read_bytes()
+        return ignored_lines(path.read_bytes(), self.config["app_protocol"].get("output_ignore"))
 
     def _variables(self, worktree, build, phase):
         result = super()._variables(worktree, build, phase)

@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import platform
-import shlex
 import shutil
 import subprocess
 import sys
@@ -141,7 +141,8 @@ class Diagnostics:
         # Use the controller's CPU affinity, not the worker's orchestration CPU.
         affinity = self.grant.get("affinity")
 
-        def run(argv, name, *, env=None, optional=False):
+        def run(argv, name, *, env=None, optional=False, stdin=None, stdout=None, append=False):
+            """stdin and stdout are the workload's redirection files; stderr stays in the log."""
             identifier(name)
             log = directory / (name + ".log")
             command = list(map(str, argv))
@@ -152,6 +153,9 @@ class Diagnostics:
                       "environment": {**self.config["protocol"]["environment"], **(environment or {}), **(env or {})},
                       "started_at": time.time(), "log": str(log), "returncode": None,
                       "seconds": None, "timed_out": False, "optional": optional}
+            if stdin or stdout:
+                record.update(stdin=str(stdin) if stdin else None, stdout=str(stdout) if stdout else None,
+                              stdout_append=bool(stdout and append))
             # Do not record inherited credentials or the host environment.
             records.append(record)
             atomic_json(directory / (name + ".command.json"), record)
@@ -160,9 +164,12 @@ class Diagnostics:
             try:
                 if time.time() >= deadline:
                     raise DiagnosticFailure("budget_exhausted", "Diagnostic execution deadline reached")
-                with log.open("wb") as output:
+                with contextlib.ExitStack() as files:
+                    output = files.enter_context(log.open("wb"))
+                    source = files.enter_context(open(stdin, "rb")) if stdin else subprocess.DEVNULL
+                    sink = files.enter_context(open(stdout, "ab" if append else "wb")) if stdout else output
                     process = subprocess.Popen(effective, cwd=cwd, env={**base_env, **(env or {})},
-                        stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                        stdin=source, stdout=sink, stderr=output if stdout else subprocess.STDOUT,
                         start_new_session=os.name != "nt")
                     try:
                         while process.poll() is None:
@@ -334,8 +341,48 @@ class Diagnostics:
             if mode == "100755":
                 target.chmod(target.stat().st_mode | 0o100)
 
+    def _app_workload(self, collector):
+        """The project's benchmark command as argv plus redirections, read without a shell.
+
+        Static collectors read the binary only, so an unsupported command does
+        not block them. Checked before the build to spare the diagnostic budget.
+        """
+        spec = json.loads((self.root / "trusted/project.json").read_text(encoding="utf8"))
+        try:
+            return adapters.parse_workload(spec["contract"]["benchmark_command"])
+        except ValueError as exc:
+            if collector in adapters.STATIC_COLLECTORS:
+                return None
+            raise DiagnosticFailure("unavailable", "Profiler adapter cannot run this benchmark command "
+                                    "without a shell: " + str(exc)) from exc
+
+    @staticmethod
+    def _redirections(parsed, cwd):
+        """Resolve the workload's stdin file and stdout target in the diagnostic project copy."""
+        streams = {}
+        if parsed["stdin"]:
+            path = Path(parsed["stdin"])
+            path = Path(os.devnull) if parsed["stdin"] == "/dev/null" else path if path.is_absolute() else cwd / path
+            if path != Path(os.devnull) and (not path.is_file() or path.is_symlink()):
+                raise DiagnosticFailure("unavailable", "Benchmark stdin file is not a regular file in the "
+                                        "diagnostic copy: " + parsed["stdin"])
+            streams["stdin"] = path
+        if parsed["stdout"]:
+            if parsed["stdout"] == "/dev/null":
+                path = Path(os.devnull)
+            else:
+                path = cwd / parsed["stdout"]
+                # Bash would write anywhere; a diagnostic writes inside its own copy only.
+                if (Path(parsed["stdout"]).is_absolute() or not path.parent.is_dir()
+                        or not path.parent.resolve().is_relative_to(cwd.resolve()) or path.is_symlink()):
+                    raise DiagnosticFailure("unavailable", "Benchmark stdout target leaves the diagnostic "
+                                            "copy: " + parsed["stdout"])
+            streams.update(stdout=path, append=parsed["append"])
+        return streams
+
     def _build(self, source, directory, collector, deadline):
         worktree, trusted, build = (directory / n for n in ("source", "trusted", "build"))
+        parsed = self._app_workload(collector) if self.config.get("app_protocol") else None
         self._copy_source(source, worktree, deadline)
         if (sum(p.stat().st_size for p in files_under(worktree))
                 + sum(p.stat().st_size for p in files_under(self.root / "trusted")) > self.policy["max_bytes"]):
@@ -391,21 +438,31 @@ class Diagnostics:
         if not valid:
             raise DiagnosticFailure("diagnostic_check_failed", "Instrumented copy failed its diagnostic check; official results are unchanged")
         command = expand_command(self.config["protocol"]["benchmark"], **variables)
-        cwd = worktree
+        cwd, streams, provenance = worktree, {}, {}
         if self.config.get("app_protocol"):
-            spec = json.loads((trusted / "project.json").read_text(encoding="utf8"))
-            command = shlex.split(spec["contract"]["benchmark_command"])
-            if any(any(c in arg for c in "|;&<>`$\n") for arg in command):
-                raise DiagnosticFailure("unavailable", "Profiler adapter requires a direct executable command; compound shell workloads need a new adapter")
-            command[0] = str(binary)
             cwd = build / "project"
+            runtime = json.loads((trusted / "project.json").read_text(encoding="utf8")).get("runtime")
+            if parsed is None:
+                # Static collector on a command no adapter can run: the binary is enough.
+                command = [str(binary)]
+                provenance["workload_unsupported"] = True
+            else:
+                # A Python program keeps its interpreter: the one that runs Forest, as in the
+                # protected runner; the script path stays relative to the project.
+                program = sys.executable if runtime == "python" else str(binary)
+                command = [program, *parsed["argv"][1:]]
+                streams = self._redirections(parsed, cwd)
+                provenance.update(workload_stdin=parsed["stdin"], workload_stdout=parsed["stdout"],
+                                  workload_stdout_append=parsed["append"],
+                                  workload_stderr="preserved diagnostic log",
+                                  workload_stderr_redirections_not_applied=parsed["stderr_redirections"])
         atomic_json(directory / "build-provenance.json", {
             "binary_sha256": file_digest(binary), "source": source, "variables": variables,
             "build_argv": expand_command(self.config["protocol"]["build"], **variables),
-            "workload_argv": command, "instrumentation": mode,
+            "workload_argv": command, **provenance, "instrumentation": mode,
             "execution_kind": "diagnostic", "input_phase": "search",
             "diagnostic_check": "passed", "official_score": None})
-        return binary, command, cwd, records + build_records
+        return binary, command, cwd, streams, records + build_records
 
     def _target_denial(self, collector):
         """Reuse only a recognized profiler permission fact on the same target/tool."""
@@ -478,7 +535,7 @@ class Diagnostics:
                     "tools": {tool: {"path": shutil.which(tool), "sha256": file_digest(Path(shutil.which(tool)))}
                               for tool in adapter.tools}, "libc": platform.libc_ver(),
                     "affinity": self.grant["affinity"], "environment": self.config["protocol"]["environment"]})
-                binary, workload, cwd, _ = self._build(source, directory, collector, deadline)
+                binary, workload, cwd, streams, _ = self._build(source, directory, collector, deadline)
                 run, records = self._executor(directory, deadline, cwd)
                 if shutil.which("objdump"):
                     run([shutil.which("objdump"), "-p", str(binary)], "linked-libraries", optional=True)
@@ -487,7 +544,7 @@ class Diagnostics:
                     coverage = json.loads((directory / "cuda-compiler-coverage.json").read_text(encoding="utf8"))
                     diagnostic_cuda.disassemble(coverage, directory, run)
                 else:
-                    adapters.collect(collector, options, workload, binary, directory, run, tools)
+                    adapters.collect(collector, options, workload, binary, directory, run, tools, streams)
                 summary["observations"] = [{"command": r["argv"], "wall_seconds": r["seconds"],
                     "unit": "seconds", "meaning": "diagnostic command elapsed including profiler overhead"} for r in records
                     if not r["optional"]]

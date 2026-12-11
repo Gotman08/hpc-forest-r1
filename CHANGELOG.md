@@ -2,6 +2,136 @@
 
 ## À venir
 
+- Modèles : Mother et les arbres peuvent utiliser des modèles différents.
+  `codex.generator_pool` n'a plus à contenir le modèle principal, et une
+  liste d'un seul modèle suffit. Le modèle principal fait toujours Mother, sa
+  critique, les analystes et l'assemblage final ; les arbres de recherche
+  utilisent seulement les modèles de la liste. Exemple : Mother sur Amazon
+  Ergo, arbres sur DeepSeek V4.1 Flash. Le lancement vérifie la passerelle
+  pour le modèle principal et pour chaque générateur. Une liste réduite au
+  modèle principal avec son effort est refusée : c'est le réglage par défaut.
+  Le formulaire web laisse décocher le modèle principal.
+- Études : un bras d'une étude (`hpc_forest.webapp.ablation`) peut fixer son
+  modèle, son effort et ses générateurs. `spec-melanges-ergo-deepseek.json`
+  croise le modèle de Mother et celui des arbres (DeepSeek ou Ergo), sur les
+  tâches v5, 60 min, deux graines.
+- Modèles dsh-romeo : Kimi K3.1 Pro (`dsh-kimi-k3.1-pro-1m`) et Amazon Ergo
+  (`dsh-ergo-1m`) rejoignent DeepSeek V4.1 Flash. Les trois passent par la
+  même passerelle dsh-romeo sur ROMEO, avec Codex comme programme agent, sans
+  connexion ChatGPT. Ils suivent le chemin de DeepSeek : pas de schéma imposé
+  quand les outils sont actifs, validation locale complète, normalisation des
+  clés non déclarées et du texte trop long. Au lancement, Forest exige que
+  `/v1/models` liste chaque modèle dsh-romeo de la mission et nomme celui qui
+  manque, sans repli sur un autre. Efforts : none, low, high, max pour Kimi ;
+  low, high, max pour Ergo, qui raisonne toujours.
+- Diagnostics : chaque mission charge MAQAO 2026.1.1 de son architecture
+  avant de lancer Forest, sans rien demander au profil ROMEO. Un paquet
+  absent n'arrête plus la mission : ses collecteurs restent indisponibles et
+  le journal le signale. `diagnostic_spack_packages` remplace la liste par
+  profil, une liste vide la désactive. Avant, MAQAO devait figurer dans
+  `spack_packages`, dont un échec tue le job, et aucune mission ne le
+  chargeait.
+- Diagnostics : `maqao-oneview` gardait un rapport vide quand la commande à
+  mesurer envoyait sa sortie vers `/dev/null`, cas de toutes les tâches de
+  l'ablation v5. ONE View garde maintenant sa sortie standard, où il écrit
+  son rapport, et range celle du programme dans son propre journal.
+  `maqao-lprof` et `maqao-oneview` échantillonnent à 1000 par seconde par
+  défaut (option `sampling_rate`) : à 200, une exécution de 0,3 s sur ROMEO
+  ne donnait que 57 échantillons. Vérifié sur des nœuds `x64cpu` et
+  `armgpu` de ROMEO le 7 décembre 2026.
+
+- Diagnostics : la commande à mesurer d'un projet importé peut lire un
+  fichier sur l'entrée standard et rediriger sa sortie
+  (`./program < data/benchmark.bin > /dev/null`). L'adaptateur la lit sans
+  shell, ouvre le fichier d'entrée et la cible de sortie pour la charge et
+  pour le profileur qui l'enveloppe. Avant, tout `<` ou `>` faisait refuser
+  chaque collecteur (« Profiler adapter requires a direct executable
+  command ») : les tâches de l'ablation v5 n'ont reçu aucun diagnostic. Les
+  syntaxes restantes (tube, liste, expansion) sont refusées avec leur raison,
+  et les collecteurs statiques (`compiler`, `disassembly`, `maqao-cqa`) ne
+  sont plus bloqués par elles.
+- Application : les missions lancées depuis l'interface chargent enfin les
+  skills du projet. `prepare_project` ne posait pas `skills`, et aucune
+  valeur par défaut ne l'activait : seule `init --mother-trees` le faisait.
+  Mother, les arbres et l'assemblage d'une mission de l'application les
+  reçoivent maintenant dans leurs instructions, comme en ligne de commande.
+
+- Connaissances d'optimisation pour les modèles : deux skills partagés
+  rejoignent ceux que chaque tour charge (Mother, arbres, assemblage).
+  `diagnostiquer-goulots` donne l'ordre de travail (plafond de gain, classe
+  de complexité, profil, classe de goulot, une transformation à la fois) et
+  la lecture des compteurs, du passage à l'échelle en threads et d'un profil
+  GPU. `catalogue-techniques-hpc` donne les familles de transformations
+  (exactitude des flottants, algorithme, entrées-sorties, mémoire,
+  vectorisation sous options figées, OpenMP, CUDA, portabilité).
+  `planifier-optimisation` demande d'estimer le gain encore possible et des
+  arbres de classes différentes ; `conduire-experience-optimisation` vise
+  d'abord le plus grand gain attendu. Textes écrits pour Forest, sans copie
+  d'un document tiers. L'empreinte du paquet de skills change : une campagne
+  préparée avant ce changement se reprend avec l'ancien moteur.
+- `hpc-forest-r1 plancher` mesure le plancher de lancement d'une tâche : la
+  même commande de mesure, avec un programme C vide à la place de
+  l'exécutable, entrelacée avec la référence et d'éventuels candidats. Il
+  donne le plafond de la référence (gain si le calcul devenait gratuit), la
+  part du plancher dans chaque temps et prévient quand une tâche plafonne
+  sous x20 ou qu'un candidat est à moins de x2 du plancher. À lancer sur le
+  nœud de mesure avant une étude.
+
+- Dépendances, nouveaux fichiers et MPI d'un projet complet. Nouveaux champs
+  `libraries` (FFTW, BLAS et LAPACK, HDF5, NetCDF, GSL, Eigen, Boost, MPI) et
+  `python_packages`, proposés à l'import d'après les sources. Le job ROMEO
+  charge chaque bibliothèque avec Spack avant la compilation et ouvre ses
+  en-têtes et bibliothèques à un Makefile ordinaire (`CPATH`, `LIBRARY_PATH`,
+  `LD_LIBRARY_PATH`, `<NOM>_ROOT`) ; `-lblas` et `-llapack` désignent OpenBLAS.
+  Les paquets pip sont installés dans le dossier de mission, numpy et scipy
+  restant ceux de Forest. Le profil ROMEO peut fixer les spécifications
+  (`library_specs`). Une version peut ajouter jusqu'à 8 sources dans les
+  dossiers modifiables et les nommer dans une liste de sources du Makefile ou
+  du CMake ; la livraison les contient. La commande mesurée peut commencer par
+  `mpirun -np N` : les processus tournent sur le nœud de la mission.
+- Projet complet : l'application accepte un dossier entier en C, C++, CUDA,
+  Fortran ou Python et livre la même arborescence. Un dossier du périmètre
+  rend modifiables ses sources et ses fichiers de compilation, ses données et
+  ses tests restent protégés ; l'import propose les dossiers de premier niveau
+  et trouve un `Makefile` ou un `CMakeLists.txt` dans un sous-dossier. Une
+  version ne peut changer dans un fichier de compilation que des options
+  (`-O3`, `-march=native`, `-fopenmp`, `find_package(OpenMP)`…) : toute autre
+  modification est refusée avant compilation. Un programme Python se mesure
+  par `python3 script.py`, avec l'interpréteur de Forest (numpy, scipy), et un
+  programme qui réécrit ses propres modules est refusé. Le garde anti-triche
+  lit Fortran et Python. Nouveaux champs de contrat : `run_timeout_seconds`
+  (120 s par défaut, 3 600 au plus), `build_timeout_seconds` (300 s) et
+  `output_files`, fichiers de résultat comparés à ceux de l'original après
+  chaque exécution mesurée. Un script `#!` retrouve son droit d'exécution dans
+  la copie compilée.
+- Recherche web : le serveur MCP `hpc_web` donne à Mother (enquête, plan),
+  aux missions de recherche et à l'assemblage `web_search` (web, articles
+  OpenAlex et arXiv, questions Stack Overflow), `web_read` et `web_find`.
+  Seule une URL rendue par une recherche de la mission, liée par une page
+  déjà lue ou tirée du catalogue officiel de `hpc_docs` se lit. Requêtes
+  bornées (300 caractères, 16 recherches et 24 pages par requête modèle),
+  HTTPS vers adresses publiques, cache et journal par campagne. Activée par
+  défaut dans l'application ; seul le refus (`web_research: false`) entre dans
+  le contrat, figé au lancement. Les requêtes quittent ROMEO, sans code ni
+  données du projet.
+- Application, premier utilisateur sans compétence HPC : un lancement
+  impossible dit pourquoi, la commande à mesurer est vérifiée à
+  l'enregistrement, les réglages d'expert passent dans un bloc replié.
+  Paramètres, « Connexion à ROMEO » : seul l'identifiant est demandé, les
+  chemins en sont déduits, « Tester la connexion » vérifie compte, runtime et
+  passerelle DeepSeek en lecture seule. Un nouveau projet prend DeepSeek V4.1
+  Flash et 16 cœurs. `output_ignore_pattern` retire les lignes de temps avant
+  de comparer les sorties ; une sortie d'origine instable est signalée.
+- Mother bornée (`forest.mother_planning = "bounded"`, défaut `"complete"`) :
+  pas de tour d'enquête séparé, le plan reçoit le prédiagnostic et son temps
+  restant, la critique ne part que si sa prévision tient dans
+  `forest.mother_share` (0,10) de la durée. Étude ROMEO de 3 paires : Mother
+  environ moitié moins longue avant le premier essai, gain non tranché.
+- Réserve d'admission : `completion.refinement_share` (0,6) prévoit le tour
+  de raffinement protégé sur sa part observée des générations de recherche,
+  le premier tour G garde la prévision complète. Rejeu sur 131 missions :
+  phase finale couverte 124 fois sur 131, réserve médiane 1 344 s au lieu de
+  1 615 s.
 - Rapport de fin : une section « Fiabilité des mesures » rapporte la remesure
   des essais qui annoncent le gain minimal pendant la recherche (réglage,
   nombre d'essais remesurés, gain gardé, gain moyen au tri puis après
@@ -18,9 +148,8 @@
   fonction) dans le binaire de diagnostic, `maqao-oneview` produit le rapport
   ONE View de niveau 1 en texte. `diagnostic_survey` inclut `maqao-oneview`.
   Les options sont typées, aucune commande libre. Un lanceur MPI et, pour
-  ONE View, un protocole enveloppé sont refusés explicitement. MAQAO doit
-  figurer dans `spack_packages` du profil ROMEO : `maqao@2026.1.1` existe sur
-  `x64cpu` et `armgpu`.
+  ONE View, un protocole enveloppé sont refusés explicitement.
+  `maqao@2026.1.1` existe sur `x64cpu` et `armgpu`.
 - Rapport de fin de campagne : `report/rapport.md` suit un gabarit fixe que le
   contrôleur remplit depuis les preuves enregistrées, sans appel à un modèle :
   verdict, résultat, ce qui a changé, déroulement, conditions de mesure,

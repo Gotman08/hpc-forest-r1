@@ -497,3 +497,15 @@ def test_reliability_states_failures_and_missing_series_without_inventing_measur
     broken = fill(campaign(config=config, trials=[trial("a1", search_remeasure={"status": "completed", "gain": None})]))
     assert fields(broken, "Fiabilité des mesures")["Gain gardé après remesure"] == "—"
 
+
+
+@pytest.mark.parametrize(("status", "words"), [
+    ("verified", "identique à celle du programme initial"),
+    ("reference_unstable", "change d'une exécution à l'autre"),
+])
+def test_result_says_whether_the_retained_output_matched_the_original(status, words):
+    record = {"winner": BEST["experiment_id"], "output_verification": status,
+              "reference_times": [0.2] * 5, "winner_times": [0.05] * 5}
+    assert words in fields(fill(campaign(remeasure=record)), "Résultat")["Sortie du programme"]
+    other = fill(campaign(remeasure={**record, "winner": "another"}))
+    assert "Sortie du programme" not in fields(other, "Résultat")

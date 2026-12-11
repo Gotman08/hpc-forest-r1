@@ -14,7 +14,7 @@ from . import codex_mailbox as mailbox
 from .adaptive_budget import record_timing
 from .codex_conversation import next_turn, verify_receipt
 from .core import BudgetExhausted, InfrastructureError, atomic_json, canonical
-from .forest import pairwise_mother
+from .forest import mother_budget, pairwise_mother
 from .independent_budget import forecast_independent
 from .model_skills import bind
 from .mother_contract import MOTHER_TEXT_MAX_CHARACTERS, validated_plan
@@ -99,6 +99,28 @@ def review_admission(db, width):
             "can_review": remaining is None or remaining >= required}
 
 
+def critique_forecast(db) -> float:
+    """Seconds a critique page should take: past pages, else half the plan (ROMEO job 852740:
+    critique/plan median 0.55 in v5), else the configured first model call."""
+    samples = db.get("timing_samples", {})
+    if samples.get("mother_review"):
+        return median(samples["mother_review"][-5:])
+    if samples.get("mother"):
+        return 0.5 * samples["mother"][-1]
+    return db.get("config")["completion"].get("initial_model_seconds", 120)
+
+
+def mother_budget_admission(db, config) -> dict | None:
+    """Bounded planning: a critique page starts only if it should end within the Mother budget."""
+    budget = mother_budget(db, config)
+    if budget is None:
+        return None
+    forecast = critique_forecast(db)
+    now = time.time()
+    return {**budget, "forecast_seconds": round(forecast, 3), "elapsed_seconds": round(now - budget["started_at"], 3),
+            "can_review": now + forecast <= budget["expires_at"]}
+
+
 def review_plan(controller, epoch, original, validate=validated_plan):
     db, config = controller.db, controller.config
     key = f"mother_plan_review:{epoch['id']}"
@@ -121,6 +143,12 @@ def review_plan(controller, epoch, original, validate=validated_plan):
         if not budget["can_review"]:
             state["stop_reason"] = "budget_reserved_for_research_and_confirmation"
             break
+        bounded = mother_budget_admission(db, config)
+        if bounded is not None:
+            db.event("mother_budget_admission", bounded)
+            if not bounded["can_review"]:
+                state["stop_reason"] = "mother_budget"
+                break
         page = review_page(result["plan"], offset, cfg["page_size"], cfg["context_characters"])
         if not page:
             state["stop_reason"] = "topic_exceeds_page_bound"

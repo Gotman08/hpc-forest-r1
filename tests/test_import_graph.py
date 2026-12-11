@@ -660,12 +660,12 @@ LEVELS = (
         hpc_forest app_authorization codex_conversation compatibility contracts core
         diagnostic_collectors diagnostic_compiler diagnostic_cuda diagnostic_evidence
         documentation_fetch documentation_mcp documentation_store dsh_romeo execution_validation
-        final_report gitops harness_research mailbox_wire memory memory.overview model_mcp model_policy
-        model_runtime model_skills native_usage observer_io operator_control performance_evidence
-        proposal_contract request_pool source_diversity source_guard storage storage.backups storage.files
-        storage.sqlite submission support support.budgets support.gains support.protocol
-        support.redirects support.sources support.spreadsheet support.validation toolchain
-        webapp webapp.project_protocol"""),
+        final_report gitops harness_research launch_floor mailbox_wire memory memory.overview
+        model_mcp model_policy model_runtime model_skills native_usage observer_io operator_control
+        performance_evidence proposal_contract request_pool source_diversity source_guard storage
+        storage.backups storage.files storage.sqlite submission support support.budgets
+        support.gains support.protocol support.redirects support.sources support.spreadsheet
+        support.validation toolchain web_research web_research_mcp webapp webapp.project_protocol"""),
     # Active-mode settings, the per-epoch active-forest record, forest and memory settings.
     ("settings and forest records", "active_forest active_settings forest memory.contract"),
     # Schemas, prompts and validators, with no registry and no backend.
@@ -691,8 +691,10 @@ LEVELS = (
         mother_plan_repair mother_review research_nodes"""),
     ("composition root", "controller"),
     ("interfaces", """
-        __main__ cli maintenance pilot reliability reporting webapp.__main__ webapp.api
-        webapp.campaigns webapp.execution webapp.paths webapp.projects webapp.remote_runner
+        __main__ cli maintenance pilot reliability reporting webapp.__main__ webapp.ablation webapp.api
+        webapp.campaigns webapp.connection_setup webapp.execution webapp.libraries webapp.paths
+        webapp.projects
+        webapp.remote_runner
         webapp.routes webapp.routes.campaigns webapp.routes.history webapp.routes.info
         webapp.routes.missions webapp.routes.projects webapp.runner_support webapp.store"""),
 )

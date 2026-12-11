@@ -246,7 +246,23 @@ def _saved(reference: float, retained: float) -> str:
     return "aucun" if change == 0 else f"aucun ({_percent(-change)} de temps en plus)"
 
 
-def _result(result: dict, trial: dict | None) -> dict:
+# Output of the retained program's fresh confirmation runs, compared with the original's.
+OUTPUTS = {"verified": "identique à celle du programme initial",
+           "reference_unstable": "non comparée : la sortie du programme initial change d'une exécution à l'autre",
+           "unverifiable": "non comparée : sortie absente ou trop volumineuse",
+           "mismatch": "différente de celle du programme initial"}
+
+
+def _output(best: dict, record) -> dict | None:
+    """The row only when the recorded final series measured the retained program itself."""
+    if (best.get("is_baseline") or not isinstance(record, dict)
+            or record.get("winner") != best.get("experiment_id")):
+        return None
+    status = record.get("output_verification")
+    return _row("Sortie du programme", OUTPUTS[status]) if status in OUTPUTS else None
+
+
+def _result(result: dict, trial: dict | None, remeasure=None) -> dict:
     best, reference, retained = result["best"], result["reference_seconds"], result["seconds"]
     if best is None:
         return _section("Résultat", _fields(
@@ -263,6 +279,7 @@ def _result(result: dict, trial: dict | None) -> dict:
             _row("Temps de la version retenue", seconds(retained)),
             _row("Accélération", _number(reference / retained) + " ×"),
             _row("Temps gagné", _saved(reference, retained)),
+            _output(best, remeasure),
             median and _row("Borne basse du gain à 95 %",
                             _percent(bound) if finite_number(bound) else "non établie"),
             _row("Calcul des temps", ("médiane" if median else "moyenne") + " des mesures de confirmation"),
@@ -610,7 +627,7 @@ def fill(facts: dict, *, annex: bool = True) -> dict:
     trees = facts.get("trees") or []
     label, summary = _verdict(result)
     sections = [
-        _result(result, trial),
+        _result(result, trial, facts.get("remeasure")),
         _changes(result, trial, {tree["role"]: _clip(tree.get("subject") or "", SUBJECT)
                                  for tree in trees}),
         _progress(facts, result, trials),

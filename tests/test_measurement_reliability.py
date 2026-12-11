@@ -31,7 +31,9 @@ def application(tmp_path):
         ("main.cpp", b"int main(){return 0;}"), ("tests/check.py", b"assert True")])
     contract = {**project["contract"], "build_command": "g++ main.cpp -o program",
                 "test_command": "python3 tests/check.py", "benchmark_command": "./program 123",
-                "expected_result": "Correct on every test", "duration_minutes": 10}
+                "expected_result": "Correct on every test", "duration_minutes": 10,
+                "execution_validation": None,  # The historical one-core profile,
+                "model": "gpt-6-luna", "reasoning_effort": "max"}  # with the OpenAI path.
     return store, settings, projects, project, contract
 
 
@@ -114,12 +116,16 @@ def program(seconds, *, value="value 1", counter=None, fast_runs=0, fail_after=N
     return "\n".join(lines) + "\n"
 
 
-def remeasure_setup(tmp_path, reference_program=None, **protocol):
+def remeasure_setup(tmp_path, reference_program=None, *, guard=True, **protocol):
     from test_protocol_v2 import evaluator_for
 
     from hpc_forest.gitops import git
 
     root, base, evaluator = evaluator_for(tmp_path, reference_program or program(SLOW), **protocol)
+    if not guard:
+        # The workload counts its own runs in a file: the cross-run state that the source
+        # guard refuses in a Python candidate. The guard is not under test here.
+        evaluator.guard = None
     reference = evaluator.evaluate("baseline-e1", 1, root / "repo", base, None)
     assert reference.correct is True
     path = root / "worktrees" / "reference"
@@ -157,7 +163,7 @@ def test_a_promising_candidate_is_scored_on_fresh_interleaved_samples(tmp_path):
 
 
 def test_a_lucky_screening_does_not_reach_the_tree(tmp_path):
-    root, evaluator, reference, spec = remeasure_setup(tmp_path)
+    root, evaluator, reference, spec = remeasure_setup(tmp_path, guard=False)
     lucky = program(SLOW, counter=tmp_path / "runs", fast_runs=3)
     outcome = candidate(root, evaluator, reference, spec, lucky)
     record = outcome.search_remeasure
@@ -182,7 +188,7 @@ def test_remeasurement_is_off_without_pairs_or_before_protocol_2(tmp_path, proto
 
 
 def test_a_fresh_sample_failure_is_the_candidate_fault(tmp_path):
-    root, evaluator, reference, spec = remeasure_setup(tmp_path)
+    root, evaluator, reference, spec = remeasure_setup(tmp_path, guard=False)
     failing = program(FAST, counter=tmp_path / "runs", fail_after=4)
     outcome = candidate(root, evaluator, reference, spec, failing)
     assert outcome.status == "runtime_failed" and outcome.correct is False and outcome.score == 0.0
@@ -429,3 +435,36 @@ def test_application_runner_times_holdout_and_tuned_reference(application, tmp_p
     assert tuned["status"] == "measured" and tuned["output_verification"] == "verified"
     assert tuned["tuned_gain"] > 0 and tuned["gain"] > 0
     assert max(tuned["winner_times"]) < min(tuned["tuned_times"]) < max(tuned["reference_times"])
+
+
+def test_application_can_drop_printed_durations_before_comparing_outputs(application, tmp_path):
+    from hpc_forest.evaluator import Evaluator, ProjectEvaluator, ignored_lines
+    from hpc_forest.webapp.projects import TIME_LINES
+
+    _, _, _, _, contract = application
+    assert validate_contract(contract)["output_ignore_pattern"] == ""
+    with pytest.raises(AppError, match="lignes ignorées"):
+        validate_contract(contract | {"output_ignore_pattern": "(unclosed"})
+    _, config = frozen_application(application, tmp_path, sleep_contract(
+        contract, output_ignore_pattern=TIME_LINES))
+    assert config["app_protocol"]["output_ignore"] == TIME_LINES
+    _, plain = frozen_application(application, tmp_path / "plain", sleep_contract(contract))
+    assert "output_ignore" not in plain["app_protocol"]
+
+    runs = [b"energie = 8235.4966\nTemps de calcul : 1.27 s\n",
+            b"energie = 8235.4966\nTemps de calcul : 1.31 s\n",
+            b"energie = 8235.5100\nTemps de calcul : 1.30 s\n"]
+    assert ignored_lines(runs[0], TIME_LINES) == b"energie = 8235.4966\n"
+    assert ignored_lines(runs[0], None) == runs[0]
+    evaluator = object.__new__(ProjectEvaluator)
+    evaluator.workload = None
+    samples = []
+    for index, output in enumerate(runs):
+        build = tmp_path / f"build-{index}"
+        build.mkdir()
+        (build / "benchmark-run.log").write_bytes(output)
+        evaluator.config = {"app_protocol": {"output_ignore": TIME_LINES}}
+        samples.append(evaluator._sample_output((None, {"build": str(build)}), 0))
+    # The original's printed duration no longer hides a changed physical result.
+    assert Evaluator._same_output(samples[0], samples[1])
+    assert not Evaluator._same_output(samples[0], samples[2])

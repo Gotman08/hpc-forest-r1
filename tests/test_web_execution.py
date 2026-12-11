@@ -62,7 +62,8 @@ def application(tmp_path):
     projects.update(project["id"], {**project["contract"], "build_command": "g++ main.cpp -o program",
                     "test_command": "python3 tests/check.py", "benchmark_command": "./program 123",
                     "expected_result": "Correct on every test", "duration_minutes": 10,
-                    "statement": "Keep the contract", "model": "gpt-6.1-sol", "reasoning_effort": "ultra"})
+                    "statement": "Keep the contract", "model": "gpt-6.1-sol", "reasoning_effort": "ultra",
+                    "execution_validation": None})  # The historical one-core profile.
     projects.attach(project["id"], "statement", "spec.md", b"Preserve all integer input values.")
     projects.attach(project["id"], "test_data", "cases.txt", b"123")
     prepared = projects.prepare(project["id"])
@@ -466,7 +467,8 @@ def test_worker_dependency_gate_checks_the_application_authorization(application
         check_dependencies(receipt, {mission["id"]})
 
 
-@pytest.mark.parametrize("command", ["/usr/bin/program", "../program", "python3 script.py", ""])
+@pytest.mark.parametrize("command", ["/usr/bin/program", "../program", "python3", "python3 -m package",
+                                     "python3 ../outside.py", "perl script.pl", ""])
 def test_benchmark_requires_a_project_executable(command):
     with pytest.raises(AppError):
         executable({"benchmark_command": command})

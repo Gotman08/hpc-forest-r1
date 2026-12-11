@@ -1,5 +1,5 @@
 import {api, html, render, trusted, short, focusKey, restoreFocus} from "./helpers.mjs";
-import {validationFormValues, syncValidationControls} from "./validation.mjs";
+import {validationFormValues, syncValidationControls, syncCores} from "./validation.mjs";
 import {icon} from "./icons.mjs";
 import {searchFormValues, syncGeneratorControls} from "./search.mjs";
 import {setModelCatalog, effortSelection, modelHelp} from "./models.mjs";
@@ -14,7 +14,8 @@ const remoteView = (mission,campaign) => trusted(remoteMissionView(mission,campa
 const app = document.querySelector("#app");
 const state = {info:null, projects:[], campaigns:[], project:null, campaign:null, prepared:null,
   uploads:[], uploadName:"", trial:null, source:null, tab:"tests", zoom:1, history:[], historyPage:1, historyPageSize:10,
-  filter:"", query:"", attachmentRole:"statement", busy:false, dirty:false, drafts:new Map(),context:null, mission:null};
+  filter:"", query:"", attachmentRole:"statement", busy:false, dirty:false, drafts:new Map(),context:null, mission:null,
+  connection:null, connectionTest:null};
 let navigation = 0, selection = 0, notificationTimer, focusMain = false, eventsOpener = "show-events";
 const remembered = key => { try { return localStorage.getItem(key); } catch { return null; } };
 const remember = (key,value) => { try { localStorage.setItem(key,value); } catch { /* Optional. */ } };
@@ -88,9 +89,10 @@ async function showRoute() {
         else state.project=null;
       }
       name=state.project?.name||"";
-      view=projectView(state.project,state.uploads,state.projects);
+      view=projectView(state.project,state.uploads,state.projects,state.info);
     } else if(page==="prepare") {
-      const chosen=kind||projectId();
+      // A new browser remembers nothing: it opens the most recently updated project.
+      const chosen=kind||projectId()||state.projects[0]?.id;
       if(chosen) {
         const record=await api("/projects/"+chosen); if(token!==navigation) return;
         selectProject(record); name=state.project.name;
@@ -135,7 +137,10 @@ async function showRoute() {
         html`<a class="button secondary" href="#/history">Voir l’historique</a>`);
     } else if(page==="history") {
       state.history=await api("/history"); view=historyMarkup();
-    } else view=settingsView(state.info,state.campaigns.length);
+    } else {
+      state.connection=await api("/connection");
+      view=settingsView(state.info,state.campaigns.length,state.connection,state.connectionTest);
+    }
     if(token!==navigation) return;
     render(app,shell(page,name)); render(main(),view);
     syncTheme();
@@ -221,7 +226,7 @@ function acceptFiles(files) {
   state.uploadName=document.querySelector("#project-name")?.value||state.uploadName;
   state.uploads=chosen;
   const focus=focusKey(main());
-  restoreFocus(focus,render(main(),projectView(null,chosen,state.projects)));
+  restoreFocus(focus,render(main(),projectView(null,chosen,state.projects,state.info)));
   document.querySelector("#project-name").value=state.uploadName;
 }
 
@@ -252,14 +257,32 @@ function formContract() {
   const form=document.querySelector("#contract-form");
   if(!form.reportValidity()) return null;
   const data=validationFormValues(searchFormValues(Object.fromEntries(new FormData(form))));
+  delete data.output_ignore_times; // Mirrored in output_ignore_pattern.
   data.duration_minutes=Number(data.duration_minutes);
+  data.run_timeout_seconds=Number(data.run_timeout_seconds);
+  data.build_timeout_seconds=Number(data.build_timeout_seconds);
   data.editable_paths=data.editable_paths.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  data.output_files=(data.output_files||"").split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
   return data;
 }
 async function saveContract() {
   const value=formContract(); if(!value) return false;
   selectProject(await api("/projects/"+state.project.id+"/contract",{method:"PUT",body:JSON.stringify(value)}));
   state.drafts.delete(state.project.id); state.dirty=false; return true;
+}
+
+// The assistant's answers; blank paths are proposed by the server from the login.
+const connectionAnswers = form => Object.fromEntries([...new FormData(form)].map(([k,v])=>[k,String(v).trim()]));
+async function saveConnection() {
+  const form=document.querySelector("#connection-form");
+  if(!form.reportValidity()) return false;
+  state.connection=await api("/connection",{method:"PUT",body:JSON.stringify(connectionAnswers(form))});
+  state.info=await api("/info");
+  return true;
+}
+function showSettings() {
+  const scope=main(), focus=focusKey(scope);
+  restoreFocus(focus,render(scope,settingsView(state.info,state.campaigns.length,state.connection,state.connectionTest)));
 }
 
 async function selectTrial(id) {
@@ -334,7 +357,16 @@ app.addEventListener("click",event=>{
   }
   operation(async()=>{
     if(name==="retry") await showRoute();
-    else if(name==="import") {
+    else if(name==="test-connection") {
+      if(!await saveConnection()) return;
+      state.connectionTest=await api("/connection/test",{method:"POST"});
+      showSettings();
+      notify(state.connectionTest.ok?"Connexion à ROMEO vérifiée.":"Connexion à ROMEO : des points sont à corriger.",!state.connectionTest.ok);
+    } else if(name==="apply-connection-suggestions") {
+      const form=document.querySelector("#connection-form");
+      for(const [key,value] of Object.entries(state.connectionTest?.suggestions||{})) form.elements.namedItem(key).value=value;
+      notify("Valeurs reprises. Enregistrez, puis testez à nouveau.");
+    } else if(name==="import") {
       const form=new FormData();
       for(const file of state.uploads) form.append("files",file,file.name);
       form.append("paths",JSON.stringify(state.uploads.map(f=>f.relativePath||f.webkitRelativePath||f.name)));
@@ -363,6 +395,12 @@ app.addEventListener("click",event=>{
 });
 
 app.addEventListener("submit",event=>{
+  if(event.target.id==="connection-form") {
+    event.preventDefault(); operation(async()=>{
+      if(await saveConnection()) { state.connectionTest=null; showSettings(); notify("Connexion enregistrée. Testez-la avant de lancer une mission."); }
+    });
+    return;
+  }
   if(event.target.id!=="contract-form") return;
   event.preventDefault(); operation(async()=>{
     if(await saveContract()) {
@@ -373,12 +411,23 @@ app.addEventListener("submit",event=>{
     }
   });
 });
+// A field to correct inside the folded advanced settings must be visible to be reported:
+// "invalid" does not bubble, and it fires before the browser focuses the field.
+app.addEventListener("invalid",event=>{
+  for(let folded=event.target.closest?.("details");folded;folded=folded.parentElement?.closest("details"))
+    folded.open=true;
+},true);
 app.addEventListener("input",event=>{
   if(event.target.id==="model-choice") {
     effortOptions(event.target.value,document.querySelector("#effort-choice").value);
   }
   if(event.target.closest("#contract-form")) {
     const form=document.querySelector("#contract-form");
+    syncCores(form,event.target);
+    if(event.target.name==="output_ignore_times")
+      form.elements.namedItem("output_ignore_pattern").value=event.target.checked?event.target.dataset.pattern:"";
+    if(event.target.name==="output_ignore_pattern")
+      form.elements.namedItem("output_ignore_times").checked=Boolean(event.target.value.trim());
     syncFormControls(form);
     state.dirty=true;
     state.drafts.set(state.project.id,{...Object.fromEntries(new FormData(form)),
@@ -386,6 +435,15 @@ app.addEventListener("input",event=>{
     document.querySelector("#save-state").textContent="Modifications à enregistrer";
     // Saving validates readiness; preparing remains disabled until that validation.
     document.querySelector('[data-action="prepare"]').disabled=true;
+  }
+  // Paths derived from the login follow it, unless they were changed by hand.
+  if(event.target.name==="login"&&event.target.closest("#connection-form")) {
+    const form=event.target.form, before=form.dataset.login??event.target.defaultValue, after=event.target.value.trim();
+    for(const el of form.querySelectorAll("[data-template]")) {
+      if(!el.value||el.value===el.dataset.template.replaceAll("{login}",before))
+        el.value=after?el.dataset.template.replaceAll("{login}",after):"";
+    }
+    form.dataset.login=after;
   }
   if(event.target.id==="project-name") state.uploadName=event.target.value;
   if(event.target.id==="history-search") {
@@ -411,7 +469,7 @@ app.addEventListener("change",event=>operation(async()=>{
     const form=new FormData(); form.append("file",el.files[0]); form.append("role",state.attachmentRole);
     selectProject(await api("/projects/"+state.project.id+"/attachments",{method:"POST",body:form}));
     const focus=focusKey(main());
-    restoreFocus(focus,render(main(),projectView(state.project,[],state.projects))); notify("Document ajouté au projet.");
+    restoreFocus(focus,render(main(),projectView(state.project,[],state.projects,state.info))); notify("Document ajouté au projet.");
   }
 }));
 app.addEventListener("keydown",event=>{

@@ -37,13 +37,42 @@ L'option répétable `--campaign C:/campagnes/existante` inscrit un dossier cont
 
 ## Parcours
 
-1. **Projet** : déposer fichier, dossier ou ZIP ; joindre spécifications et données.
-   L'original et ses empreintes sont conservés. La détection CMake/Make propose
-   des commandes sans utiliser le LLM.
+1. **Projet** : déposer fichier, dossier complet ou ZIP ; joindre spécifications et
+   données. L'original et ses empreintes sont conservés. Le code peut être en C,
+   C++, CUDA, Fortran ou Python, en plusieurs dossiers. La détection CMake/Make
+   propose des commandes sans utiliser le LLM, à la racine ou dans le seul dossier
+   le moins profond qui contient un `CMakeLists.txt` ou un `Makefile`
+   (`cmake -S dossier -B build`, `make -C dossier`). Le périmètre proposé reprend
+   les dossiers de premier niveau qui contiennent des sources, et les fichiers de
+   la racine.
 2. **Préparation** : renseigner compilation, tests, commande mesurée, résultat
    attendu, périmètre modifiable, cible, durée, modèle et effort. « Contrat prêt »
    indique un formulaire complet, pas des tests déjà réussis. Préparer fige les
-   entrées ; **Lancer sur ROMEO** soumet le job.
+   entrées ; **Lancer sur ROMEO** soumet le job. Un bouton de lancement désactivé
+   affiche sa raison, par exemple l'absence de `romeo.json`.
+   Sans tests, une exécution courte du programme sert de commande de test : la
+   sortie de chaque version mesurée est aussi comparée à celle du code d'origine
+   (écart relatif de 1e-9 pour les nombres), quand cette sortie ne varie pas d'une
+   exécution à l'autre. Une sortie qui contient un temps écoulé varie : cocher
+   « Ignorer les lignes qui affichent un temps » retire ces lignes de la sortie de
+   l'original et de chaque version avant la comparaison (champ de contrat
+   `output_ignore_pattern`, expression régulière Python, modifiable dans les
+   réglages avancés). Si la comparaison reste impossible, les pages Mission et
+   Résultats l'annoncent.
+   « Cœurs pour votre programme » fixe les cœurs ROMEO donnés au programme
+   pendant les mesures : 16 par défaut pour un nouveau projet, 1 pour le profil
+   séquentiel historique. N cœurs réservent N+1 CPU (un pour le client du modèle)
+   et fixent `OMP_NUM_THREADS=N`, sans exiger de calcul parallèle. La commande mesurée commence par l'exécutable
+   compilé, ou par `python3` et le script du projet ; elle est vérifiée dès
+   l'enregistrement. Chaque exécution de test ou de mesure est arrêtée après
+   « Durée maximale d'une exécution » (`run_timeout_seconds`, 120 s par défaut,
+   3 600 s au plus) et la mesure est répétée de nombreuses fois : viser 1 à
+   20 secondes. La compilation de chaque version a sa propre limite
+   (`build_timeout_seconds`, 300 s par défaut, réglages avancés). « Fichiers de
+   résultat » (`output_files`) nomme jusqu'à 20 fichiers que le programme écrit :
+   ils sont effacés avant chaque exécution mesurée, puis ajoutés à sa sortie,
+   donc comparés à ceux de l'original avec la même tolérance. Un fichier de plus
+   d'1 Mio est comparé par empreinte, à l'octet près.
 3. **Mission** : suivre job, nœud, synchronisation, arbres, variantes, sources et
    mesures. Les combinaisons sont mesurées séparément. Analystes et décisions
    affichent uniquement les preuves reçues. Les durées disposent de leur propre
@@ -67,7 +96,12 @@ L'option répétable `--campaign C:/campagnes/existante` inscrit un dossier cont
 
 ## Modèles et efforts
 
-Le défaut reste **GPT-6 Luna · max**.
+Un nouveau projet de l'application utilise **DeepSeek V4.1 Flash 1017 · dsh-romeo · max** :
+c'est le modèle des missions réelles validées sur ROMEO en décembre 2026, et la
+connexion ChatGPT qu'exige GPT-6 Luna sur ROMEO peut expirer sans que le contrôle
+au lancement le voie. Il demande la passerelle dsh-romeo dans `romeo.json` et un
+modèle actif sur ROMEO. Un contrat enregistré sans modèle, antérieur à ce choix,
+et le moteur en ligne de commande gardent **GPT-6 Luna · max**.
 
 | Modèle | Efforts |
 |---|---|
@@ -179,7 +213,22 @@ DeepSeek réelle ou de campagne HPC n'est revendiqué par ces tests.
 
 ## Configuration ROMEO
 
-Créer `romeo.json` dans le stockage de l'application à partir de
+Paramètres, **Connexion à ROMEO**, écrit `romeo.json` dans le stockage de
+l'application. Seul l'identifiant ROMEO est demandé. L'assistant en déduit le
+dossier de travail, le profil Codex distant, le Python et le client Codex du
+runtime (`/scratch_p/<identifiant>/forest-runtime`), et charge GCC 14.2.0 et
+MAQAO par leurs empreintes Spack vérifiées. Le fichier du connecteur est par
+défaut `~/.codex/config.toml` sur le poste : il doit déclarer `mcp_servers.romeo`.
+Un enregistrement garde les autres réglages du fichier et copie l'ancien en
+`romeo.json.previous`.
+
+**Tester la connexion** passe par ce connecteur et ne fait que lire : compte,
+dossier de travail, Python, client Codex, clé et passerelle DeepSeek. Chaque point
+manquant est nommé avec la correction à faire. Le test reprend l'adresse de la
+passerelle observée sur ROMEO, et une clé déjà enregistrée sous
+`~/.config/forest/romeo-llm*.key`. Il ne lance aucun job et ne lit pas la clé.
+
+Le fichier reste modifiable à la main, d'après
 [romeo.example.json](romeo.example.json). Il désigne le connecteur MCP existant,
 le répertoire de travail, le profil OAuth privé et les exécutables distants.
 Il ne contient aucun jeton OAuth.
@@ -227,16 +276,63 @@ sont comptabilisés, sans plafond monétaire implémenté par l'application.
 
 ## Contrat du projet
 
-Cette version accepte des sources C/C++/CUDA et des commandes explicites de
-compilation, vérification et mesure. La commande mesurée commence par le chemin
-relatif de l'exécutable ELF produit, par exemple `./program 20000`.
-Un noyau CUDA isolé doit avoir un programme hôte et des tests.
+Cette version accepte des sources C, C++, CUDA, Fortran (`.f`, `.for`, `.f77`,
+`.f90`, `.f95`, `.f03`, `.f08`, `.fpp`, en minuscules ou majuscules) et Python
+(`.py`), avec des commandes explicites de compilation, vérification et mesure.
+La commande mesurée commence par le chemin relatif de l'exécutable ELF produit,
+par exemple `./program 20000`, ou par `python3` (ou `python`) suivi du script du
+projet, par exemple `python3 simulation/run.py 512`. Un script `./run.py` avec
+une ligne `#!` est aussi un programme Python. Un programme Python sans partie
+compilée n'a pas besoin de commande de compilation. Un noyau CUDA isolé doit
+avoir un programme hôte et des tests.
 
-Les commandes tournent dans une copie du projet avec les modifications autorisées
-superposées. Les tests et le contrat sont conservés dans le répertoire protégé.
-Seuls les fichiers sources existants explicitement autorisés sont modifiables.
+Python : `python` et `python3` désignent, dans toutes les commandes du projet,
+l'interpréteur qui exécute Forest sur ROMEO, avec numpy et scipy. Aucun autre
+paquet n'est installé. `PYTHONPATH` du moteur ne parvient pas au programme et
+les fichiers `.pyc` ne sont pas écrits. Un programme qui modifie ses propres
+fichiers `.py` pendant une exécution est refusé à l'exécution suivante.
+
+Les commandes tournent dans une copie complète du projet, refaite pour chaque
+version, avec les modifications autorisées superposées. Un fichier qui commence
+par `#!` y retrouve son droit d'exécution, perdu par un envoi depuis le
+navigateur. Les tests et le contrat sont conservés dans le répertoire protégé.
+Un dossier du périmètre rend modifiables ses sources et ses fichiers de
+compilation (`Makefile`, `makefile`, `GNUmakefile`, `CMakeLists.txt`, `*.mk`,
+`*.cmake`) ; ses autres fichiers (données, documents) et tout chemin qui traverse
+`test`, `tests` ou `validation` restent protégés. Un fichier nommé explicitement
+qui n'est ni une source ni un fichier de compilation est refusé. Une version ne
+crée aucun fichier : un fichier nouveau est refusé.
+
+Fichiers de compilation : une version ne peut y changer que des options de
+compilation et d'édition de liens, par exemple ajouter `-O3 -march=native
+-fopenmp`. Makefile : une affectation d'une variable d'options (`CFLAGS`,
+`CXXFLAGS`, `FFLAGS`, `LDFLAGS`, `LDLIBS`, et tout nom en `*FLAGS`, `*LIBS`,
+`*OPT`, `*ARCH`), ou une ligne existante, une commande de compilation par
+exemple, qui ne gagne ou ne perd que des options. CMake : `set` ou
+`string(APPEND)` des variables `CMAKE_<LANG>_FLAGS*` et `CMAKE_*_LINKER_FLAGS*`,
+`CMAKE_BUILD_TYPE`, `CMAKE_INTERPROCEDURAL_OPTIMIZATION`,
+`CMAKE_CUDA_ARCHITECTURES`, `add_compile_options`, `add_link_options`,
+`target_compile_options`, `target_link_options`, `find_package(OpenMP)` et
+`target_link_libraries` vers `OpenMP::OpenMP_<LANG>` ou `m`. Toute autre
+modification (recette, cible, source, test, commande personnalisée, expression
+génératrice, `$(shell …)`) est refusée par la compilation protégée avant tout
+appel au compilateur. Les options qui injectent du code ou changent d'outil sont
+refusées aussi : `-include`, `-imacros`, `-B`, `-specs`, `-fplugin`, `-wrapper`,
+`-o`, `-x`, `-Xlinker`, `-Wl,--wrap`, `-Wl,--defsym`.
+
 Le moteur utilise un préfixe interne `src/` ; l'archive livrée restaure les chemins
-initiaux et conserve les tests et autres fichiers du projet.
+initiaux et conserve les tests et autres fichiers du projet. Les modèles lisent le
+projet complet, fichiers protégés compris, avec l'outil `diagnostic_source`.
+
+Le garde anti-triche lit les sources C, C++, CUDA, Fortran et Python. Pour Python :
+processus (`subprocess`, `os.system`, `os.fork`…), réseau (`socket`, `urllib`,
+`requests`…), écritures (`open` en écriture, `pathlib`, `numpy.save`, `pickle.dump`,
+`shutil`, `tempfile`, `sqlite3`, `h5py`…), `/tmp` et `/dev/shm`, variables `FOREST_*`.
+`multiprocessing` et `concurrent.futures` restent permis. Pour Fortran :
+`execute_command_line`, `system`, `OPEN` sans `ACTION='READ'`, les interfaces
+`BIND(C, NAME=…)` vers `fork`, `socket`, `syscall`… Comme en C, une règle ne vise
+que ce que le programme d'origine ne faisait pas déjà. Les restrictions
+facultatives du contrat ne lisent que C, C++ et CUDA.
 
 Les cahiers des charges TXT, Markdown, PDF textuel ou DOCX sont extraits comme
 données de conception, avec une limite totale de 60 000 caractères. Un document
@@ -251,9 +347,12 @@ démarrage de l'adaptateur Python. Ce n'est pas automatiquement le temps d'un
 noyau CUDA seul. Référence et candidats partagent le contrat et la machine.
 
 Quatre champs facultatifs du contrat servent la fiabilité des mesures. Le
-formulaire de préparation les montre : la graine et la remesure dans la carte
-« Stratégie de recherche », la charge réservée et la compilation optimisée dans
-le contrat de vérification. `seed` fixe la graine de la campagne (entier de 0 à
+formulaire de préparation les range dans le bloc replié « Réglages avancés » :
+la graine et la remesure dans la carte « Stratégie de recherche », la charge
+réservée et la compilation optimisée dans « Mesures complémentaires ». Ce bloc
+contient aussi la configuration et validation et la stratégie de recherche. Il
+s'ouvre seul quand le contrat enregistré s'écarte des valeurs par défaut, ou
+quand un de ses champs est invalide. `seed` fixe la graine de la campagne (entier de 0 à
 1 000 000 000, 23 par défaut) ; elle est gelée dans le lancement, ce qui permet
 de répéter une mission sous plusieurs graines. `search_remeasure` (entier de 0
 à 20, 3 par défaut) donne le nombre de paires neuves, entrelacées avec la
@@ -267,21 +366,20 @@ avec des options plus fortes, par exemple `-O3 -march=native` ; la confirmation
 finale rapporte aussi le gain du vainqueur contre cette référence, sans changer
 la décision de promotion.
 
-Un projet à plusieurs modules peut conserver ses fichiers de configuration,
-ses bibliothèques intégrées et son système de compilation. Les dépendances
-externes doivent être disponibles sur la cible ou construites par la commande
-prévue ; l'application ne les installe pas automatiquement. Les fichiers
-protégés ne sont pas tous transmis au modèle : le contexte source contient
-les fichiers du périmètre modifiable. Les interfaces nécessaires à la compréhension
-doivent donc être prises en compte explicitement.
+Un projet à plusieurs modules conserve ses fichiers de configuration, ses
+bibliothèques intégrées et son système de compilation. Les dépendances externes
+doivent être disponibles sur la cible (paquets Spack du profil ROMEO) ou
+construites par la commande prévue ; l'application ne les installe pas. Le
+contexte source donné aux modèles contient les fichiers du périmètre
+modifiable ; le reste se lit avec `diagnostic_source`.
 
-Limites actuelles pour les projets complets : l'import ne conserve pas les
-droits d'exécution POSIX, les liens sont refusés et la planification de Mother
-refuse un contexte source dépassant 128 000 caractères. Un préfixe modifiable
-qui contient aussi des fichiers de build doit être remplacé par une sélection
-explicite des sources. Le dépôt accepté n'est donc pas une garantie que sa
-recherche pourra démarrer. La reconstruction d'un projet importé et son
-optimisation autonome sont des étapes distinctes.
+Limites actuelles pour les projets complets : les liens sont refusés ; au-delà
+de 64 000 caractères de sources modifiables, les générateurs reçoivent la liste
+des fichiers et les lisent page par page, et la Mère au-delà de 128 000 ;
+chaque proposition réécrit des fichiers entiers, 20 au plus et 1 Mio en tout ;
+MPI à plusieurs processus n'est pas prévu (une tâche SLURM). Le dépôt accepté
+n'est donc pas une garantie que sa recherche pourra démarrer. La reconstruction
+d'un projet importé et son optimisation autonome sont des étapes distinctes.
 
 ## Conservation et reprise
 
@@ -404,7 +502,7 @@ en attente de réconciliation. Les campagnes externes sont répertoriées et doi
 
 Les contrats contenant l'ancien conseiller sont consultables mais refusés pour
 un nouveau lancement. L'interface propose une copie migrée du projet, en laissant
-les sources et contrats historiques intacts. Le défaut reste Luna Max.
+les sources et contrats historiques intacts. Un contrat migré garde son modèle.
 
 Suites possibles : profil GPU ARM, reprise distante après panne du nœud et
 limites de coût. La stabilisation n'ajoute pas de nouvelle mesure de performance

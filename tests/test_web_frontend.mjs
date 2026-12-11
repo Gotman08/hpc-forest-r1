@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {escapeHTML, seconds, speedup, finite, routeFor, errorMessage} from "../src/hpc_forest/webapp/static/helpers.mjs";
 import {layoutTree, forestMarkup} from "../src/hpc_forest/webapp/static/graph.mjs";
-import {missionView, resultsView, trialPane, preparedView, prepareView} from "../src/hpc_forest/webapp/static/views.mjs";
+import {missionView, resultsView, trialPane, preparedView, prepareView, settingsView} from "../src/hpc_forest/webapp/static/views.mjs";
 import {modelFields,effortSelection,requiresDsh} from "../src/hpc_forest/webapp/static/models.mjs";
 import {searchControls,searchFormValues,searchSummary} from "../src/hpc_forest/webapp/static/search.mjs";
 import {historyPage} from "../src/hpc_forest/webapp/static/history.mjs";
@@ -274,4 +274,62 @@ test("The holdout workload and the tuned reference build are optional contract f
   const {holdout_benchmark_command,tuned_build_command,...legacy}=contract;
   const before=prepareView({...project,contract:legacy},{});
   assert(before.includes('name="holdout_benchmark_command" value=""')&&before.includes('name="seed" value="23"'));
+});
+
+test("A first user sees why a launch is disabled and finds the expert settings folded",()=>{
+  const contract={model:"gpt-6-luna",reasoning_effort:"max",generator_pool:[]};
+  const mission={id:"one",name:"Fixture",project_id:"project",target:"cpu",contract:{...contract,contract}};
+  const offline=preparedView(mission,{submission_enabled:false,submission_message:"Créez le fichier romeo.json",connection:{targets:[]}});
+  assert(offline.includes('data-action="launch" disabled'));
+  assert(offline.includes("ce poste n’est pas relié à ROMEO")&&offline.includes("Créez le fichier romeo.json"));
+  assert(!offline.includes("Vous pouvez maintenant lancer"));
+  const ready=preparedView(mission,{submission_enabled:true,connection:{targets:["cpu"]}});
+  assert(!ready.includes("Lancement impossible")&&ready.includes("Vous pouvez maintenant lancer"));
+  const base={build_command:"make",test_command:"",benchmark_command:"",expected_result:"",editable_paths:["a.c"],
+    target:"cpu",duration_minutes:60,model:"gpt-6-luna",reasoning_effort:"max",statement:"",target_description:"",
+    execution_validation:null,search:{algorithm:"ab-mcts-a",distribution:"gaussian"},seed:23,search_remeasure:3};
+  const project=contract=>({name:"P",state:"needs_input",ready:false,missing:[],contract});
+  assert(String(prepareView(project(base),{})).includes('<details class="advanced-settings"><summary>'));
+  for(const changed of [{seed:29},{holdout_benchmark_command:"./prog 2"},{search:{algorithm:"standard-mcts"}}])
+    assert(String(prepareView(project({...base,...changed}),{})).includes('<details class="advanced-settings" open>'));
+});
+
+test("A cut output comparison is announced, and the time-lines box fills the pattern",()=>{
+  const campaign={id:"a",name:"case",state:"unconfirmed",trial_count:0,trees:[],integrations:[],
+    analyses:[],decisions:[],downloads:{code:false,report:false,csv:true}};
+  for(const view of [missionView,resultsView]) {
+    assert(view({...campaign,output_check:"reference_unstable"}).includes("Comparaison des résultats désactivée"));
+    assert(!view({...campaign,output_check:"reference"}).includes("Comparaison des résultats désactivée"));
+  }
+  const info={time_lines_pattern:"(?i)temps"};
+  const base={build_command:"make",test_command:"",benchmark_command:"",expected_result:"",editable_paths:["a.c"],
+    target:"cpu",duration_minutes:60,model:"gpt-6-luna",reasoning_effort:"max",statement:"",target_description:"",
+    execution_validation:null,search:{algorithm:"ab-mcts-a",distribution:"gaussian"},seed:23,search_remeasure:3};
+  const page=contract=>String(prepareView({name:"P",state:"needs_input",ready:false,missing:[],contract},info));
+  assert(page(base).includes('name="output_ignore_times" data-pattern="(?i)temps" >'));
+  const ticked=page({...base,output_ignore_pattern:"(?i)temps"});
+  assert(ticked.includes('data-pattern="(?i)temps" checked>')&&!ticked.includes("advanced-settings\" open"));
+  assert(page({...base,output_ignore_pattern:"^debug"}).includes('<details class="advanced-settings" open>'));
+});
+
+test("The connection assistant asks for the ROMEO login and shows each check to fix",()=>{
+  const info={submission_enabled:false,submission_message:"Connexion à ROMEO absente",models:[]};
+  const connection={path:"/data/romeo.json",exists:false,connector_problem:null,default_codex_config:"/home/u/.codex/config.toml",
+    templates:{base_dir:"/scratch_p/{login}/forest-app"},values:{login:"",codex_config:"/home/u/.codex/config.toml",base_dir:"",
+    spack_packages:["/fmrcj5jrubquulzxeqmhucxqunhodrxp"]}};
+  const fresh=String(settingsView(info,0,connection));
+  assert.match(fresh,/Identifiant ROMEO<input name="login" value="" required/);
+  assert.match(fresh,/name="base_dir" value="" autocomplete="off" spellcheck="false" data-template="\/scratch_p\/\{login\}\/forest-app"/);
+  assert.match(fresh,/<details class="advanced-settings"><summary><strong>Chemins sur ROMEO/);
+  assert.match(fresh,/data-action="test-connection" disabled/, "Nothing to test before the first save");
+  assert.doesNotMatch(fresh,/connection-checks/);
+  const tested=String(settingsView(info,0,{...connection,exists:true},{ok:false,checks:[
+    {label:"Compte ROMEO",ok:true,detail:""},{label:"Python de Forest",ok:false,detail:"introuvable"}],
+    suggestions:{dsh_base_url:"http://romeo1.univ-reims.fr:11354/v1"}}));
+  assert.doesNotMatch(tested,/data-action="test-connection" disabled/);
+  assert.match(tested,/OK<\/span><div><strong>Compte ROMEO/);
+  assert.match(tested,/À corriger<\/span><div><strong>Python de Forest<\/strong><small>introuvable/);
+  assert.match(tested,/Valeurs observées sur ROMEO : http:\/\/romeo1.univ-reims.fr:11354\/v1/);
+  assert.match(tested,/data-action="apply-connection-suggestions"/);
+  assert.equal(String(settingsView(info,0)).includes("connection-form"),false);
 });

@@ -77,6 +77,21 @@
   sous x20 ou qu'un candidat est à moins de x2 du plancher. À lancer sur le
   nœud de mesure avant une étude.
 
+- Projet complet : l'application accepte un dossier entier en C, C++, CUDA,
+  Fortran ou Python et livre la même arborescence. Un dossier du périmètre
+  rend modifiables ses sources et ses fichiers de compilation, ses données et
+  ses tests restent protégés ; l'import propose les dossiers de premier niveau
+  et trouve un `Makefile` ou un `CMakeLists.txt` dans un sous-dossier. Une
+  version ne peut changer dans un fichier de compilation que des options
+  (`-O3`, `-march=native`, `-fopenmp`, `find_package(OpenMP)`…) : toute autre
+  modification est refusée avant compilation. Un programme Python se mesure
+  par `python3 script.py`, avec l'interpréteur de Forest (numpy, scipy), et un
+  programme qui réécrit ses propres modules est refusé. Le garde anti-triche
+  lit Fortran et Python. Nouveaux champs de contrat : `run_timeout_seconds`
+  (120 s par défaut, 3 600 au plus), `build_timeout_seconds` (300 s) et
+  `output_files`, fichiers de résultat comparés à ceux de l'original après
+  chaque exécution mesurée. Un script `#!` retrouve son droit d'exécution dans
+  la copie compilée.
 - Rapport de fin : une section « Fiabilité des mesures » rapporte la remesure
   des essais qui annoncent le gain minimal pendant la recherche (réglage,
   nombre d'essais remesurés, gain gardé, gain moyen au tri puis après

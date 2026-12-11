@@ -22,7 +22,7 @@ from .paths import MAX_UPLOAD, AppError, NotFound
 from .projects import Projects
 from .routes.campaigns import campaign_router
 from .routes.history import history_router
-from .routes.info import info_router
+from .routes.info import connection_router, info_router
 from .routes.missions import mission_router
 from .routes.projects import project_router
 from .store import Store
@@ -129,6 +129,7 @@ def create_app(data_dir: Path, campaign_roots: list[Path] | None = None,
     app.add_exception_handler(OSError, storage_error)
     # Registration order is the route matching, 405 Allow header and /openapi.json order.
     app.include_router(info_router(missions))
+    app.include_router(connection_router(missions))
     app.include_router(project_router(store, projects))
     app.include_router(mission_router(store, missions))
     app.include_router(campaign_router(campaigns))

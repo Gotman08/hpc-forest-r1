@@ -22,7 +22,7 @@ from ..evolution_archive import settings as evolution_settings
 from ..execution_validation import requirements
 from ..forest import BEST_GRAFT
 from ..memory.contract import POLICY as MEMORY_GUIDED
-from ..model_policy import EFFORT, MODEL, generator_pool, require_identity
+from ..model_policy import DSH_MODEL, EFFORT, MODEL, generator_pool, require_identity
 from ..remeasure import MAX_SEARCH_REMEASURE
 from ..storage.files import atomic_bytes
 from .paths import (
@@ -38,7 +38,21 @@ from .paths import (
 from .store import Store
 
 IGNORED = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache"}
-SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".cu", ".cuh"}
+# Compiled sources: C, C++, CUDA and Fortran (fixed and free form, preprocessed or not).
+NATIVE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".cu", ".cuh",
+                   ".f", ".for", ".f77", ".f90", ".f95", ".f03", ".f08", ".fpp"}
+FORTRAN_SUFFIXES = {".f", ".for", ".f77", ".f90", ".f95", ".f03", ".f08", ".fpp"}
+PYTHON_SUFFIXES = {".py"}
+# Every file a model may rewrite, besides the build files below.
+SOURCE_SUFFIXES = NATIVE_SUFFIXES | PYTHON_SUFFIXES
+# Build files stay in the project's own layout. A model may change their compiler and linker
+# flags only: the protected build refuses any other change (project_protocol.build_changes).
+BUILD_NAMES = {"makefile", "gnumakefile", "cmakelists.txt"}
+BUILD_SUFFIXES = {".mk", ".cmake"}
+# What each run and each build may take, unless the contract says otherwise (seconds).
+DEFAULT_RUN_TIMEOUT, DEFAULT_BUILD_TIMEOUT, MAX_TIMEOUT = 120, 300, 3600
+MAX_OUTPUT_FILES = 20
+MAX_EDITABLE_PATHS = 500
 # Un chemin qui traverse l'un de ces dossiers reste protégé : il ne peut pas être modifiable.
 PROTECTED_PARTS = {"test", "tests", "validation"}
 CONTRACT_FIELDS = {
@@ -46,8 +60,12 @@ CONTRACT_FIELDS = {
     "editable_paths", "target", "duration_minutes", "statement",
     "model", "reasoning_effort", "search", "generator_pool", "evolution",
     "execution_validation", "target_description", "seed", "search_remeasure",
-    "holdout_benchmark_command", "tuned_build_command",
+    "holdout_benchmark_command", "tuned_build_command", "output_ignore_pattern",
+    "run_timeout_seconds", "build_timeout_seconds", "output_files",
 }
+# Defaults of the fields added after the first contracts: an older saved contract keeps them.
+LATER_FIELDS = {"run_timeout_seconds": DEFAULT_RUN_TIMEOUT, "build_timeout_seconds": DEFAULT_BUILD_TIMEOUT,
+                "output_files": []}
 # A contract without a seed keeps the historical campaign seed.
 DEFAULT_SEED = CONFIG_DEFAULT["seed"]
 # Present only for a non-default final integration: the default contract stays unchanged.
@@ -55,6 +73,33 @@ OPTIONAL_CONTRACT_FIELDS = {"forest_integration", "web_research"}
 FOREST_INTEGRATIONS = (MEMORY_GUIDED, BEST_GRAFT)  # The first is the application default.
 # Fresh pairs for a search candidate that claims the minimum gain; 0 turns the remeasure off.
 DEFAULT_SEARCH_REMEASURE = CONFIG_DEFAULT["protocol"]["search_remeasure"]
+# Model of a new project: DeepSeek V4.1 Flash through dsh-romeo, the model validated on ROMEO
+# missions in December 2026, while the ChatGPT sign-in that GPT-6 Luna needs on ROMEO can
+# expire unseen by the launch check. MODEL/EFFORT stay the defaults of contracts saved without
+# a model, which predate this choice, and of the command-line engine.
+APP_MODEL, APP_EFFORT = DSH_MODEL, "max"
+
+# A new project measures its program on 16 ROMEO cores (17 reserved: one for the model client).
+# The models may parallelize; a sequential version stays valid (parallelism not required).
+# Historical contracts without execution_validation keep the one-core profile.
+DEFAULT_COMPUTE_CORES = 16
+
+
+def core_preset(cores: int) -> dict | None:
+    """The validation contract behind the form's core choice; one core means none."""
+    return ({"nodes": 1, "cpus_per_task": cores + 1, "required_threads": cores,
+             "parallelism": "not_required"} if cores > 1 else None)
+
+
+# Lines that print a measured duration: a word of time, then a number with a time unit.
+# "temps de calcul : 12.3 s" and "Elapsed time: 1.2 seconds" match; "time = 0.5" does not.
+TIME_LINES = (r"(?i)\b(temps|time|elapsed|écoulé|ecoule|durée|duree|duration|wall|chrono|runtime)\b"
+              r".*\d\s*(s|ms|µs|us|ns|sec|secs|secondes?|seconds?)\b")
+MAX_IGNORE_PATTERN = 500
+
+
+DEFAULT_EXPECTED_RESULT = ("La sortie du programme reste identique à celle du code d'origine, "
+                           "à 1e-9 près en valeur relative pour les nombres.")
 
 
 def unpack(files: list[tuple[str, bytes]]) -> tuple[list[tuple[str, bytes]], int]:
@@ -123,36 +168,150 @@ def protected_path(path: str) -> bool:
     return any(part.casefold() in PROTECTED_PARTS for part in path.split("/"))
 
 
+def build_file(path: str) -> bool:
+    name = Path(path).name.casefold()
+    return name in BUILD_NAMES or Path(name).suffix in BUILD_SUFFIXES
+
+
+def source_file(path: str) -> bool:
+    return Path(path).suffix.lower() in SOURCE_SUFFIXES
+
+
+def editable_file(path: str) -> bool:
+    """A file a model may change: a source, or a build file whose flags it may tune."""
+    return (source_file(path) or build_file(path)) and not protected_path(path)
+
+
+def languages(names) -> str:
+    names = list(names)
+    found = [label for label, suffixes in (
+        ("CUDA", {".cu", ".cuh"}), ("C / C++", NATIVE_SUFFIXES - FORTRAN_SUFFIXES - {".cu", ".cuh"}),
+        ("Fortran", FORTRAN_SUFFIXES), ("Python", PYTHON_SUFFIXES))
+        if any(Path(n).suffix.lower() in suffixes for n in names)]
+    if "CUDA" in found and "C / C++" in found:
+        found.remove("C / C++")
+    return " + ".join(found) or "À préciser"
+
+
+def main_build_file(names: list[str]) -> tuple[str, str, str] | None:
+    """(folder, kind, path) of the project's build file: at the root, else in its one shallowest folder.
+
+    CMake drives the build when a folder holds both a CMakeLists.txt and a Makefile.
+    """
+    found = []
+    for name in names:
+        base = Path(name).name.casefold()
+        kind = "cmake" if base == "cmakelists.txt" else "make" if base in {"makefile", "gnumakefile"} else None
+        if kind and not protected_path(name):
+            found.append((name.count("/"), kind != "cmake", name, kind))
+    if not found:
+        return None
+    depth = min(item[0] for item in found)
+    shallowest = sorted(item for item in found if item[0] == depth)
+    folders = {item[2].rsplit("/", 1)[0] if "/" in item[2] else "" for item in shallowest}
+    if len(folders) != 1:
+        return None  # Several candidate folders: the user names the build command.
+    _, _, path, kind = shallowest[0]
+    return folders.pop(), kind, path
+
+
 def infer_contract(files: list[tuple[str, bytes]]) -> dict:
-    lookup = {name: data.decode("utf-8", errors="replace")[:200000]
-              for name, data in files if Path(name).name in {"CMakeLists.txt", "Makefile"}}
+    names = [name for name, _ in files]
+    texts = {name: data.decode("utf-8", errors="replace")[:200000] for name, data in files if build_file(name)}
     build, test = "", ""
-    if "CMakeLists.txt" in lookup:
-        build = "cmake -S . -B build\ncmake --build build"
-        if any(re.search(r"\badd_test\s*\(", text, re.I) for text in lookup.values()):
-            test = "ctest --test-dir build --output-on-failure --no-tests=error"
-    elif "Makefile" in lookup:
-        build = "make"
-        if re.search(r"(?m)^test\s*:", lookup["Makefile"]):
-            test = "make test"
-    # La proposition doit être enregistrable telle quelle : les sources de test
-    # restent protégées, et src/ n'est proposé que s'il ne contient que des sources modifiables.
-    source = [name for name, _ in files
-              if Path(name).suffix.lower() in SOURCE_SUFFIXES and not protected_path(name)]
-    sources = set(source)
-    under_src = [name for name, _ in files if name.startswith("src/")]
-    editable = (["src/"] if under_src and all(name in sources for name in under_src)
-                else source[:100])
+    located = main_build_file(names)
+    if located:
+        folder, kind, path = located
+        if kind == "cmake":
+            build = f"cmake -S {shlex.quote(folder or '.')} -B build\ncmake --build build"
+            if any(re.search(r"\badd_test\s*\(", text, re.I) for name, text in texts.items()
+                   if Path(name).name.casefold() == "cmakelists.txt"
+                   and (not folder or name.startswith(folder + "/"))):
+                test = "ctest --test-dir build --output-on-failure --no-tests=error"
+        else:
+            directory = "" if not folder else " -C " + shlex.quote(folder)
+            build = "make" + directory
+            if re.search(r"(?m)^test\s*:", texts.get(path, "")):
+                test = "make" + directory + " test"
+    # A folder that holds sources is proposed whole: the protected build keeps its other
+    # files (data, documents, tests) out of reach, so the proposal saves as it is.
+    editable = []
+    for name in names:
+        if not editable_file(name):
+            continue
+        entry = name.split("/", 1)[0] + "/" if "/" in name else name
+        if entry not in editable:
+            editable.append(entry)
     return {
         "build_command": build, "test_command": test, "benchmark_command": "",
-        "expected_result": "", "editable_paths": editable, "target": "cpu",
+        # What the evaluator checks anyway: each measured output against the original's.
+        "expected_result": DEFAULT_EXPECTED_RESULT, "editable_paths": editable[:MAX_EDITABLE_PATHS],
+        "target": "cpu",
         "duration_minutes": 120, "statement": "", "target_description": "",
-        "model": MODEL, "reasoning_effort": EFFORT,
+        "model": APP_MODEL, "reasoning_effort": APP_EFFORT,
         "search": search_settings({}), "generator_pool": [],
         "evolution": evolution_settings({"evolution": {"enabled": True}}),
         "seed": DEFAULT_SEED, "search_remeasure": DEFAULT_SEARCH_REMEASURE,
-        "holdout_benchmark_command": "", "tuned_build_command": "",
+        "holdout_benchmark_command": "", "tuned_build_command": "", "output_ignore_pattern": "",
+        "execution_validation": requirements(core_preset(DEFAULT_COMPUTE_CORES)), **LATER_FIELDS,
     }
+
+
+PYTHON_COMMAND = re.compile(r"python(?:3(?:\.\d+)?)?")
+# Interpreter options that keep the script's folder on sys.path and take no value.
+PYTHON_OPTIONS = {"-O", "-OO", "-u", "-B", "-s", "-E"}
+
+
+def program(command: str) -> dict:
+    """What a measured command runs: a native executable built by the project, or a Python script.
+
+    Native: ./programme or ./build/programme. Python: python3 [options] script.py, where
+    python3 is the interpreter that Forest provides on ROMEO, or ./script.py with a shebang.
+    """
+    try:
+        words = shlex.split(command)
+        first = words[0]
+    except (ValueError, IndexError) as exc:
+        raise AppError("Indiquez le chemin de l'exécutable dans la commande à mesurer.") from exc
+    if PYTHON_COMMAND.fullmatch(first):
+        index = 1
+        while index < len(words) and words[index] in PYTHON_OPTIONS:
+            index += 1
+        if index >= len(words) or words[index].startswith("-"):
+            raise AppError("Après python3, indiquez le script de votre projet, par exemple "
+                           "python3 simulation.py 512 ou python3 src/main.py.")
+        return {"runtime": "python", "path": relative_name(words[index].removeprefix("./"))}
+    if first.startswith("./"):
+        first = first[2:]
+    if "/" not in first and not command.lstrip().startswith("./"):
+        raise AppError("La commande à mesurer doit commencer par votre exécutable, par exemple "
+                       "./programme 512 ou ./build/programme 512, ou par python3 et votre script.")
+    path = relative_name(first)
+    return {"runtime": "python" if Path(path).suffix.lower() in PYTHON_SUFFIXES else "native", "path": path}
+
+
+def executable(contract: dict) -> str:
+    return program(contract["benchmark_command"])["path"]
+
+
+def _timeout(value, label: str) -> int:
+    if type(value) is not int or not 1 <= value <= MAX_TIMEOUT:
+        raise AppError(f"{label} doit être un nombre entier de secondes entre 1 et {MAX_TIMEOUT}.")
+    return value
+
+
+def _output_files(value) -> list[str]:
+    if not isinstance(value, list) or len(value) > MAX_OUTPUT_FILES:
+        raise AppError(f"Indiquez au plus {MAX_OUTPUT_FILES} fichiers de résultat.")
+    result = []
+    for name in value:
+        if not isinstance(name, str):
+            raise AppError("Fichier de résultat invalide.")
+        name = relative_name(name.strip().replace("\\", "/").removeprefix("./"))
+        if source_file(name) or build_file(name):
+            raise AppError("Un fichier de résultat ne peut pas être un fichier source ou de compilation : " + name)
+        result.append(name)
+    return list(dict.fromkeys(result))
 
 
 def validate_contract(value: dict) -> dict:
@@ -164,7 +323,8 @@ def validate_contract(value: dict) -> dict:
         value = {"model": MODEL, "reasoning_effort": EFFORT, "search": {}, "generator_pool": [], "evolution": {},
                  "execution_validation": None, "target_description": "", "seed": DEFAULT_SEED,
                  "search_remeasure": DEFAULT_SEARCH_REMEASURE,
-                 "holdout_benchmark_command": "", "tuned_build_command": "", **value}
+                 "holdout_benchmark_command": "", "tuned_build_command": "", "output_ignore_pattern": "",
+                 **LATER_FIELDS, **value}
     if (not isinstance(value, dict)
             or not CONTRACT_FIELDS <= set(value) <= CONTRACT_FIELDS | OPTIONAL_CONTRACT_FIELDS):
         raise AppError("Le contrat contient des champs manquants ou non reconnus.")
@@ -202,9 +362,23 @@ def validate_contract(value: dict) -> dict:
                     shlex.split(line)
         except ValueError as exc:
             raise AppError("Une commande contient des guillemets non fermés.") from exc
+    if value["benchmark_command"].strip():
+        # Checked when saved, not only at launch: the measured command names the built executable.
+        executable(value)
+    pattern = value["output_ignore_pattern"]
+    if not isinstance(pattern, str) or len(pattern) > MAX_IGNORE_PATTERN:
+        raise AppError("L'expression des lignes ignorées est invalide ou trop longue.")
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        raise AppError("L'expression des lignes ignorées est invalide : " + str(exc)) from exc
     holdout = value["holdout_benchmark_command"]
-    if holdout.strip() and shlex.split(holdout)[:1] != shlex.split(value["benchmark_command"])[:1]:
+    if holdout.strip() and (not value["benchmark_command"].strip()
+                            or program(holdout) != program(value["benchmark_command"])):
         raise AppError("La charge réservée doit lancer le même exécutable que la commande à mesurer.")
+    value["run_timeout_seconds"] = _timeout(value["run_timeout_seconds"], "La durée maximale d'une exécution")
+    value["build_timeout_seconds"] = _timeout(value["build_timeout_seconds"], "La durée maximale de compilation")
+    value["output_files"] = _output_files(value["output_files"])
     if type(value["seed"]) is not int or not 0 <= value["seed"] <= MAX_SEED:
         raise AppError("La graine doit être un entier entre 0 et 1 000 000 000.")
     pairs = value["search_remeasure"]
@@ -218,7 +392,7 @@ def validate_contract(value: dict) -> dict:
     if value["target"] != "cpu" and value["execution_validation"] is not None:
         raise AppError("Ce contrôle de configuration et de parallélisme s'applique aux campagnes CPU.")
     paths = value["editable_paths"]
-    if not isinstance(paths, list) or len(paths) > 100:
+    if not isinstance(paths, list) or len(paths) > MAX_EDITABLE_PATHS:
         raise AppError("Le périmètre modifiable doit être une liste de chemins.")
     normalized = []
     for path in paths:
@@ -240,9 +414,16 @@ def missing_fields(contract: dict, inventory: list[dict]) -> list[dict]:
         "expected_result": "Résultat attendu et critère de correction",
         "editable_paths": "Périmètre modifiable",
     }
+    # A Python program without compiled sources runs as it is: it needs no build command.
+    if not any(Path(item["path"]).suffix.lower() in NATIVE_SUFFIXES for item in inventory):
+        labels.pop("build_command")
     missing = [{"field": key, "label": label} for key, label in labels.items() if not contract[key]]
-    if not any(Path(item["path"]).suffix.lower() in SOURCE_SUFFIXES for item in inventory):
-        missing.append({"field": "source", "label": "Code C, C++ ou CUDA"})
+    if not any(source_file(item["path"]) for item in inventory):
+        missing.append({"field": "source", "label": "Code C, C++, CUDA, Fortran ou Python"})
+    elif not any(any(item["path"] == p.rstrip("/") or item["path"].startswith(p.rstrip("/") + "/")
+                     for p in contract["editable_paths"]) and editable_file(item["path"])
+                 and not build_file(item["path"]) for item in inventory) and contract["editable_paths"]:
+        missing.append({"field": "editable_paths", "label": "Le périmètre modifiable ne contient aucun fichier source"})
     for name in contract["editable_paths"]:
         prefix = name.rstrip("/")
         if not any(item["path"] == prefix or item["path"].startswith(prefix + "/")
@@ -257,7 +438,7 @@ def project_view(record: dict) -> dict:
                                     "evolution": evolution_settings({}), "seed": DEFAULT_SEED,
                                     "search_remeasure": DEFAULT_SEARCH_REMEASURE,
                                     "holdout_benchmark_command": "", "tuned_build_command": "",
-                                    **record["contract"]}}
+                                    "output_ignore_pattern": "", **LATER_FIELDS, **record["contract"]}}
     missing = missing_fields(record["contract"], record["files"])
     if RETIRED_SETTINGS.intersection(record["contract"]):
         missing.append({"field": "migration", "label": RETIREMENT_MESSAGE})
@@ -297,8 +478,7 @@ class Projects:
                 "name": name.strip(), "files": inventory, "ignored_files": ignored,
                 "total_bytes": sum(item["bytes"] for item in inventory),
                 "contract": infer_contract(files), "attachments": [],
-                "language": "CUDA" if any(n.endswith((".cu", ".cuh")) for n, _ in files) else
-                    "C / C++" if any(Path(n).suffix in SOURCE_SUFFIXES for n, _ in files) else "À préciser",
+                "language": languages(n for n, _ in files),
             }, identifier)
         except Exception:
             # This UUID folder was created by this operation, never an imported user directory.

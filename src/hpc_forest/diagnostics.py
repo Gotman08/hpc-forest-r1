@@ -441,12 +441,16 @@ class Diagnostics:
         cwd, streams, provenance = worktree, {}, {}
         if self.config.get("app_protocol"):
             cwd = build / "project"
+            runtime = json.loads((trusted / "project.json").read_text(encoding="utf8")).get("runtime")
             if parsed is None:
                 # Static collector on a command no adapter can run: the binary is enough.
                 command = [str(binary)]
                 provenance["workload_unsupported"] = True
             else:
-                command = [str(binary), *parsed["argv"][1:]]
+                # A Python program keeps its interpreter: the one that runs Forest, as in the
+                # protected runner; the script path stays relative to the project.
+                program = sys.executable if runtime == "python" else str(binary)
+                command = [program, *parsed["argv"][1:]]
                 streams = self._redirections(parsed, cwd)
                 provenance.update(workload_stdin=parsed["stdin"], workload_stdout=parsed["stdout"],
                                   workload_stdout_append=parsed["append"],

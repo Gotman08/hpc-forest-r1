@@ -39,6 +39,7 @@ from .model_runtime import authenticate
 from .request_pool import RequestPool
 from .storage.files import atomic_bytes
 from .support.budgets import FINISH_STARTED, expired
+from .web_research_mcp import WebResearchMCP
 
 HEARTBEAT_INTERVAL_SECONDS = 10
 REQUEST_NAME = re.compile(r"[0-9a-f]{32}\.request\.json")
@@ -194,7 +195,8 @@ class Worker:
                  dependency_receipt: Path | None, required_jobs: set[str],
                  transport_smoke=False, executable="codex", *, defer_diagnostics=False,
                  model_mcp_config: Path | None = None, documentation=False, model=MODEL, effort=EFFORT,
-                 generators=None, diagnostics_root: Path | None = None, dsh_settings: dict | None = None):
+                 generators=None, diagnostics_root: Path | None = None, dsh_settings: dict | None = None,
+                 web_research=False):
         selected = {"model": model, "reasoning_effort": effort, "generator_pool": generators or []}
         pool = generator_pool(selected)
         self.generators = pool if generators else []
@@ -235,6 +237,18 @@ class Worker:
             if self.transport_smoke:
                 raise InfrastructureError("A transport-only smoke cannot enable model documentation tools")
             atomic_json(documentation_file, documentation_binding)
+        try:
+            self.web_mcp = WebResearchMCP.bind(output / "web", session_id) if web_research else None
+        except (OSError, ValueError) as exc:
+            raise InfrastructureError("The web research MCP is unavailable: " + str(exc)) from exc
+        web_binding = self.web_mcp.receipt() if self.web_mcp is not None else None
+        web_file = output / "web-research-mcp.json"
+        if web_file.exists() and bounded_json(web_file) != web_binding:
+            raise InfrastructureError("The web research MCP binding changed during this campaign")
+        if web_binding is not None:
+            if self.transport_smoke:
+                raise InfrastructureError("A transport-only smoke cannot enable model web research")
+            atomic_json(web_file, web_binding)
         self.completed = set()
         self.retired = set()
         for local in self.output.iterdir():
@@ -337,7 +351,8 @@ class Worker:
             native = {"codex_executable": self.executable, "codex_cli_version": version.stdout.strip(),
                       **auth,
                       "model_mcp": self.romeo_mcp.receipt() if self.romeo_mcp is not None else None,
-                      "documentation_mcp": self.documentation_mcp.receipt() if self.documentation_mcp is not None else None}
+                      "documentation_mcp": self.documentation_mcp.receipt() if self.documentation_mcp is not None else None,
+                      "web_mcp": self.web_mcp.receipt() if self.web_mcp is not None else None}
             native["diagnostics_mcp"] = {"server": "hpc_diagnostics", "binding": "per-controller-request"} \
                 if self.diagnostics_root is not None else None
         await retry_transfer(lambda: self.transfer.download(
@@ -462,6 +477,8 @@ class Worker:
                     options["dsh_settings"] = self.dsh_settings
                 if self.documentation_mcp is not None:
                     options["documentation_mcp"] = self.documentation_mcp
+                if self.web_mcp is not None:
+                    options["web_mcp"] = self.web_mcp
                 if request.get("diagnostics"):
                     if self.diagnostics_root is None:
                         raise InfrastructureError("Diagnostic campaign is not mounted in this native worker")

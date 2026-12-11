@@ -665,7 +665,7 @@ LEVELS = (
         performance_evidence proposal_contract request_pool source_diversity source_guard storage
         storage.backups storage.files storage.sqlite submission support support.budgets
         support.gains support.protocol support.redirects support.sources support.spreadsheet
-        support.validation toolchain webapp webapp.project_protocol"""),
+        support.validation toolchain web_research web_research_mcp webapp webapp.project_protocol"""),
     # Active-mode settings, the per-epoch active-forest record, forest and memory settings.
     ("settings and forest records", "active_forest active_settings forest memory.contract"),
     # Schemas, prompts and validators, with no registry and no backend.

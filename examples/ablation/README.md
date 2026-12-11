@@ -38,6 +38,7 @@ ne les avait comparés à AB-MCTS-A.
 | `spec-deepseek.json` | DeepSeek V4.1 Flash via dsh-romeo, effort max | `cases/` | 60 min | 15 |
 | `spec-v5-deepseek.json` | DeepSeek V4.1 Flash via dsh-romeo, effort max | `cases-v5/` | 90 min | 15 |
 | `spec-melanges-ergo-deepseek.json` | DeepSeek et Ergo selon le bras | `cases-v5/` | 60 min | 12 |
+| `spec-reserve-g-deepseek.json` | DeepSeek V4.1 Flash via dsh-romeo, effort max | `cases-v6/` | 60 min | 6 |
 
 Les études ne se mélangent pas : tâches, budget ou moteur diffèrent. La v5 remplace les tâches
 de la v4, dont les entrées étaient trop petites (section suivante).
@@ -120,6 +121,24 @@ Tâches v5, 60 min, graines 23 et 1009 : 24 missions, deux vagues de 12. Les deu
 passent par la même passerelle dsh-romeo. Le lancement refuse une mission si la passerelle
 ne sert pas chacun de ses modèles. Avec deux répétitions par tâche, l'étude décrit un
 comportement. Elle ne tranche pas : des missions identiques varient déjà de x12,8 à x16,5.
+
+## Étude de la réserve G
+
+Question : la part de la réserve gardée pour le tour de raffinement de G
+(`completion.refinement_share`) rend-elle du temps aux arbres sans faire dépasser la mission ?
+Les deux bras ont la préparation bornée de Mother. `reserve-entiere` (référence) compte ce
+tour comme le premier, à la médiane des générations de recherche (1,0). `reserve-calibree`
+garde la valeur par défaut, 0,6.
+
+Tâches neuves de `cases-v6/`, aucune reprise de v4 ou v5 : `heat2d` (équation de la chaleur 2D,
+différences finies, C, limitée par la mémoire), `nbody` (N corps gravitationnel, saut de
+grenouille, C++, limitée par le calcul flottant) et `ising2d` (Metropolis séquentiel, C++,
+générateur imposé, sortie exacte). Chaque tâche a un oracle Python indépendant dans
+`tests/check.py`. Les réels passent à 1e-10 (chaleur) ou 1e-9 (N corps) relatif. Références
+mesurées dans le conteneur : 1,8 s, 1,9 s et 1,9 s. Une version simple réécrite à la main
+passe les tests et descend à 0,14 s, 0,28 s et 0,39 s : la marge existe, loin du plancher.
+
+60 min, graine 23 : 6 missions en une vague.
 
 ## Commandes
 

@@ -187,3 +187,33 @@ Les recherches de 20 min de blind-generalization ont occupé leur job de 14 à 1
 - Le résultat vaut pour ces trois tâches, ce modèle, cet effort et cette durée.
 - Les missions tournent sans skill de projet. Le résultat ne dit rien des skills.
 - N-Body CUDA est exclu : le parcours GPU de l'application n'est pas validé.
+
+## Étude recherche web (décembre 2026)
+
+Question : l'outil `hpc_web` (recherche web de Mother et des générateurs, PR 17) livre-t-il des
+programmes plus rapides à budget égal ? Spécification `spec-recherche-web-deepseek.json` :
+deux bras identiques (AB-MCTS-A gaussien, DeepSeek V4.1 Flash max, Mother complète, 60 min)
+sauf `web_research` (vrai pour `web`, la référence ; faux pour `sans-web`). Trois tâches neuves,
+cinq graines, 30 missions, 16 à la fois.
+
+Tâches `cases-web/`, choisies hors des jeux déjà utilisés (v4/v5 : byte_distance,
+graph_distances, matmul ; v6 : heat2d, ising2d, nbody), avec des techniques connues que le web
+documente :
+
+- `crible` (C++, entrée binaire) : nombres premiers d'intervalles jusqu'à 10^12, avec écart
+  maximal et somme. Référence : crible d'Ératosthène sur tout l'intervalle. Pistes : impairs
+  seuls, segments en cache, roue, pré-crible, crible à seaux.
+- `kepler` (C, arguments) : équation de Kepler et anomalie vraie pour 8 millions d'orbites.
+  Référence : Newton depuis pi. Pistes : meilleur départ, Halley, sinus et cosinus vectorisés.
+- `tanimoto` (C++, arguments) : k plus proches voisins par similarité de Tanimoto sur des
+  empreintes de 2048 bits. Référence : comptage de bits par table et tri complet. Pistes :
+  popcount matériel ou vectoriel, comptes précalculés, sélection partielle, bornes d'élagage.
+
+Les tests comparent à un oracle Python indépendant. `tools/make_inputs_web.py` écrit l'entrée
+et les tests publics de crible. `tools/plancher_web.py` mesure sur ROMEO le plancher de
+lancement, les références et des témoins plus rapides (`tools/floor-candidates-web/`) : il sort
+en erreur si une tâche manque de marge, et l'étude ne part pas.
+
+Relevé par mission (`collect`) : outil lié ou non, accès par action, erreurs, requêtes de
+modèle qui l'ont utilisé, URL lues puis citées. Une mission du bras `sans-web` qui a lié ou
+utilisé l'outil est hors protocole, comme une mission `web` sans l'outil.

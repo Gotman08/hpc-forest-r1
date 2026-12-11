@@ -734,3 +734,27 @@ def test_generations_that_never_start_share_one_result_across_backends(setup, tm
     for backend in (CodexMailboxBackend(), ollama_backend.OllamaBackend()):
         assert backend.generate(mission, {"sources": []}, config, tmp_path) == Generated(
             error=NO_INTEGRATION_SOURCES)
+
+
+def test_worker_binds_web_research_for_native_calls_and_restart(setup, tmp_path, monkeypatch):
+    pytest.importorskip("mcp")
+    pytest.importorskip("pypdf")
+    mission, context, config, channel = setup
+    arguments = (LocalTransfer(channel), "/scratch/hpc-forest-gpt61sol-max-test/results-1/mailbox",
+                 "a" * 32, tmp_path / "worker", None, set())
+    worker = Worker(*arguments, web_research=True)
+    received = []
+    def generate(request, sha, *args, web_mcp):
+        received.append(web_mcp.receipt())
+        return result(request, sha)
+    monkeypatch.setattr("hpc_forest.codex_worker.run_codex", generate)
+    context["deadline"] = time.time() + 3
+    request = make_request(mission, context, config)
+    request_sha = publish_request(channel, request)
+    assert asyncio.run(worker.handle(f"{request['nonce']}.request.json"))
+    assert wait_response(channel, request, request_sha)["error"] is None
+    assert received == [worker.web_mcp.receipt()] and received[0]["server"] == "hpc_web"
+    assert (tmp_path / "worker/web/web.sqlite3").is_file()
+    Worker(*arguments, web_research=True)
+    with pytest.raises(InfrastructureError, match="web research MCP binding changed"):
+        Worker(*arguments)

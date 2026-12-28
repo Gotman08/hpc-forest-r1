@@ -120,6 +120,23 @@ def test_project_persists_and_prepare_freezes_original(projects, project):
     assert len(list((projects.store.root / "prepared").iterdir())) == 2
 
 
+@pytest.mark.parametrize(("role", "name", "data", "message"), [
+    ("test_data", "SPEC.md", b"other", "porte déjà ce nom"),
+    ("statement", "sujet.odt", b"text", "TXT, Markdown, PDF ou DOCX"),
+    ("statement", "sujet.txt", "énoncé".encode("cp1252"), "UTF-8"),
+])
+def test_documents_refused_on_the_node_are_refused_at_import(projects, project, role, name, data, message):
+    projects.attach(project["id"], "statement", "spec.md", "Énoncé".encode())
+    with pytest.raises(AppError, match=message):
+        projects.attach(project["id"], role, name, data)
+    record = projects.store.get(project["id"], "project")
+    assert [item["name"] for item in record["attachments"]] == ["spec.md"]
+    # A refused document leaves no orphan file; test data keeps any format and encoding.
+    folder = projects.store.root / "projects" / project["id"] / "attachments"
+    assert [path.name for path in folder.iterdir()] == [record["attachments"][0]["stored"]]
+    projects.attach(project["id"], "test_data", "cases.bin", b"\xff\x00")
+
+
 @pytest.mark.parametrize(("key", "value"), [
     ("duration_minutes", True), ("duration_minutes", 0), ("duration_minutes", 1441),
     ("target", []), ("target", "external"), ("editable_paths", ["tests/"]),

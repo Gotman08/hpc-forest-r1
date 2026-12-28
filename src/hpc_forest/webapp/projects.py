@@ -260,6 +260,18 @@ def project_view(record: dict) -> dict:
             "state": "needs_input" if missing else "ready"}
 
 
+def readable_statement(name: str, data: bytes) -> None:
+    """Refuse at import what prepare_attachments() would refuse on the ROMEO node."""
+    suffix = Path(name).suffix.lower()
+    if suffix not in {".txt", ".md", ".pdf", ".docx"}:
+        raise AppError("Le cahier des charges doit être au format TXT, Markdown, PDF ou DOCX.")
+    if suffix in {".txt", ".md"}:
+        try:
+            data.decode("utf8")
+        except UnicodeDecodeError as exc:
+            raise AppError("Enregistrez le cahier des charges en UTF-8 : " + name) from exc
+
+
 class Projects:
     def __init__(self, store: Store):
         self.store = store
@@ -317,16 +329,25 @@ class Projects:
         name = relative_name(filename)
         if "/" in name:
             raise AppError("Le document doit avoir un nom de fichier simple.")
+        if role == "statement":
+            readable_statement(name, data)
         self.store.get(identifier, "project")
         folder = contained(self.store.root, f"projects/{identifier}/attachments")
         folder.mkdir(exist_ok=True)
         stored = uuid.uuid4().hex + Path(name).suffix.lower()
         atomic_bytes(folder / stored, data)
         def append(payload):
+            if any(item["name"].casefold() == name.casefold() for item in payload["attachments"]):
+                raise AppError("Un document joint porte déjà ce nom : " + name)
             payload["attachments"].append({"name": name, "role": role, "stored": stored,
                                            "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
             return payload
-        return project_view(self.store.mutate(identifier, append, kind="project"))
+        try:
+            record = self.store.mutate(identifier, append, kind="project")
+        except AppError:
+            (folder / stored).unlink(missing_ok=True)  # Never referenced: the record is unchanged.
+            raise
+        return project_view(record)
 
     def prepare(self, identifier: str) -> dict:
         project = project_view(self.store.get(identifier, "project"))
